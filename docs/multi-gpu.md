@@ -716,6 +716,18 @@ and 0.38 s to load. As on one GPU it only hits when the system prompt is identic
 
 `--split layer` keeps both off: its stages are separate engines with state files of their own, not one mirrored
 call, so a layer split says so once at start.
+`--split layer` keeps the system-prompt cache off too: its stages are separate engines with state files of their
+own, not one mirrored call, so a layer split says so once at start.
+
+**Saved conversations (`--session-cache-gb`) stay off on a split.** A saved conversation needs the KV caches: they
+*are* the context. An attempt that carried only the recurrent states (the host snapshot, ~13 MB a shard) restored a
+position whose attention saw nothing, and the model repeated itself endlessly — seen on a real chat, not in a test. The
+KV caches cannot simply be used either: at 46K they are ~700 MB a shard, and writing them between two steps of a
+request held the shards at each other's sum barrier for the 120 s timeout (three forms tried on 2026-11-25). The
+system-prompt cache does not have the problem: it restores a position at the end of the prompt, where everything
+before it is computed within the same request.
+
+`--split layer` keeps both off, as its stages are engines of their own.
 
 
 **The sums in pieces by default (2026-11-12):** measured faster on every machine that ran it (27B 4K prompt: 2 Pro
