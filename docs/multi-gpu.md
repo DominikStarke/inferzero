@@ -35,6 +35,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
 | `ARC_TP_ATT_KVSPLIT=1` | off | a MoE model's attention divided by kv-head over the first GPUs when there are more GPUs than kv-heads (the 35B over 3); the others skip it ("Mixture of experts"). The launchers' switch "Attention by kv-head (3+ GPUs)" (`-Opt kv_split`, `--opt kv_split`) |
 | `ARC_TP_RG_GU=0` | on | a split MoE model's expert gate / up on `moe_rg`; `0`: per tile |
+| `ARC_HC_SPLIT=0` | on (2026-11-28) | a split Flash Next model's mixer up projection (`hc_up1`) on this GPU's share of the output columns, gathered into every GPU's `hco_`; `0`: the whole mixer on every GPU. 4 Pro B60s: `hc_up1` 281 → 55 ms of a 64-token generation, the logits bit for bit. Applies only when the embeddings divide into at least one 256-value superblock per GPU |
 | `ARC_TP_TIMEOUT=s` | 120 (5 to 3,600) | the failsafe's limit for a sum, counted again from each expert read from the SSD ("When a GPU hangs") |
 | `ARC_XRAM_GB=N` / `0` | up to 32 GiB per GPU, 128 GiB in all | experts kept in RAM ("Experts in RAM") |
 | `ARC_TP_PARALLEL_LOAD=1`, `ARC_TP_LINKS_SIM=1` | off | the shards loaded together; the links timed under `ARC_TP_SIM` (tests) |
@@ -452,7 +453,7 @@ streaming from the SSD. The plan, written before the code:
 | DeltaNet (36 layers, 16 k-heads, 48 v-heads) | by k-head pairs, as the dense models (3 GPUs: 6 / 6 / 4 k-heads) | the largest dense part (~2/3 of the non-expert weights); its sigmoid output gate is per v-head |
 | Attention (12 layers, 2 kv-heads, 24 q-heads) | over 2 GPUs by kv-head (12 q-heads each, half the KV cache); over 3 or 4 whole on every GPU (no sum), as the 35B | the 35B's rule; `ARC_TP_ATT_QSPLIT` stays the 35B's (not tried here) |
 | QSA indexer (keys, pooled-key cache, queries) | whole on every GPU | its block choice is one per row for all heads, from the block input every GPU has |
-| Hyper-connection mixers (`hc_attn_*`, `hc_ffn_*`, `output_hc_*`) | whole on every GPU, on the 4 streams of the residual every GPU holds | they read the whole residual; cutting them would need an all-gather of the 10,240 gates per mixer (97 more sums per token) |
+| Hyper-connection mixers (`hc_attn_*`, `hc_ffn_*`, `output_hc_*`) | the up projection by output column, in whole 256-value superblocks; the down projection whole on every GPU, on the 4 streams of the residual every GPU holds | they read the whole residual and produce a per-vector-column gate, so only the up projection divides. Its output is gathered into every GPU's `hco_` by `hc_gather` (a piece is one GPU's: no sum). The down projection reads the whole residual and is 14 % of a token; `ARC_HC_SPLIT=0` keeps the whole mixer on every GPU |
 | PLE (layer 1: the host n-gram rows, key / value, the dilated conv) | whole on every GPU (each shard's thread reads its rows) | small; its state is next to the DeltaNet state of layer 1 |
 | Output head | vocabulary rows, as before; the final mixer whole | |
 
@@ -469,9 +470,12 @@ each half and streams the rest, as one GPU does with all of them.
 **Off in a split model:** MTP and DFlash2 drafting (as for every split model), and the sums beside the next chunk
 (`ARC_TP_OVERLAP`, dense models only).
 
-**Cost left on every GPU:** the mixers are ~0.9 GB of Q8_0 per token read by each GPU (97 mixers of ~9 MB), as much as
-the routed experts of a token on one GPU; the next step for speed, if the B60s show it, is to divide each mixer's up
-projection by column and all-gather its 2,560-value output (one more small sum per mixer).
+**Cost left on every GPU:** the down projection of every mixer; a token reads ~0.9 GB of Q8_0 there per GPU (the up
+projection now costs a fifth of that). Split since 2026-11-28: the up projection (`hc_up1`, 23.5 % of a 4-B60 token)
+runs per GPU on its own columns of the 2,560-value output; `hc_gather` brings the pieces together through the host
+buffer (2 × 3,200 floats a token, one barrier a mixer). `hc_up1` fell to 55 ms of a 64-token generation from 281 ms; the
+median step barely moves, because the machine's slow steps are the expert reads, not the mixers. The next step, if the
+B60s show it, is the down projection (14 %): it needs the whole residual, so it divides by row only.
 
 **Memory per GPU** (laptop logs, ARC_TP_SIM, a 450-token context): the weights and buffers without the experts 5.45 GiB
 on one GPU, 3.93 GiB per GPU over 2 and 3, 3.66 over 4 (the mixers, PLE and, over 3-4, the attention are on every GPU);

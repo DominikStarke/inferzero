@@ -1222,6 +1222,32 @@ That property is what every speed change is held to:
     prompt GEMMs change.
   - Laptop (the 125H, no XMX: it never takes the preset): the golden base hashes equal the earlier full run's, so
     the iGPU path is untouched.
+- **2026-11-28, Flash Next's up projection split across the GPUs** (`zero/kernels/ops_flashnext.cl`,
+  `zero/engine_flashnext.h`, `zero/mgpu/engine_tp.h`; a branch off main, 4 Pro B60s).
+  - **The change:** `hc_up1` takes `-DHC_COLS` with `c0` / `nc` (this GPU's columns of the E, whole 256-value
+    superblocks) and writes them at their own place in its `hco_`. `hc_gather` copies the piece to the shared host
+    buffer, barriers, and every GPU reads all the pieces back. `-DHC_UPQ` has to go (a shard sees only its columns),
+    so `quant_rows` quantizes the whole `hco_` after the gather. `ARC_HC_SPLIT=0`: every GPU the whole mixer.
+  - **The profile**, 64 tokens, 4 GPUs, the same build:
+
+    | Kernel | Before | After |
+    |---|---|---|
+    | `hc_up1` | 280.7 ms (23.5 %) | 55.2 ms (5.6 %) |
+    | `hc_down1` | 160.6 ms (13.5 %) | 161.6 ms (16.4 %) |
+    | all kernels | 4793 ms | 3961 ms |
+
+    `hc_down1` stays whole: only the up projection's output is a per-vector-column result.
+  - **End to end**, median step of a 96-token generation, eight interleaved pairs on 4 GPUs:
+    23.0 / 23.1 / 22.9 / 23.3 / 22.7 / 25.5 / 32.3 / 36.6 ms before, 23.5 / 23.4 / 23.7 / 23.6 / 23.2 / 23.4 /
+    23.4 / 32.5 ms after. The fast steps are the same; the gain is in the slow ones. The machine's own spread
+    (the expert reads and the host barrier) is larger than the mixer's share, so a single pair of runs says nothing
+    — measure the median step, or the kernel profile.
+  - 2 GPUs, median step, three pairs: 29.1 / 27.1 / 24.0 ms before, 25.4 / 25.8 / 22.9 ms after.
+  - `--bench-pp 512`: 4 GPUs 535.8 / 535.1 against 535.2 / 534.8 tok/s (unchanged: the prompt's mixers are the f32
+    GEMMs); 2 GPUs 79.9 / 95.7 against 85.4 / 93.6 (within the noise).
+  - **Checks:** `--dump-logits` on 4 GPUs, `ARC_HC_SPLIT=0` against `=1`, the same 4,506,560-byte file. KL against
+    the f32 CPU reference (`ref_forward`, 5 prompt positions, `REF_ALL=1`) 0.00000 for the prompt and the decode path
+    on 1, 2 and 4 GPUs, top-1 agreement 5/5.
 
 - **2026-11-27, serverz warms up split models too** (`tools/server_load.h`, `zero/engine.h`; the user: "maybe we need
   to add warm up for all gpus", zchef2k's first request ~15 s on 2 x A770 with `--split layer`, #102).
