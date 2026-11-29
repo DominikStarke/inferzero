@@ -1222,6 +1222,90 @@ That property is what every speed change is held to:
     prompt GEMMs change.
   - Laptop (the 125H, no XMX: it never takes the preset): the golden base hashes equal the earlier full run's, so
     the iGPU path is untouched.
+- **2026-11-29, a split model's sums pack their parts tight** (`zero/mgpu/engine_tp.h`; 4 Pro B60s, the 27B Q4_K_M).
+  - **The finding:** `tp_add` cost 30.5 ms of a 32-token generation at `--chunk 512` and 58.0 ms at `--chunk 4096` —
+    the only kernel whose time changed between the two. And only on 4 GPUs: at 2 GPUs both chunks cost 17.2 ms, at 3
+    neither changed (22.8 / 22.9 / 22.9 ms). `TpComm::host` laid every part `slot_floats` = max_chunk x n_embd values
+    apart, so a generated token's 5120-value parts sat 80 MB from each other at a 4096-row chunk against 10 MB at 512.
+  - **The change:** the distance is `min(slot_floats, n)`, so a sum packs its own rows; a prompt chunk, whose rows are
+    slot_floats, keeps the chunk-wide alignment. One line, no kernel change.
+  - **Decode**, 4 GPUs, 96 tokens, 5 runs each, `ARC_TP_P2P=0`:
+
+    | | `--chunk 512` | `--chunk 4096` |
+    |---|---|---|
+    | before | 18.9-19.0 ms | 19.3 ms every run |
+    | after | 18.2 ms | 18.2-18.3 ms |
+
+  - **Prompt** keeps the 4096-row chunk's speed: `--bench-pp 4096` 1566.7 tok/s against 1462.8 at chunk 512 (+7 %).
+    Chunk 512 lost it before the change too (1459.8), so the fix gains both ends at once.
+  - **MTP** (`--mtp --mtp-drafts 3`): 152.8 -> 156.2 tok/s, and the 118.7 ms first run of three is gone.
+  - **Checks:** `--dump-logits` before against after, 2 and 4 GPUs x chunk 512 and 4096, all four the same file.
+    KL against the f32 CPU reference (`ref_forward`, `REF_ALL=1`, 4 prompt positions): 0.00028 at 2 GPUs, 0.00026 at
+    4, prompt and decode path, top token the same.
+  - **Not the kernel:** `bin/tp_add_bench` reads it alone at 9.2 us a sum (8.8 GB/s of pinned host memory) at every
+    part distance from 10 to 80 MB. The model's 30-58 ms was the 4 GPUs' copies meeting on one PCIe switch — 3 GPUs,
+    one path short, never showed it. 16 values a thread made the kernel slower (13.35 against 9.22 us), so it stays
+    at four.
+
+- **2026-11-28, a saved conversation keeps the state of every turn's start, so a fork resumes there**
+  (`tools/server_cache.h`, `tools/server_chat.h`, `tools/server.cpp`, `tools/server_load.h`; the user forked a Pi
+  conversation from an earlier point and it was processed again).
+  - **The fault:** a conversation reached the disk only once a later request pushed it out of the engine, and that
+    saved its **last** state alone. The rule that pruned older states —
+    `common_prefix(saved.tokens, cached_) >= saved.gen_cut` — threw away every earlier one at the same moment, so one
+    conversation could only ever fork from its head. The DeltaNet state at an earlier turn's start lives only in the
+    GPU's three snapshot slots and is overwritten by the next turn, so it was gone. In the user's log a fork of a
+    64,806-token conversation at 53,572 resumed at **9,758** (the system prompt's snapshot) and processed 43,814
+    tokens again; a saved state resumable at 52,546 had existed and been deleted.
+  - **The change:**
+    - The state at the end of **every turn** is saved (`Server::save_turn_state`, called before the answer is sent:
+      0.5-0.7 s behind it, off the request). Each is a fork point of its own.
+    - `--session-states N` (default 3, 0 = no limit) sets how many of one conversation's states stay; the old rule
+      that dropped all but the newest is what made forking impossible.
+    - A state already saved under the same tokens and resume points is not written twice.
+  - **Measured**, Swift-1.5-Qwen3.8-27B Q4_K_M over 2 Arc Pro B60s, greedy, one conversation of 5 turns:
+
+    | fork at | reusable before | reusable after | prompt tokens processed after |
+    |---|---:|---:|---:|
+    | turn 2 (of 5) | 1,683 (system prompt) | **3,030** | 30 of 3,060 |
+    | turn 4 (of 5) | 1,683 | **4,386** | 30 of 4,416 |
+
+  - **The answers did not change:** the forked run answered "FORK" exactly as a fresh run of the same prompt did
+    with both caches off (`--session-cache-gb 0 --prefix-cache-gb 0`), 35 generated tokens each.
+  - **What a state costs:** ~0.8 GiB on the 27B over 4 GPUs (measured from a real state: a 65,075-token conversation
+    is 2,929,509,424 B, of which 1,097.4 MB a shard is the KV cache and 313.9 MB a shard is the recurrent state plus
+    its 3 snapshots — one snapshot is ~100 MiB a shard). `--session-cache-gb` still caps the total, oldest first.
+  - **Not changed:** `save_current`'s `drop_snapshot(1)`. The prompt-end snapshot it drops sits at `cached_.size()`,
+    the same position the state itself holds, so it is redundant by construction.
+
+- **2026-11-27, a saved conversation's state is held once, not twice** (`zero/mgpu/engine_tp.h`,
+  `zero/engine_sessions.h`, `tools/server_cache.h`; found while sizing a 256K conversation).
+  - **The fault:** `save_parts_run_all` collected every shard's part and then copied them into the sink's buffer, and
+    the sink grew by doubling. At a 256K conversation the 9 GiB state needed 18 GiB of RAM and the save failed with
+    `std::bad_alloc` — a 500 to the client, and the conversation processed again on its next request.
+  - **The change:** the state goes to the disk **as it is read off the GPUs**, a piece at a time, instead of being
+    collected in host memory first.
+    - `segs_out` reads each 256 MB batch into a buffer of its own (it reused one, which only worked while the sink
+      copied the bytes at once).
+    - `save_current` hands every piece to a writer thread (`PieceWriter`, `tools/server.cpp`) that writes it and lets
+      it go; the queue holds at most 1 GiB, so a slow disk slows the save rather than growing the RAM.
+    - `save_parts_run_all` streams shard 0 straight into the sink and has the other shards write their part to a temp
+      file of its own, streamed in afterwards in rank order — every shard still reads at the same time, and no part is
+      ever held whole.
+    - `saved_size()` sums the shards' parts on a split model (`Engine::saved_size_split`); it read shard 0's alone.
+  - **Measured**, Swift-1.5-Qwen3.8-27B Q4_K_M over 2 Arc Pro B60s, peak RSS against the RSS right before the save:
+
+    | conversation | state | peak before | peak after |
+    |---|---:|---:|---:|
+    | 32K tokens | 1,706 MB | +2,820 MiB | **+674 MiB**, 1.6 s |
+    | 128K tokens | 5,022 MB | not measured | **+349 MiB**, 3.2 s |
+    | 256K tokens | 9,438 MB | (would not fit) | **+527 MiB**, 4.5 s |
+
+    The peak no longer grows with the conversation. The saved file is byte-identical to the whole-state path's
+    (md5 `7ab0d8969f740536c7459f59d0507d1b` at 32K, `b30a5983d6effe99da680314cfeabe02` at 128K). Round trip at 64K:
+    32,817 of 32,845 prompt tokens from the cache, 16.6 s -> 1.8 s, the answers right across the restart.
+  - **What a conversation costs on disk** (int8 KV, the same model): 34.5 KiB a token — 8K 867 MB, 32K 1.66 GiB,
+    128K 4.90 GiB, 256K 9.22 GiB — plus 598 MiB of DeltaNet states whatever the length.
 
 - **2026-11-27, serverz warms up split models too** (`tools/server_load.h`, `zero/engine.h`; the user: "maybe we need
   to add warm up for all gpus", zchef2k's first request ~15 s on 2 x A770 with `--split layer`, #102).

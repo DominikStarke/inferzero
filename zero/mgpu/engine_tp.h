@@ -374,7 +374,12 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   // (direct: the part to every GPU's inbox, its own included, packed; a part too large for a half, which only
   //  ARC_TP_SUM=f32 makes, goes through host memory as before; every GPU decides alike, from the same rows)
   const bool p2p = c.p2p && !c.p2p_prompt_only && !a.bg && (size_t)c.n * n * 4 <= c.half_b;
-  cl_ulong off = (cl_ulong)h * c.n * c.slot_floats, stride = c.slot_floats;
+  // (the parts' distance in the shared buffer: the chunk's rows (slot_floats), or this sum's own rows when the sum is a
+  //  generated token's. A generated token is n_embd values a part, and at a 4096-row chunk the four parts of 4 B60s lay
+  //  80 MB apart: 4 TLB entries and 4 page walks a sum, where 512-row parts (10 MB) cost a fifth of the time. The rows
+  //  are what `n` holds too, so a sum that fits packs them tight; a prompt chunk keeps the chunk-wide alignment.)
+  size_t stride = std::min(c.slot_floats, n);
+  cl_ulong off = (cl_ulong)h * c.n * stride;
   if (p2p) {
     off = (cl_ulong)(h * c.half_b / 4);
     stride = n;
