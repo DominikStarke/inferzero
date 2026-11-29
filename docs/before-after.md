@@ -1239,6 +1239,19 @@ That property is what every speed change is held to:
   - **Prompt** keeps the 4096-row chunk's speed: `--bench-pp 4096` 1566.7 tok/s against 1462.8 at chunk 512 (+7 %).
     Chunk 512 lost it before the change too (1459.8), so the fix gains both ends at once.
   - **MTP** (`--mtp --mtp-drafts 3`): 152.8 -> 156.2 tok/s, and the 118.7 ms first run of three is gone.
+  - **With the fix, `--chunk 512` and the direct sums are the fastest form of both ends** on 4 B60s
+    (`ARC_TP_P2P=1`, `--driver-reserve-gb 1.25`; the inbox is 115 MB a GPU at 512 rows against 1.4 GiB at 4096):
+
+    | | decode, 96 tokens | `--bench-pp 4096` | MTP-3, 32 tokens |
+    |---|---|---|---|
+    | `ARC_TP_P2P=0`, chunk 4096 (the chunk the engine picks) | 19.3 ms | 1581.4 tok/s | 152.8 tok/s |
+    | `ARC_TP_P2P=0`, chunk 512 | 18.2 ms | 1462.0 tok/s | — |
+    | `ARC_TP_P2P=1`, chunk 512 | 17.9 ms | 1681.2 tok/s | 160.9 tok/s |
+
+    The direct sums are bit-identical to the host path (the same parts summed in the same order: `--dump-logits`,
+    `ARC_TP_P2P=0` against `=1`, the same file), but they need the small chunk for their inbox: from chunk 1024 up
+    the allocation failed with 0x70000003 on this 22.7 GiB card, and at 1024 and 2048 it passed one run and failed
+    the next — a memory plan that leaves the inbox its room (rather than taking what is left) would settle it.
   - **Checks:** `--dump-logits` before against after, 2 and 4 GPUs x chunk 512 and 4096, all four the same file.
     KL against the f32 CPU reference (`ref_forward`, `REF_ALL=1`, 4 prompt positions): 0.00028 at 2 GPUs, 0.00026 at
     4, prompt and decode path, top token the same.
@@ -1246,6 +1259,8 @@ That property is what every speed change is held to:
     part distance from 10 to 80 MB. The model's 30-58 ms was the 4 GPUs' copies meeting on one PCIe switch — 3 GPUs,
     one path short, never showed it. 16 values a thread made the kernel slower (13.35 against 9.22 us), so it stays
     at four.
+  - **Not the host barrier either:** `ARC_TP_PROF=1` prints "events 0.0 ms, barriers 0.0 ms" for the 512 sums of a
+    4-GPU prompt (87.7 ms of waiting). What the wait counter names is the GPU still computing its part.
 
 - **2026-11-28, a saved conversation keeps the state of every turn's start, so a fork resumes there**
   (`tools/server_cache.h`, `tools/server_chat.h`, `tools/server.cpp`, `tools/server_load.h`; the user forked a Pi
