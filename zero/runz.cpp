@@ -569,6 +569,7 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
   int steps = 0, drafted = 0, accepted = 0;  // (--mtp on the split: the same counting as one GPU's)
   const uint64_t b0 = read_bytes();
   const auto [w0, n0] = syncs();
+  const uint64_t ln0 = zrt::launch_n, lt0 = zrt::launch_ns, sa0 = zrt::setarg_ns, sy0 = zrt::sync_n;
   const auto t1 = std::chrono::steady_clock::now();
   if (e0.has_mtp && e0.opt.mtp && bench_pp <= 0) {  // (MTP drafting on every shard, zero/engine_drafters.h)
     auto argmax_row = [&](const std::vector<float>& l, int r) {
@@ -628,6 +629,12 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     printf("tg%d: %.1f ms  ->  %.2f tokens/s (%.2f per step, %.2f ms) | sums per step %.0f, %.2f ms of each waiting\n",
            (int)gen.size(), gms, gen.size() / gms * 1000.0, steps / gms * 1000.0, gms / steps,
            (double)(n1 - n0) / steps, (w1 - w0) / steps);
+    if (zrt::launch_stats) {  // (ARC_LAUNCH_STATS: the host's share of a step)
+      printf("launches: %.0f per step, host waits %.1f; host %.2f ms appending + %.2f ms setting arguments per step (%.1f us per launch)\n",
+             (double)(zrt::launch_n - ln0) / steps, (double)(zrt::sync_n - sy0) / steps, (zrt::launch_ns - lt0) / 1e6 / steps,
+             (zrt::setarg_ns - sa0) / 1e6 / steps,
+             (zrt::launch_ns - lt0 + zrt::setarg_ns - sa0) / 1e3 / std::max<uint64_t>(1, zrt::launch_n - ln0));
+    }
   } else if (!step_ms.empty()) {
     std::vector<double> st = step_ms;
     std::sort(st.begin(), st.end());

@@ -862,6 +862,42 @@
 - **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts
   of 4,096, 32,768 and 131,072 tokens and at the model's longest context on that card, how fast the prompt ran and
   each generated token's time, once each. About 10-30 more minutes a model.
+## 2026-11-29 (unreleased): a split model's sums pack their parts tight
+
+- **A split model's one-step sums get a small inbox of their own, and the direct path stops overrunning the chunk
+  inbox.** `TpComm::half_b` was sized for the reduce-scatter's f16 halves, but the one-step path copies every part
+  whole as f32 (n + 1 of them), so at `--chunk 512` and above the first sum wrote past the inbox: `0x70000003`, and
+  the whole direct path fell back to host memory for good, the generated tokens' sums included. `half_b_f32` now holds
+  the f32 room and each path keeps its own half size; `TpComm::inbox_tok` (`half_b_tok`, `p2p_tok`) is a small inbox
+  of `1 + kMaxDrafts` rows that the token and verify-pass sums use, so they always go direct whatever the chunk.
+  `ARC_TP_INBOX_MAX_MB` (default 256) declines the chunk inbox where it would not fit beside the rest, and then only
+  the prompt's sums stay in host memory.
+  - 4 Pro B60s, the 27B Q4_K_M, `--ctx 4096 --chunk 512 --mtp --mtp-drafts 4 --budget 0`, 64 tokens: `ARC_TP_P2P=1`
+    crashed before; `ARC_TP_P2P=0` 78.9 tokens/s, with the fix `ARC_TP_P2P=1` **82.9 tokens/s (+5.1 %)**.
+  - Bit for bit: `--dump-logits` of both runs the same file (md5 `a527a55f...`), the same 64 tokens, the same 78.4 %
+    draft acceptance.
+- **`ARC_LAUNCH_STATS` for the MTP path now reports the run, not the process.** The print read locals fixed at 0, so
+  it showed cumulative-since-start. With the counters taken at the loop's start: 5,234 launches a step on 4 B60s,
+  **9.43 ms appending + 3.32 ms setting arguments = 12.75 ms of host per 33.46 ms step** (2.4 us a launch) against
+  ~21.5 ms of GPU work.
+
+- **The shared sum buffer's parts lie as far apart as the sum is long, not as the chunk is.** `TpComm::host` laid
+  every part `slot_floats` (max_chunk x n_embd) values apart, so a generated token's four parts of 5120 values sat
+  80 MB from each other at a 4096-row chunk and 10 MB at a 512-row chunk. `tp_add` read 30.5 ms of a 32-token
+  generation at chunk 512 and 58.0 ms at chunk 4096 — the only kernel that changed between the two, and only on 4
+  GPUs: at 2 GPUs both chunks cost 17.2 ms, at 3 neither changes. The distance is now `min(slot_floats, n)`, so a
+  sum packs its own rows; a prompt chunk keeps the chunk-wide alignment (its rows are slot_floats).
+  - 4 Pro B60s, the 27B Q4_K_M, 96 tokens, `ARC_TP_P2P=0`: median step 19.3 ms -> 18.3 ms, five runs each, no
+    spread. `--chunk 4096` now decodes like `--chunk 512` (18.2-18.3 against 18.9-19.0 before) and keeps the 4096
+    row chunk's prompt: `--bench-pp 4096` 1566.7 against 1462.8 tok/s at chunk 512 (+7 %).
+  - MTP (`--mtp --mtp-drafts 3`), the same model: 152.8 -> 156.2 tokens/s, the 118.7 ms outlier of three runs gone.
+  - Bit for bit: `--dump-logits`, before against after, at 2 and 4 GPUs and at chunk 512 and 4096, the same file.
+    KL against the f32 CPU reference 0.00028 (2 GPUs) and 0.00026 (4), prompt and decode path, under the 0.015 limit.
+- **What the sums are not short of: bandwidth.** `bin/tp_add_bench` reads the same kernel alone at 9.2 us a sum
+  (8.8 GB/s of pinned host memory) at every part distance from 10 to 80 MB and every part count. The 30-58 ms the
+  model showed was the 4 GPUs' copies meeting on the one switch, not the kernel: 3 GPUs, one PCIe path short, never
+  showed it. A wider kernel (16 values a thread) made it worse, 13.35 against 9.22 us.
+
 
 ## 2026-11-28 (unreleased): the reduced draft head works on a split model
 
