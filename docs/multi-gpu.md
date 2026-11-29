@@ -29,7 +29,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_P2P=0` / `1` | by the links timed at load, where the driver reports peer access | the sums through host memory always / directly whenever there is peer access ("Sums straight between GPUs") |
 | `ARC_TP_PIPE=0`, `ARC_TP_PIPE_PIECES=N` | on, 2-8 pieces of ~2 MB | the prompt sums in pieces that overlap their copies ("The sums in pieces") |
 | `ARC_TP_STAGE_PRE=0` | on | each GPU's host staging buffer grown at the first long prompt, as before 2026-11-19, instead of sized at load (4 Data Center GPU Max 1550 stacks: the growth on every shard at once failed 7 runs in 56; PR #48). On main a7ad141 there: 0 of 30 runs failed; the 27B's decode step 19.7-20.0 ms with the sums through host memory, 20.4-20.9 with `ARC_TP_P2P=1` |
-| `ARC_TP_DEVSYNC=1` | off (2026-11-24, hibagus #90) | a generated token's direct sums meet on the GPUs: each GPU writes the sum's number into a slot in every receiver's memory after its copies, and waits on its GPU for every sender's (Intel's memory-semaphore calls; 32-bit numbers, zeroed by all GPUs together before they reach 2^31). Set, generated tokens' sums take the direct path; the start line names the form or why it is not used. 2 x Pro B70 with `ARC_TP_P2P=1`: 27B +10.4 %, 35B-A3B +7.2 %, the logits the same; four Max 1550 stacks over Xe Link slower (not there). Linux drivers 25.18 / 26.40 only so far |
+| `ARC_TP_DEVSYNC=1` | off (2026-11-24, hibagus #90) | a generated token's direct sums meet on the GPUs: each GPU writes the sum's number into a slot in every receiver's memory after its copies, and waits on its GPU for every sender's (Intel's memory-semaphore calls; 32-bit numbers, zeroed by all GPUs together before they reach 2^31). Set, generated tokens' sums take the direct path; the start line names the form or why it is not used. 2 x Pro B70 with `ARC_TP_P2P=1`: 27B +10.4 %, 35B-A3B +7.2 %, the logits the same; four Max 1550 stacks over Xe Link slower (not there). Linux drivers 25.18 / 26.40 only so far. **Dead on 4 x Pro B60 (measured 2026-11-29):** a peer copy of the next part into a GPU whose compute list is blocked in its `zexCommandListAppendWaitOnMemory` never completes, so the wait it is holding never sees its number and every shard times out. A standalone probe on the same driver pins it: the copies and the semaphore writes alone run, the waits alone run (and a blocked wait released by the host runs), but a *peer copy into the same GPU* while it waits deadlocks, in both directions and on both the compute and the copy-engine list. Host-memory semaphores and device-memory ones alike; peer access does not matter (`zeDeviceCanAccessPeer` says 6 of 12 pairs, the copies work for all). `ARC_TP_EVSUM` lost the same fight (#89) |
 | `ARC_TP_EVSUM=1` | removed 2026-11-24 (#89) | the same idea on GPU events: it hung or failed on several drivers (two and four Pro B60s on Windows: the driver's abort at the first generated token; 2 x B70 on 26.40: a hang). Set, it says it was removed |
 | `ARC_TP_OVERLAP=1`, `ARC_TP_LM=1` | off | the prompt sums beside the next chunk's work; `LM`: a dense split model with resident weights runs its prompts layer by layer without the overlap (to measure the two apart) |
 | `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
@@ -728,7 +728,41 @@ Two host-only paths that never touch the sums keep the single-GPU code unchanged
 
 **`runz` on 4 GPUs needs `ARC_TP_P2P=0` on this machine** (4 x B60, driver 26.40): the P2P inbox copy fails with
 `0x70000003` (out of memory) at the same spot with and without `--mtp`, so it is not this change's; `serverz` on the
-same box loads 4 GPUs with the direct path. Not chased yet.
+same box loads 4 GPUs with the direct path. Not chased yet. (2026-11-29: the `0x70000003` was the one-step inbox
+sized for f16 and written as f32 — `TpComm::half_b_f32`, the 2026-11-29 row in [before-after.md](before-after.md).
+`runz --gpus 4 --chunk 512 --mtp` now runs with `ARC_TP_P2P=1` and is 5 % faster than through host memory.)
+
+## Where an MTP step's time goes on 4 Pro B60 (2026-11-29)
+
+The 27B Q4_K_M, `--gpus 4 --chunk 128 --mtp --mtp-drafts 4`, `ARC_TP_P2P=1`, `ARC_MTP_VOCAB=32768`: 87 tok/s,
+33.5 ms a step. Measured apart, not guessed:
+
+| | ms a step | how |
+|---|---|---|
+| the whole step | 33.5 | `runz`'s `tg` line |
+| GPU kernel time | ~21.5 | `--prof-gen`: 948 ms of GPU over 44 steps |
+| the host appending the kernels | 12.75 (5,234 launches, 2.4 us each: 9.43 appending + 3.32 setting arguments) | `ARC_LAUNCH_STATS=1` |
+| the sums' host wait | 23.0 over 133 sums | the `tg` line |
+
+So the GPU is busy about 61 % of a step, and the missing 12 ms is *inside* the sums: a sum's `zrt::sync()` plus the
+host barrier costs ~90 us, and ~40 us of that is the sync's own completion latency (`zeCommandListHostSynchronize`
+on one kernel is 98 us against ~9 us a kernel of pure dispatch when 64 are queued, `bench` probe 2026-11-29).
+
+What does **not** help, all measured:
+
+- **Batching the launches (`ARC_BATCH`)**: 32 / 64 / 128 give 80.0 / 79.3 / 76.4 tok/s against 87 with it off. The
+  host is not the limiter, so cheaper appends buy nothing.
+- **A GPU-side handshake instead of the sync** (`ARC_TP_DEVSYNC`, `ARC_TP_EVSUM`): deadlocks on this driver (the
+  switch's row above, #89). This is the one change that would remove the 12 ms, and it needs a driver fix or another
+  transport.
+- **`ARC_GEMV_GU=1`** (gate and up in one GEMV launch, 266 launches a step fewer): 84.9 against 85.6 tok/s, the
+  logits the same. Not the limiter either.
+- **Fewer, larger steps**: `--mtp-drafts 5` is +3 % against 4 (3.28 tokens a step against 2.91) and 6 / 7 are worse
+  (acceptance falls faster than the drafts grow).
+
+For several conversations at once the lever is batching, and it is already there: `--slots 4` steps 4 slots in one
+pass at 2.23x one slot's tokens a second (121 against 54 tok/s, `--bench-batch 4`), the logits bit-identical to each
+slot alone.
 
 ## The server: `serverz --gpus N`
 
