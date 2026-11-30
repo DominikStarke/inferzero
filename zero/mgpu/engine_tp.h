@@ -344,7 +344,7 @@ inline void Engine::tp_wrap_host() {  TpComm& c = *tp_;
     mems_.push_back(tp_host_);
   }
   if (c.p2p && !tp_in_) {
-    tp_in_ = zrt::wrap(c.inbox[opt.tp_rank], 2 * c.half_b_f32);
+    tp_in_ = zrt::wrap(c.inbox[opt.tp_rank], 2 * c.half_b);
     mems_.push_back(tp_in_);
   }
   if (c.p2p_tok && !tp_in_tok_) {  // (a generated token's sums: TpComm::inbox_tok, a few rows of their own)
@@ -1506,29 +1506,41 @@ class TpEngine {
     if (devsync_forced) why = "ARC_TP_DEVSYNC=1 takes the direct path for generated tokens; the link check: " + why;
     if (use && tpo_wanted()) use = false, why = "ARC_TP_OVERLAP keeps them in host memory";
     if (use) {
-      // (two forms share the inbox: the reduce-scatter writes f16 halves (stride * 2 bytes a value) and its offsets are
-      //  in f16 elements, half_b / 2; the one-step path copies the parts whole, n = rows x n_embd floats each, n + 1 of
-      //  them a half. Sized for f16 alone, a prompt chunk's one-step sum wrote past the inbox: 0x70000003 on the copy,
-      //  which took the whole direct path down (4 B60s, --chunk 512, MTP, 2026-11-29). So the room is the larger form
-      //  and each path keeps its own half size; ARC_TP_INBOX_MAX_MB below declines the chunk inbox where that is too
-      //  much, and the tokens' sums keep their own small one)
-      comm_.half_b = (size_t)(n + 1) * comm_.slot_floats * 2;
+      // (Two forms share the inbox, and each needs its own room:
+      //  - The reduce-scatter writes f16 (stride * 2 bytes a value, its offsets in f16 elements, half_b / 2). A half
+      //    holds its N parts at r * stride AND its own block's sums at N * stride — 2N parts, not N + 1 as it was
+      //    sized until 2026-11-30. At N >= 2 the sums area of the last parts therefore fell into the second half, and
+      //    the next sum wrote over it: a prompt chunk over 4 B60s either failed the copy with 0x70000003 at
+      //    engine_tp.h's put_to (--chunk 1024, the default --budget filling the cards) or hung on the pieces. With the
+      //    cap below declining the chunk inbox it silently went through host memory instead, which is why smaller
+      //    chunks and --budget 0 ran and this did not.
+      //  - The one-step path copies the parts whole as f32, n + 1 of them, at its own half size half_b_f32. Sized for
+      //    f16 alone, a --chunk 512 prompt's one-step sum also overran the half: 0x70000003 on the copy, which took
+      //    the whole direct path down, the tokens' sums included (2026-11-29).
+      //  Hence a half size per form and the larger room; ARC_TP_INBOX_MAX_MB declines the chunk inbox where that is
+      //  too much, and the tokens' sums keep their own small one.)
+      comm_.half_b = (size_t)(2 * n) * comm_.slot_floats * 2;
       comm_.half_b_f32 = (size_t)(n + 1) * comm_.slot_floats * 4;
       comm_.inbox.assign(n, nullptr);
       // (a chunk big enough that the reduce-scatter's inbox would take a large share of the card: the prompt's sums
-      //  stay in host memory and the tokens' sums take the small inbox below. A 4096-row chunk's inbox is 480 MB a GPU
-      //  over 4 cards, and asking for it beside everything else failed on 4 B60s with 0x70000003, which took the whole
-      //  direct path down with it, the tokens' included. ARC_TP_INBOX_MAX_MB caps it; 0: never the chunk inbox)
+      //  stay in host memory and the tokens' sums take the small inbox below. A 1024-row chunk's inbox is 210 MB a GPU
+      //  over 4 cards, and asking for it beside everything else failed on 4 B60s with 0x70000003.
+      //  ARC_TP_INBOX_MAX_MB caps it; 0: never the chunk inbox)
+      // (the room is the larger of the two forms: the reduce-scatter's f16 half (2N parts) or the one-step f32 half
+      //  (n + 1 whole parts). Both offsets start at 0 of the half, so whichever is larger holds both)
+      const size_t inbox_b = 2 * std::max(comm_.half_b, comm_.half_b_f32);
       static const double cap_mb = getenv("ARC_TP_INBOX_MAX_MB") ? atof(getenv("ARC_TP_INBOX_MAX_MB")) : 256.0;
-      const size_t chunk_inbox = 2 * comm_.half_b_f32;
-      if (cap_mb <= 0 || chunk_inbox / 1e6 > cap_mb) {
+      if (cap_mb <= 0 || inbox_b / 1e6 > cap_mb) {
         comm_.inbox.clear();
         snprintf(b, sizeof b, "the chunk's inboxes would be %.0f MB each (ARC_TP_INBOX_MAX_MB): the prompt's sums stay in host memory",
-                 2 * comm_.half_b_f32 / 1e6);
+                 inbox_b / 1e6);
         use = false, why = b;
       }
     }
     if (use) {
+      // (the room is the larger of the two forms: the reduce-scatter's f16 half (2N parts) or the one-step f32 half
+      //  (n + 1 whole parts). Both offsets start at 0 of the half, so whichever is larger holds both)
+      const size_t inbox_b = 2 * std::max(comm_.half_b, comm_.half_b_f32);
       for (int q = 0; q < n; ++q)  // (one GPU at a time, as above)
         run_on({q}, [&](int r) {
           zrt::oom_throws = true;
@@ -1536,7 +1548,14 @@ class TpEngine {
           //  or the sums stay in host memory. Before, the inbox was made first and took their room, audit 2026-11-14)
           try {
             shards_[r]->tp_reserve_sums();
-            comm_.inbox[r] = (char*)zrt::device_alloc(2 * comm_.half_b_f32);
+            comm_.inbox[r] = (char*)zrt::device_alloc(inbox_b);
+            // (written through once now: the driver commits a device allocation lazily, so an inbox that does not fit
+            //  would otherwise show up later as 0x70000003 on the first sum's copy, where no fallback runs and the
+            //  server dies at its warm-up — --chunk 1024 on 4 B60s, 2026-11-30. Touched here, the failure is an
+            //  allocation failure like the try above catches, and the sums go through host memory instead)
+            const char z = 0;
+            ZE_CHECK(zeCommandListAppendMemoryFill(zrt::imm(), comm_.inbox[r], &z, 1, inbox_b, nullptr, 0, nullptr));
+            zrt::sync();
           } catch (const std::exception&) {}  // (out of memory: checked below)
           zrt::oom_throws = false;
         }, false, false);
@@ -1544,7 +1563,7 @@ class TpEngine {
         for (char* p : comm_.inbox)
           if (p) zrt::mem_free(zrt::ctx, p);
         comm_.inbox.clear();
-        snprintf(b, sizeof b, "no GPU memory for the inboxes (%.0f MB each)", 2 * comm_.half_b_f32 / 1e6);
+        snprintf(b, sizeof b, "no GPU memory for the inboxes (%.0f MB each)", inbox_b / 1e6);
         use = false, why = b;
       }
     }
