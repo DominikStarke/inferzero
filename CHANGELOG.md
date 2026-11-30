@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-30 (unreleased): Arc 140T prompts 8-16 % faster by default
+
+- **The Arc 140T preset's prompt GEMMs now use the big tile by default** (`ARC_140T_BIG`, opt-in since 2026-11-23).
+  Three owners measured it on the 27B, with the same logits:
+  - PascalSoftwares (Windows): 4K prompt 405.0 -> 469.9 tok/s (+16 %), 512 +8.5 %.
+  - mejoudeh (255H, Windows): +13 % at 4K and +14 % at 8K.
+  - tof06 (285H, Linux): +8.5 %.
+
+  Generation speed is unchanged. `ARC_140T_BIG=0` turns it off, and each of its switches set by hand still wins.
+  Other GPUs, the laptop's iGPU among them, are unchanged.
+
 ## 2026-11-30 (unreleased): on Linux, a discrete card the driver recovered is tested instead of asking for a restart (#114)
 
 - **A discrete card under Linux no longer needs a restart after a hang the driver recovered from.** On Linux the
