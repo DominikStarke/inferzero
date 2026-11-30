@@ -311,24 +311,47 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
   // this GPU's int8 peak in TOPS (--prof's share for a GEMM): {DP4a on the vector engines, XMX (0 where there is none)},
   // measured once per device and driver with bench/gpu_bench.cpp's probes (one instruction's chains repeated, every
   // thread slot filled) and kept in the data folder's int8_peak.txt ("device|driver<TAB>dp4a<TAB>xmx" a line), so a
-  // later run reads it instead. A probe that does not build or run: 0 (no share printed). Logging only
+  // later run reads it instead. A probe that does not build or run: 0 (no share printed). Logging only.
+  // (audit 2026-11-30 #2: a line is used only when it parses whole, the newest of its key wins, and a new measurement
+  //  rewrites the file with that key's old lines left out, in one write renamed into place, so a killed process or
+  //  two at once leave no cut or mixed line and the file does not grow. Not kept: a 0 XMX figure where the driver
+  //  offers XMX, and a probe taken while other GPU processes ran (peaks_keep, runz's warn_gpu_neighbours))
+  static inline bool peaks_keep = true;
+  // one cache line "device|driver<TAB>dp4a<TAB>xmx": true and its key and figures when it parses whole
+  static bool int8_line(const std::string& line, std::string& key, std::pair<double, double>& v) {
+    const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+    if (t1 == 0 || t2 == std::string::npos || line.find('\t', t2 + 1) != std::string::npos) return false;
+    char* end = nullptr;
+    const std::string a = line.substr(t1 + 1, t2 - t1 - 1), b = line.substr(t2 + 1);
+    if (a.empty() || b.empty()) return false;
+    v.first = strtod(a.c_str(), &end);
+    if (*end) return false;
+    v.second = strtod(b.c_str(), &end);
+    if (*end || !(v.first > 0) || !(v.second >= 0) || v.first > 1e4 || v.second > 1e5) return false;
+    key = line.substr(0, t1);
+    return true;
+  }
   std::pair<double, double> int8_tops() {
     static std::mutex mu;
     std::lock_guard<std::mutex> g(mu);
     static std::map<std::string, std::pair<double, double>> known;
     if (auto it = known.find(cl_.device_id); it != known.end()) return it->second;
     const std::string path = app_dir() + PLAT_SEP "int8_peak.txt";
+    std::vector<std::string> others;  // (the file's whole lines of other keys, kept as they are on a rewrite)
     {
       std::ifstream f(path);
-      std::string line;
+      std::string line, key;
+      std::pair<double, double> v, mine{0, 0};
+      bool have = false;
       while (std::getline(f, line)) {
-        const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
-        if (t2 == std::string::npos || line.compare(0, t1, cl_.device_id) != 0 || t1 != cl_.device_id.size()) continue;
-        const std::pair<double, double> v{atof(line.c_str() + t1 + 1), atof(line.c_str() + t2 + 1)};
-        // (an XMX figure of 0 where the driver offers XMX, from a run with ARC_NO_XMX=1 or a probe that failed, is
-        //  measured again rather than kept)
-        if (v.first > 0 && (v.second > 0 || !cl_.xmx)) return known[cl_.device_id] = v;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!int8_line(line, key, v)) continue;  // (a cut or foreign line: dropped on the next rewrite)
+        if (key != cl_.device_id) { others.push_back(line); continue; }
+        mine = v, have = true;  // (the newest wins)
       }
+      // (an XMX figure of 0 where the driver offers XMX, from a run with ARC_NO_XMX=1 or a probe that failed, is
+      //  measured again rather than used)
+      if (have && (mine.second > 0 || !cl_.xmx)) return known[cl_.device_id] = mine;
     }
     static const char* src = R"CLC(
 #if defined(K_I8_16)
@@ -434,20 +457,25 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     free_buf(bo);
     const std::pair<double, double> v{dp4a, xmx};
     known[cl_.device_id] = v;
-    if (dp4a > 0) {  // (kept only when measured)
-      std::ofstream f(path, std::ios::app);
-      char line[64];
-      snprintf(line, sizeof line, "\t%.3f\t%.3f\n", dp4a, xmx);
-      f << cl_.device_id << line;
+    if (dp4a > 0 && (xmx > 0 || !cl_.xmx) && peaks_keep) {  // (kept only when measured whole on an idle GPU)
+      char nums[64];
+      snprintf(nums, sizeof nums, "\t%.3f\t%.3f\n", dp4a, xmx);
+      std::string all;
+      for (const std::string& l : others) all += l + "\n";
+      all += cl_.device_id + nums;
+      const std::string tmp = kcache_tmp(path);
+      std::error_code ec;
+      bool ok = false;
+      {
+        std::ofstream o(tmp, std::ios::binary);
+        o.write(all.data(), (std::streamsize)all.size());  // (one write: no line of another process in between)
+        o.close();
+        ok = !o.fail();
+      }
+      if (ok) std::filesystem::rename(tmp, path, ec);
+      if (!ok || ec) std::filesystem::remove(tmp, ec);  // (not kept: measured again next time)
     }
     return v;
-  }
-  // the int8 peak of the engines the prompt GEMMs run on: XMX where it is on for them (xmx_check), else DP4a
-  double gemm_peak_tops(bool* on_xmx = nullptr) {
-    const auto [dp4a, xmx] = int8_tops();
-    const bool x = xmx_ && xmx > 0;
-    if (on_xmx) *on_xmx = x;
-    return x ? xmx : dp4a;
   }
   static uint64_t raw_bytes(const GpuWeight& w) { return (uint64_t)w.N * (w.K / 256) * gguf_sb_bytes(w.type); }
   std::map<std::string, double> prof_ms;
@@ -455,14 +483,19 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   // (--prof / --prof-gen: per kernel name the bytes its launches read and wrote, and their integer operations, summed
   //  over the launches whose code knows them (launch_bytes); prof_nb: how many of its launches did. A kernel none of
   //  whose launches knows them is "-" in the table: its bytes are not guessed)
-  std::map<std::string, double> prof_bytes, prof_ops;
+  // (prof_ops: the int8 operations that ran on DP4a; prof_ops_x: on XMX. Each share is against its own engine's peak,
+  //  so a kernel name whose launches took either (the 140T preset's GEMMs that pt does not take) is measured right)
+  std::map<std::string, double> prof_bytes, prof_ops, prof_ops_x;
   std::map<std::string, int> prof_nb;
-  // the next launch's bytes read + written and its integer operations (2 x M x N x K for a GEMM; 0 for others), set by
-  // the code that knows its shapes just before run(), which takes them for the profile and ARC_GEMM_PLAN's line and
-  // clears them. Logging only: no launch depends on them
+  // the next launch's bytes read + written and its int8 operations (2 x M x N x K for a GEMM; 0 for others) and whether
+  // they run on XMX, set by the code that knows its shapes just before run(), which takes them for the profile and
+  // ARC_GEMM_PLAN's line and clears them. Logging only: no launch depends on them
   uint64_t lb_bytes_ = 0, lb_ops_ = 0;
-  void launch_bytes(uint64_t bytes, uint64_t ops = 0) { lb_bytes_ = bytes, lb_ops_ = ops; }
-  void prof_clear() { prof_ms.clear(), prof_n.clear(), prof_bytes.clear(), prof_ops.clear(), prof_nb.clear(); }
+  bool lb_xmx_ = false;
+  void launch_bytes(uint64_t bytes, uint64_t ops = 0, bool xmx = false) { lb_bytes_ = bytes, lb_ops_ = ops, lb_xmx_ = xmx; }
+  void prof_clear() {
+    prof_ms.clear(), prof_n.clear(), prof_bytes.clear(), prof_ops.clear(), prof_ops_x.clear(), prof_nb.clear();
+  }
   // (runz's --prof on a tensor split: a shard's pending events into prof_ms, on its own GPU (zrt::cur set by the caller);
   //  the shards' passes do not collect them themselves)
   void collect_profile_pub() { collect_profile(); }
@@ -1409,10 +1442,11 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     CL_CHECK(clEnqueueNDRangeKernel(cl_.queue, k, dims, nullptr, gws, lws, 0, nullptr, profile ? &e : nullptr));
     if (profile)
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
-                         lb_bytes_, lb_ops_});
+                         lb_bytes_, lb_ops_, lb_xmx_});
     if (plan_on()) plan_note(name, k, dims, gws, lws, loc);  // (after the launch: the group size clrt chose is set)
     if (gc_log_) gc_note(k);  // (tools/gemm_check.cpp: the kernels a check launched, zero/gemm_check.h)
     lb_bytes_ = lb_ops_ = 0;  // (this launch's: the next one's are set by its own code, or unknown)
+    lb_xmx_ = false;
   }
 #include "gemm_plan.h"  // (ARC_GEMM_PLAN=1: the log of each launch's kernel and options)
   void collect_profile() {
@@ -1421,7 +1455,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     for (auto& ev : events_) {
       prof_ms[ev.n] += ClRt::event_ms(ev.e);
       prof_n[ev.n]++;
-      if (ev.bytes) prof_bytes[ev.n] += (double)ev.bytes, prof_ops[ev.n] += (double)ev.ops, prof_nb[ev.n]++;
+      if (ev.bytes) {
+        prof_bytes[ev.n] += (double)ev.bytes, prof_nb[ev.n]++;
+        (ev.xmx ? prof_ops_x : prof_ops)[ev.n] += (double)ev.ops;
+      }
       clReleaseEvent(ev.e);
     }
     events_.clear();
@@ -1936,7 +1973,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1;
       set_args(k, 0, wq, wh, aq_, asc_, absum_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
       launch_bytes(gemm_bytes((uint64_t)(s1 - s0) * 256, N, Mp, w8_hdr_bytes(w.gemm_qtype), ac),
-                   2ull * Mp * N * (uint64_t)(s1 - s0) * 256);
+                   2ull * Mp * N * (uint64_t)(s1 - s0) * 256, gemm_on_xmx(w.gemm_qtype, pt ? 1 : p140_ ? 0 : -1));
       run(name, k, 2, gws, lws);
     }
   }

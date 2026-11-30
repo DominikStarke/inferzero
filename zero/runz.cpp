@@ -162,43 +162,64 @@ static void warn_gpu_neighbours() {
   }
   CloseHandle(snap);
 #endif
-  if (!found.empty())
+  if (!found.empty()) {
     zlog::eprintf("note: other GPU processes are running: %s. They share the iGPU and its memory, so the speeds "
                     "measured now are not representative.\n", found.c_str());
+    Engine::peaks_keep = false;  // (--prof's int8 peak probed now is used but not kept: audit 2026-11-30 #2)
+  }
 }
 
-// the read bandwidth measured once on this machine (Engine::read_gbs), 0 when it could not be measured
+// the read bandwidth measured once per engine (Engine::read_gbs), 0 when it could not be measured. Per engine, not
+// once per process: a split's stages and shards are other GPUs, each measured on its own (the caller sets zrt::cur to
+// that engine's GPU; audit 2026-11-30 #1)
 static double peak_gbs(Engine& eng) {
-  static double peak = -1;
-  if (peak < 0) {
-    const bool prof = eng.profile;
-    eng.profile = false;  // (its own launches are no kernel of the model's: not in the profile)
-    try { peak = eng.read_gbs(); } catch (const std::exception&) { peak = 0; }  // (no room left for its buffer)
-    eng.profile = prof;
-  }
-  return peak;
+  static std::map<const Engine*, double> known;
+  auto it = known.find(&eng);
+  if (it != known.end()) return it->second;
+  double peak = 0;
+  const bool prof = eng.profile;
+  eng.profile = false;  // (its own launches are no kernel of the model's: not in the profile)
+  try { peak = eng.read_gbs(); } catch (const std::exception&) { peak = 0; }  // (no room left for its buffer)
+  eng.profile = prof;
+  return known[&eng] = peak;
 }
-// the int8 peak of the prompt GEMMs' engines (Engine::gemm_peak_tops: XMX or DP4a, measured once per device and driver
-// and kept in the data folder), 0 when it could not be measured; *xmx: which
-static double peak_tops(Engine& eng, bool* xmx = nullptr) {
-  static double peak = -1;
-  static bool on_xmx = false;
-  if (peak < 0) {
-    const bool prof = eng.profile;
-    eng.profile = false;  // (its own launches are no kernel of the model's)
-    try { peak = eng.gemm_peak_tops(&on_xmx); } catch (const std::exception&) { peak = 0; }
-    eng.profile = prof;
-  }
-  if (xmx) *xmx = on_xmx;
-  return peak;
+// this engine's GPU's int8 peaks {DP4a, XMX} (Engine::int8_tops: measured once per device and driver and kept in the
+// data folder), 0 where not measured
+static std::pair<double, double> peak_tops(Engine& eng) {
+  static std::map<const Engine*, std::pair<double, double>> known;
+  auto it = known.find(&eng);
+  if (it != known.end()) return it->second;
+  std::pair<double, double> v{0, 0};
+  const bool prof = eng.profile;
+  eng.profile = false;  // (its own launches are no kernel of the model's)
+  try { v = eng.int8_tops(); } catch (const std::exception&) { v = {0, 0}; }
+  eng.profile = prof;
+  return known[&eng] = v;
 }
-// the profile header's " and their share of this GPU's measured T int8 TOPS (XMX|DP4a)", or nothing when not measured
+// whether some kernel of the profile counted int8 operations (a generation profile has none: no probe then)
+static bool prof_has_ops(Engine& eng) {
+  for (auto& [n, o] : eng.prof_ops) if (o > 0) return true;
+  for (auto& [n, o] : eng.prof_ops_x) if (o > 0) return true;
+  return false;
+}
+// the profile header's " and their share of this GPU's measured int8 TOPS (D on DP4a[, X on XMX])", or nothing when
+// no row has operations or the peak was not measured
 static std::string tops_note(Engine& eng) {
-  bool xmx = false;
-  const double pt = peak_tops(eng, &xmx);
-  if (pt <= 0) return "";
-  char s[96];
-  snprintf(s, sizeof s, " and their share of its measured %.1f int8 TOPS (%s)", pt, xmx ? "XMX" : "DP4a");
+  if (!prof_has_ops(eng)) return "";
+  const auto [dp4a, xmx] = peak_tops(eng);
+  if (dp4a <= 0) return "";
+  char s[128];
+  int k = snprintf(s, sizeof s, " (the products as launched, tokens padded to the tile) and their share of this GPU's measured "
+                   "int8 TOPS: %.1f on DP4a", dp4a);
+  if (xmx > 0) snprintf(s + k, sizeof s - k, ", %.1f on XMX", xmx);
+  return s;
+}
+// the profile header's read bandwidth: "measured N GB/s", or "read bandwidth (not measured)" when the probe could not run
+static std::string gbs_note(Engine& eng) {
+  const double p = peak_gbs(eng);
+  if (p <= 0) return "read bandwidth (not measured)";
+  char s[64];
+  snprintf(s, sizeof s, "measured %.0f GB/s", p);
   return s;
 }
 // " (P % of this GPU's measured N GB/s)": the read bandwidth measured once on this machine (Engine::read_gbs)
@@ -219,14 +240,19 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   const int nb = e.prof_nb.count(n) ? e.prof_nb[n] : 0, nn = e.prof_n[n];
   if (nb == 0) return "  -";
   if (nb != nn) return "  (bytes for " + std::to_string(nb) + " of " + std::to_string(nn) + " launches)";
-  const double bytes = e.prof_bytes[n], ops = e.prof_ops[n], s = ms / 1000.0, peak = peak_gbs(e);
+  const double bytes = e.prof_bytes[n], od = e.prof_ops[n], ox = e.prof_ops_x[n], s = ms / 1000.0, peak = peak_gbs(e);
   char b[160];
   int k = snprintf(b, sizeof b, "  %8.3f MB a call  %7.1f GB/s", bytes / nb / 1e6, s > 0 ? bytes / s / 1e9 : 0.0);
   if (peak > 0 && s > 0) k += snprintf(b + k, sizeof b - k, "  %4.0f %%", bytes / s / 1e9 / peak * 100);
-  if (ops > 0 && s > 0) {
-    const double tops = ops / s / 1e12, pt = peak_tops(e);
-    k += snprintf(b + k, sizeof b - k, "  %6.2f TOPS", tops);
-    if (pt > 0) snprintf(b + k, sizeof b - k, "  %4.0f %%", tops / pt * 100);
+  if (od + ox > 0 && s > 0) {
+    k += snprintf(b + k, sizeof b - k, "  %6.2f TOPS%s", (od + ox) / s / 1e12, ox > 0 ? (od > 0 ? " DP4a+XMX" : " XMX") : "");
+    // (the share: the time the operations need at their engines' peaks over the time they took; launches on DP4a
+    //  against its peak, on XMX against XMX's, so a kernel whose launches took either is measured right)
+    const auto [pd, px] = peak_tops(e);
+    if ((od == 0 || pd > 0) && (ox == 0 || px > 0)) {
+      const double need = (od > 0 ? od / (pd * 1e12) : 0.0) + (ox > 0 ? ox / (px * 1e12) : 0.0);
+      snprintf(b + k, sizeof b - k, "  %4.0f %%", need / s * 100);
+    }
   }
   return b;
 }
@@ -279,11 +305,19 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
     printf("pp%zu run %d: %.1f ms  ->  %.1f tokens/s%s\n", prompt.size(), r, ms, prompt.size() / ms * 1000.0,
            prof && !prof_gen && r == runs - 1 ? " (profiled)" : "");
   }
-  if (prof && !prof_gen)
+  // (each stage's table on its own GPU: the bandwidth and int8 probes run there and are kept under its id, as the
+  //  tensor split's shard_tables; audit 2026-11-30 #1)
+  auto stage_tables = [&](const char* what, const char* note) {
+    zrt::Dev* const saved = zrt::cur;
     for (int s = 0; s < pp.stages(); ++s) {
+      zrt::cur = zrt::devs[PpEngine::gpu_of(s, pp.stages())];
       pp.stage(s).profile = false;
-      print_split_prof(pp.stage(s), "prompt, stage", s);
+      if (note) printf("%s", note);
+      print_split_prof(pp.stage(s), what, s);
     }
+    zrt::cur = saved;
+  };
+  if (prof && !prof_gen) stage_tables("prompt, stage", nullptr);
   for (int s = 0; s < pp.stages(); ++s) pp.stage(s).profile = prof_gen;  // (--prof-gen: the generation steps below)
   if (bench_pp <= 0) {
     std::vector<std::pair<int, float>> tk;
@@ -323,12 +357,10 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
     printf("tg%zu: %.1f ms  ->  %.2f tokens/s | steps min %.1f, median %.1f ms%s\n", step_ms.size(), gms,
            step_ms.size() / gms * 1000.0, st.front(), st[st.size() / 2], prof_gen ? " (profiled: slower)" : "");
   }
-  if (prof_gen)
-    for (int s = 0; s < pp.stages(); ++s) {
-      pp.stage(s).profile = false;
-      printf("(over %zu generation steps)\n", step_ms.size());
-      print_split_prof(pp.stage(s), "generation, stage", s);
-    }
+  if (prof_gen) {
+    const std::string over = "(over " + std::to_string(step_ms.size()) + " generation steps)\n";
+    stage_tables("generation, stage", over.c_str());
+  }
   if (show) printf("----- text -----\n%s\n----------------\n", vocab.decode(gen).c_str());
   return 0;
 }
@@ -1819,8 +1851,8 @@ static int run_main(int argc, char** argv) {
     for (auto& [n, ms] : eng.prof_ms) rows.push_back({ms, n});
     std::sort(rows.rbegin(), rows.rend());
     printf("GPU time by kernel (last profiled forward): total %.1f ms\n", total);
-    printf("  (each kernel's bytes read + written a call, its GB/s and its share of this GPU's measured %.0f GB/s; a GEMM's\n"
-           "   int8 TOPS%s;\n   \"-\": its bytes are not known to the code that launches it)\n", peak_gbs(eng),
+    printf("  (each kernel's bytes read + written a call, its GB/s and its share of this GPU's %s; a GEMM's\n"
+           "   int8 TOPS%s;\n   \"-\": its bytes are not known to the code that launches it)\n", gbs_note(eng).c_str(),
            tops_note(eng).c_str());
     for (auto& [ms, n] : rows)
       printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n],

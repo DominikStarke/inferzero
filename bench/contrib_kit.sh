@@ -254,7 +254,7 @@ for m in "${MODEL_LIST[@]}"; do
     # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model list's
     #  line, which a loading server does not print: the first version read that one and a mock printing it passed,
     #  2026-11-30. A mock must print the real program's lines, checked against a real log)
-    AUTO=$(grep -v 'gpu_guard: ' "$LOG" | sed -n -E 's/.*loaded in [0-9.]+ s \|.*\| ctx ([0-9]+) \|.*/\1/p' | head -1)
+    AUTO=$(grep -v 'gpu_guard: ' "$LOG" | sed -n -E 's/.*loaded in [0-9.]+ s \|.*\| ctx ([0-9]+)( in each of [0-9]+ slots)? \|.*/\1/p' | head -1)
     LIM=0
     [ -n "$AUTO" ] && LIM=$((AUTO - 128 - 16))
     if [ "$LIM" -le 0 ]; then add ""; add "## E at depth: skipped (F gave no --ctx auto context)"; fi

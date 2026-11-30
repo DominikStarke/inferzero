@@ -24,15 +24,18 @@
 #            prompt chunk (what a user gets), not 512. Splits at 512 and 4,096, and with -Long at 16,384 (where the
 #            split's attention takes the key-split path): tp2 / tp3 their own hashes, layer must equal the same length
 #            on one GPU. Under ARC_TP_SIM every shard sits on the one GPU, so a split at 16,384 runs only where it fits:
-#            the one-GPU run's GPU buffers at that length, plus a quarter for the shards' duplicated parts, within the
-#            device less 1 GiB; else skipped and said. A split's own limit is not run (one GPU's is not a real split's).
+#            the one-GPU run's GPU buffers at that length, plus a quarter for each further shard's duplicated parts
+#            (tp2 and layer x 1.25, tp3 x 1.5), within the device less 1 GiB; else skipped and said. A split's own
+#            limit is not run (one GPU's is not a real split's). The limit row's note says the length it resolved to
+#            (it moves with the driver and the free memory: a CHANGED there names both lengths).
 #            -DepthLengths 32768,limit: only those lengths (a second look at a -Long run, with -Baseline: the other
 #            depth rows are then not GONE)
-# Writes <Out>\results.tsv (model, kind, expect, hash, status, form, seconds) and prints each row; exit 1 when any row
-# is DIFFERS (a path that must equal base does not), CHANGED (a hash unlike the baseline's), SHORT (it generated fewer
-# than its 16 tokens: the end-of-text token came first, so less was checked), FAIL, ERROR, or, with -Baseline, MISSING
-# (a row the baseline lacks), GONE (a baseline row of the models and kinds run that this run did not produce), or a
-# default model not found in the HF cache.
+# Writes <Out>\results.tsv (model, kind, expect, hash, status, form, seconds, note) and prints each row; exit 1 when any
+# row is DIFFERS (a path that must equal base does not), CHANGED (a hash unlike the baseline's), SHORT (it generated
+# fewer than its 16 tokens: the end-of-text token came first, so less was checked), FAIL, ERROR, or, with -Baseline,
+# MISSING (a row the baseline lacks), GONE (a baseline row of the models and kinds run that this run did not produce),
+# a SKIP of a row the baseline has, or a default model not found in the HF cache. A depth run skipped (above the limit,
+# a limit not known, a split that may not fit) is a SKIP row with its reason in the note: it is not silently absent.
 # Every GPU run goes through bench\gpu_guard.ps1. The driver version and the commit are recorded: a baseline holds
 # only for the build and driver it was made with. The runs see the defaults plus their own switch: the shell's ARC_*,
 # INFERZERO_* and ZE_* variables are cleared for them (but ARC_DATA_DIR and ZE_AFFINITY_MASK) and put back after,
@@ -88,6 +91,15 @@ function Get-ModelKind([string]$m) {
     mtp = (-not $ink) -and ($m -match "MTP|mtp")  # (the path: unsloth's MTP files say it in their folder's name)
   }
 }
+# the depth lengths this invocation runs (numbers, and "limit")
+function Get-DepthLens {
+  # ($script:Long: the switch. Get-Runs' own $long, the base prompt's arguments, has the same name in PowerShell,
+  #  which ignores case: read there as $Long it was always "on", and every run listed the long lengths (2026-11-30).
+  #  A script-level name a function reads must not match a local one in any casing)
+  $lens = @($depthShort) + $(if ($script:Long) { @($depthLong) + @("limit") } else { @() })
+  if ($DepthLengths.Count) { $lens = @($DepthLengths | ForEach-Object { if ($_ -eq "limit") { $_ } else { [int]$_ } }) }
+  return , $lens
+}
 # the runs of one kind on one model: name, runz arguments (after the model), environment, expectation
 function Get-Runs([hashtable]$mk, [string]$kind) {
   $long = @("--text-file", $prompt, "--chunk", "512", "--n", "16")
@@ -138,12 +150,7 @@ function Get-Runs([hashtable]$mk, [string]$kind) {
     "depth" {
       # (depth: the length, or "limit"; the tokens file is made just before the run, Resolve-Depth)
       $r = @()
-      # ($script:Long: the switch. This function's own $long, the base prompt's arguments, has the same name in
-      #  PowerShell, which ignores case: read as $Long it was always "on", and every run listed the long lengths
-      #  (2026-11-30). A script-level name a function reads must not match a local one in any casing)
-      $lens = @($depthShort) + $(if ($script:Long) { @($depthLong) + @("limit") } else { @() })
-      if ($DepthLengths.Count) { $lens = @($DepthLengths | ForEach-Object { if ($_ -eq "limit") { $_ } else { [int]$_ } }) }
-      foreach ($L in $lens) {
+      foreach ($L in (Get-DepthLens)) {
         $r += @{ id = "depth $L"; args = @("--n", "64"); env = @{}; expect = "-"; depth = $L; n = 64 }
         if (-not $mk.inkling -and ($depthSplit -contains $L) -and ($L -ne 16384 -or $script:Long -or $DepthLengths.Count)) {
           $r += @{ id = "depth $L tp2"; args = @("--n", "64", "--gpus", "2"); env = @{ ARC_TP_SIM = "1" }; expect = "-"; depth = $L; n = 64 }
@@ -167,6 +174,8 @@ if ($List) {
 if (-not (Test-Path $runz)) { throw "bin\runz.exe not found: build it first (.\build.ps1 zero\runz.cpp zero\serverz.cpp)" }
 if (-not $Out) { $Out = Join-Path $env:TEMP ("inferzero-golden\" + (Get-Date -Format "yyyyMMdd-HHmmss")) }
 New-Item -ItemType Directory -Force $Out | Out-Null
+# (a full path once: [IO.File] resolves a relative one against the process's folder, not PowerShell's)
+$Out = (Resolve-Path -LiteralPath $Out).Path
 
 # the build and the driver the hashes belong to
 $commit = ""
@@ -177,11 +186,15 @@ try {
              ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join "; "
 } catch {}
 $base = @{}
+$baseNote = @{}  # (a row's note in the baseline: the limit row's length)
 if ($Baseline) {
   foreach ($l in (Get-Content -Encoding UTF8 $Baseline)) {
     if ($l.StartsWith("#") -or $l.StartsWith("model`t")) { continue }
     $v = $l -split "`t"
+    # (a baseline's SKIP row has no hash: as absent, so this run's row of it is MISSING, not compared with "-")
+    if ($v.Count -ge 5 -and $v[4] -eq "SKIP") { continue }
     if ($v.Count -ge 4) { $base[$v[0] + "|" + $v[1]] = $v[3] }
+    if ($v.Count -ge 8) { $baseNote[$v[0] + "|" + $v[1]] = $v[7] }
   }
 }
 $rows = New-Object System.Collections.ArrayList
@@ -243,16 +256,21 @@ function Get-DepthLimit([string]$m) {
   $depthLimit[$m] = $lim
   return $lim
 }
-# a depth run's length (the limit resolved) and its tokens file; 0 when the run is skipped (the reason said)
+# a depth run's length (the limit resolved) and its tokens file; 0 when the run is skipped, the reason in
+# $script:skipWhy (a SKIP row)
 function Resolve-Depth([string]$m, [hashtable]$r) {
   $L = $r.depth
+  $script:skipWhy = ""
+  $script:skipBad = $false  # (a skip that is a failure: the limit not known)
   if ($L -eq "limit") {
     $L = Get-DepthLimit $m
-    if ($L -le 0) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): the limit is not known (serverz --list-models), skipped"; return 0 }
-    if ($depthLong -contains $L) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): the limit is $L, run already, skipped"; return 0 }
+    if ($L -le 0) { $script:skipWhy = "the limit is not known (serverz --list-models gave none)"; $script:skipBad = $true; return 0 }
+    # (run already only when this invocation runs that length too: -DepthLengths limit alone runs it)
+    if ((Get-DepthLens) -contains $L) { $script:skipWhy = "the limit is $L, run already as depth $L"; return 0 }
   } elseif ($L -gt 4096) {
     $lim = Get-DepthLimit $m
-    if ($lim -gt 0 -and $L -gt $lim) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): above the limit ($lim), skipped"; return 0 }
+    if ($lim -le 0) { $script:skipWhy = "the limit is not known (serverz --list-models gave none)"; $script:skipBad = $true; return 0 }
+    if ($L -gt $lim) { $script:skipWhy = "above the limit ($lim)"; return 0 }
   }
   $v = Get-DepthIds $m
   $n = [int]$L - $v.bos.Count
@@ -280,6 +298,17 @@ foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ARC_|INFE
 }
 $cleared = @($saved.Keys | Sort-Object) -join " "
 $kept = @($keep | Where-Object { Test-Path "Env:$_" }) -join " "
+# a depth run skipped: a SKIP row with its reason (audit 2026-11-30 #4: a skip used to leave no row at all, so a failed
+# serverz --list-models dropped the limit and the 16,384 splits without a word in results.tsv). Not ok when the skip
+# is a failure ($isBad: the limit not known) or, under -Baseline, when the baseline has the row
+function Add-Skip([hashtable]$mk, [hashtable]$r, [string]$why, [bool]$isBad) {
+  $key = $mk.name + "|" + $r.id
+  [void]$skipped.Add($key)
+  $line = "{0}`t{1}`t{2}`t-`tSKIP`t-`t0`t{3}" -f $mk.name, $r.id, $r.expect, $why
+  [void]$rows.Add($line)
+  Write-Host $line
+  if ($isBad -or $base.ContainsKey($key)) { $script:bad++ }
+}
 try {
 foreach ($m in $Models) {
   $mk = Get-ModelKind $m
@@ -297,21 +326,26 @@ foreach ($m in $Models) {
       $log = Join-Path $Out "$tag.log"
       $a = @($m) + $r.args
       $tmo = $TimeoutS
+      $note = "-"  # (the limit row: the length it resolved to)
       if ($r.ContainsKey("depth")) {
         # (a split at 16,384 under ARC_TP_SIM: every shard on the one GPU, so only where it fits; judged from the one-GPU
-        #  run of the same length: its GPU buffers and a quarter more for the parts each shard holds whole)
+        #  run of the same length: its GPU buffers and a quarter more for each further shard's parts held whole, so
+        #  x 1.25 for 2 GPUs (tp2, layer), x 1.5 for 3 (audit 2026-11-30 #7))
         if ($r.env.ContainsKey("ARC_TP_SIM") -and $r.depth -eq 16384) {
           $null = Get-DepthLimit $m
           $one = $depthGib["depth 16384"]
           $dev = $(if ($depthDev.ContainsKey($m)) { $depthDev[$m] / 1GB } else { 0 })
-          if (-not $one -or $dev -le 0 -or $one * 1.25 -gt $dev - 1) {
-            Write-Host ("gemm_golden: {0} {1}: skipped, may not fit one GPU's memory under ARC_TP_SIM (one GPU {2} GiB x 1.25 against {3:N2} GiB less 1)" -f $mk.name, $r.id, $(if ($one) { $one } else { "?" }), $dev)
-            [void]$skipped.Add($mk.name + "|" + $r.id)
+          $ng = [int]$r.args[[array]::IndexOf($r.args, "--gpus") + 1]
+          $fit = 1 + 0.25 * ($ng - 1)
+          if (-not $one -or $dev -le 0 -or $one * $fit -gt $dev - 1) {
+            $why = "may not fit one GPU's memory under ARC_TP_SIM (one GPU {0} GiB x {1} against {2:N2} GiB less 1)" -f $(if ($one) { $one } else { "?" }), $fit, $dev
+            Add-Skip $mk $r $why ($dev -le 0)  # (no device size: serverz --list-models failed, a failure)
             continue
           }
         }
         $L = Resolve-Depth $m $r
-        if ($L -le 0) { [void]$skipped.Add($mk.name + "|" + $r.id); continue }
+        if ($L -le 0) { Add-Skip $mk $r $script:skipWhy $script:skipBad; continue }
+        if ($r.depth -eq "limit") { $note = "length $L" }
         $a += @("--tokens-file", (Join-Path $Out "ids-$L.txt"))
         # (a long prompt: about 20 tokens a second at least, the 27B's 163,840 near the end of its context)
         $tmo = [math]::Max($TimeoutS, 600 + [int]($L / 20))
@@ -380,9 +414,11 @@ foreach ($m in $Models) {
       } elseif ($base.ContainsKey($key) -and $status -ne "ERROR" -and $status -ne "FAIL") {
         if ($base[$key] -ne $hash) { $status = "CHANGED" } elseif ($status -eq "rec") { $status = "ok" }
       }
+      # (a CHANGED limit row whose length moved (another driver, other free memory) says both: explainable, not a bug)
+      if ($status -eq "CHANGED" -and $baseNote.ContainsKey($key) -and $baseNote[$key] -ne $note) { $note += " (baseline: $($baseNote[$key]))" }
       if (@("DIFFERS", "CHANGED", "FAIL", "ERROR", "SHORT", "MISSING") -contains $status) { $bad++ }
       if ($form -eq "NOT TAKEN") { $notTaken++ }
-      $line = "{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}" -f $mk.name, $r.id, $r.expect, $hash, $status, $form, $sec
+      $line = "{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}" -f $mk.name, $r.id, $r.expect, $hash, $status, $form, $sec, $note
       [void]$rows.Add($line)
       Write-Host $line
       if (Test-Path $dump) { Remove-Item $dump }  # (the logits are large; the hash is what is kept)
@@ -406,7 +442,7 @@ if ($Baseline) {
     # (-DepthLengths: only those lengths were asked for)
     if ($kind -eq "depth" -and $DepthLengths.Count -and $DepthLengths -notcontains ($id -split ' ')[1]) { continue }
     if ($names -notcontains $mn -or $Kinds -notcontains $kind) { continue }
-    $line = "{0}`t{1}`t-`t{2}`tGONE`t-`t0" -f $mn, $id, $base[$key]
+    $line = "{0}`t{1}`t-`t{2}`tGONE`t-`t0`t-" -f $mn, $id, $base[$key]
     [void]$rows.Add($line); Write-Host $line; $bad++
   }
   foreach ($n in $notFound) { Write-Host "gemm_golden: $n not run (not in the HF cache): not ok under -Baseline"; $bad++ }
@@ -414,7 +450,7 @@ if ($Baseline) {
 $head = @("# tests/gemm_golden.ps1, $(Get-Date -Format 'yyyy-MM-dd HH:mm'), commit $commit", "# driver: $driver",
           "# cleared for the runs: $(if ($cleared) { $cleared } else { '-' }); kept: $(if ($kept) { $kept } else { '-' })",
           "# baseline: $(if ($Baseline) { $Baseline } else { '-' })$(if ($notFound.Count) { '; models not found: ' + ($notFound -join ' ') })",
-          "model`tkind`texpect`thash`tstatus`tform`tseconds")
+          "model`tkind`texpect`thash`tstatus`tform`tseconds`tnote")
 $res = Join-Path $Out "results.tsv"
 [IO.File]::WriteAllText($res, (($head + $rows) -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
 Write-Host "gemm_golden: $($rows.Count) runs, $bad not ok, $notTaken fusion rows whose form did not run (no proof); $res"

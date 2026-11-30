@@ -5,7 +5,11 @@
 # Per model, two runs through bench\gpu_guard.ps1, as table G measured them:
 #   a token  ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32: "launches: N per token"
 #   a chunk  runz --bench-pp 512 --n 1 --prof: the launches of the profile's table (the last profiled prompt pass)
-# A row is a model file and a card: the GPU's OpenCL name, as runz prints it ("kernels compiled by ... (NAME, driver").
+# A row is a model file and a card: the GPU's OpenCL name and PCI device id, as runz prints them ("kernels compiled by
+# ... (NAME, driver D, PCI id 0xID)"), written "NAME 0xID": one OpenCL name covers several iGPUs (the 125H's, Arrow
+# Lake H's, the 140T's), so the id keeps a card from being compared with another's rows (audit 2026-11-30 #3).
+# The expert path is pinned for every run: ARC_XSPLIT=0, so a streamed MoE model's token count does not move with the
+# expert cache's hits (the split token's extra launches); a model whose experts are all resident is unchanged by it.
 # Each count is compared with its row:
 #   OVER    above the row: a launch was added. The test fails (exit 1)
 #   UNDER   below the row: a gain. The row is to be lowered in the same commit (the test passes and says so)
@@ -72,6 +76,7 @@ $under = 0
 $errors = 0
 $checked = 0
 try {
+  $env:ARC_XSPLIT = "0"  # (the pinned expert path, above; put back with the rest after)
   foreach ($m in $Models) {
     $name = [IO.Path]::GetFileName($m)
     $env:ARC_LAUNCH_STATS = "1"
@@ -81,7 +86,10 @@ try {
     $o2 = Invoke-Runz @($m, "--bench-pp", "512", "--n", "1", "--prof")
     $c2 = $script:code
     # (the platform's name has parentheses of its own, "Intel(R) OpenCL Graphics": the device's follow its closing quote)
-    $card = if ($o1 -match 'kernels compiled by OpenCL platform "[^"]*" \((.+?), driver ') { $matches[1].Trim() } else { "" }
+    # (no PCI id printed, an older runz: no card, an error below, rather than a row of another iGPU)
+    $card = if ($o1 -match 'kernels compiled by OpenCL platform "[^"]*" \((.+?), driver [^,)]+, PCI id (0x[0-9a-fA-F]+)\)') {
+      "$($matches[1].Trim()) $($matches[2].ToLower())"
+    } else { "" }
     $tok = if ($o1 -match 'launches: (\d+) per token') { [int]$matches[1] } else { -1 }
     $chunk = 0
     foreach ($mm in [regex]::Matches($o2, '\((\d+) launches\)')) { $chunk += [int]$mm.Groups[1].Value }
@@ -106,6 +114,7 @@ try {
     }
   }
 } finally {
+  Remove-Item Env:ARC_XSPLIT -ErrorAction SilentlyContinue
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }  # (the caller's shell as it was)
 }
 if ($under) { Write-Host "launch_budget: $under count(s) below their rows: lower those rows in tests\launch_budget.txt in this commit" }

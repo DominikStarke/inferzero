@@ -21,7 +21,12 @@
 - **A matrix product's TOPS gets a share of the card's int8 peak.** The engine measures that peak once per GPU and
   driver (DP4a, and XMX where the card has it, with gpu_bench's probes) and keeps it in the data folder's
   `int8_peak.txt`, so later runs read it instead of measuring again. The laptop's DP4a: 13.0 TOPS; the 4B's prompt
-  products reach 58-69 % of it.
+  products reach 58-69 % of it. A product on the matrix units (XMX) is counted against the XMX peak and one on DP4a
+  against the DP4a peak, so a prompt mixing both gets one share. A model split over several GPUs by layers gets each
+  GPU's tables against that GPU's own peaks. The peak is kept only when the measurement ran alone (no other GPU
+  program running) and the file is written whole or not at all; a damaged line is measured again.
+- **The launch-budget test** (`tests/test_launch_budget.ps1`) tells cards apart by their PCI id too: one OpenCL name
+  covers several iGPUs. runz's "kernels compiled by" line now ends with the PCI id.
 - **The contributor kit** keeps those rows, the measured bandwidth and the int8 peak in its file (both
   `contrib_kit.ps1` and `.sh`).
 - **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts

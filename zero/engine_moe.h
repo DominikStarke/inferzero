@@ -281,7 +281,7 @@
       // (--prof's bytes, one token over its whole tile list: its NU experts' gate and up rows, its int8 row and scales,
       //  the h rows written. A prompt's tiles and their experts are known on the GPU only: no figure there)
       if (T == 1 && tiles == mtiles_)
-        launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + 2ull * F * 4) + E + E / 32 * 4);
+        launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + (uint64_t)F * 4) + E + E / 32 * 4);
       run("moe_gateup", k, 2, gws, lws);
     };
     auto quant_h = [&] {

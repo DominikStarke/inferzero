@@ -635,7 +635,7 @@
          //  rotated int8 activations and theirs, the output; launch_bytes, zero/engine.h)
         const uint64_t kp = (uint64_t)(s1 - s0) * 256, sc = h8_row() ? 4 : (kp / 256) * 4;
         launch_bytes((uint64_t)N * (kp + sc) + (uint64_t)Mp * (kp + sc) + (uint64_t)Mp * N * 4 * (ac ? 2 : 1),
-                     2ull * Mp * N * kp);
+                     2ull * Mp * N * kp, gemm_on_xmx(h8_qtype(), pt ? 1 : -1));
       }
       run(name, k, 2, gws, lws);
     }

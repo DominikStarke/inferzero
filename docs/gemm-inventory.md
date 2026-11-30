@@ -4,7 +4,9 @@ Phase 0 of the move to one shared GEMM layer ([docs/design-shared-gemm.md](desig
 user on 2026-11-27. The direction:
 1. collect the fastest GEMM and GEMV forms, their scaling forms included;
 2. the new route keeps every guard, bug fix and proven try / catch of the old paths;
-3. Inkling 2 Mini is the first model on it, then its optimization;
+3. the Qwen3.8 27B is the first model on it, the pilot (since 2026-11-30, the user's reorder by risk: it builds the
+   shared parts bit-identical); Inkling 2 Mini and the 35B follow, with Spark-X between (docs/plan-2026-11-30.md's
+   queue);
 4. then every model, the encoders, the tensor and the layer split, one at a time, the old path kept as a fallback
    until each is proven.
 
@@ -1117,12 +1119,13 @@ Each fused form in use: the unfused chain it replaces, its switch and default, w
 | Inkling 2 Mini | Xe-LPG: controller; decode+expert gemm; norm+quant; swiglu+quant (the fewest) | **1,356** | **385** | every visit: [mix + norm -> q / gate / rel / k / v / sink / kcp / vcp grouped, K / V convs in the epilogue] · [attention] · [o + post-conv + residual] · [FFN mix + norm -> router] · [top-k -> experts' gate / up, situ] · [experts' down]; later passes add the controllers' 4 |
 | the encoders (vision, audio, speech) | to fill | to measure | to work out | per encoder, once their GEMMs move to the layer |
 
-The gap between "now" and the floor is each model's fusion work. Inkling's is the largest (3.5x), which is one reason it
-goes first.
+The gap between "now" and the floor is each model's fusion work. Inkling's is the largest (3.5x). It was the first
+model until 2026-11-30; the 27B is the pilot now (it builds the shared parts bit-identical, with less risk), and
+Inkling's gap is worked once it is on the layer.
 
 Phase 0 records each of today's fused forms in this table with its proof. Phase 1 carries each one as a rule over the
 same kernels, bit-identical. The new fusions (the design's ways 1-8: fewer launches toward each model's floor) come
-after a model is on the layer, Inkling first.
+after a model is on the layer, in the queue's order: the 27B first.
 
 ## Exit rule for Phase 0
 
@@ -1131,7 +1134,7 @@ after a model is on the layer, Inkling first.
 3. C runs green twice in a row on the same build and driver, and E's baseline is taken on that build;
 4. F shows no uncounted buffer, or lists the ones the layer must count;
 5. only the discrete kinds' A / E / F / G rows may stay "unproven" until the kit comes back. Phase 1 then starts with
-   what the laptop can check: the host layer over unchanged kernels (the design's section 6.1);
+   what the laptop can check: the host layer over unchanged kernels (the design's section 6, the migration; 6.1 is the rewrite alternative);
 6. the user signs off.
 
 Phase 0's code, smallest first, each its own branch with C's hashes equal:

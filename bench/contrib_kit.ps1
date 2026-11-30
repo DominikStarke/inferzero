@@ -303,7 +303,8 @@ try {
           # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model
           #  list's line, which a loading server does not print: the first version read that one and a mock printing it
           #  passed, 2026-11-30. A mock must print the real program's lines, checked against a real log)
-          if ($l2 -match '^loaded in [\d.]+ s \|.*\| ctx (\d+) \|' -and $autoCtx -eq 0) { $autoCtx = [int]$Matches[1] }
+          # (with several slots the line says "ctx N in each of K slots": N, one slot's, which one prompt can fill)
+          if ($l2 -match '^loaded in [\d.]+ s \|.*\| ctx (\d+)( in each of \d+ slots)? \|' -and $autoCtx -eq 0) { $autoCtx = [int]$Matches[1] }
           if ($seenF.Add($l2)) { Add-Line $l2 }
         }
       }
