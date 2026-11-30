@@ -9,6 +9,30 @@
   compiling now counts as progress, as an expert read from the SSD already did, so a slow first run is waited for
   and a real hang is still caught.
 
+## 2026-11-30 (unreleased): each kernel's GB/s in the profile
+
+- **`--prof` and `--prof-gen` show how close each kernel comes to the card's memory speed.** Each kernel's row now
+  also gives its bytes read and written a call, its GB/s, and its share of the bandwidth the engine measures on that
+  card; a prompt's matrix product its int8 TOPS. `ARC_GEMM_PLAN=1`'s lines end with the launch's bytes. The bytes are
+  counted where the code that launches a kernel knows its shapes: the matrix products and their decode, the norm, one
+  token's experts, attention and DeltaNet's recurrence. Others show "-" (a prompt chunk's experts, Inkling 2's mixes),
+  never a guess. Logging only: the output is unchanged. On the laptop the large one-token products read at 82-100 %
+  of its 72-77 GB/s; Inkling 2's attention, a quarter of its generation step, at 5 %.
+- **A matrix product's TOPS gets a share of the card's int8 peak.** The engine measures that peak once per GPU and
+  driver (DP4a, and XMX where the card has it, with gpu_bench's probes) and keeps it in the data folder's
+  `int8_peak.txt`, so later runs read it instead of measuring again. The laptop's DP4a: 13.0 TOPS; the 4B's prompt
+  products reach 58-69 % of it. A product on the matrix units (XMX) is counted against the XMX peak and one on DP4a
+  against the DP4a peak, so a prompt mixing both gets one share. A model split over several GPUs by layers gets each
+  GPU's tables against that GPU's own peaks. The peak is kept only when the measurement ran alone (no other GPU
+  program running) and the file is written whole or not at all; a damaged line is measured again.
+- **The launch-budget test** (`tests/test_launch_budget.ps1`) tells cards apart by their PCI id too: one OpenCL name
+  covers several iGPUs. runz's "kernels compiled by" line now ends with the PCI id.
+- **The contributor kit** keeps those rows, the measured bandwidth and the int8 peak in its file (both
+  `contrib_kit.ps1` and `.sh`).
+- **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts
+  of 4,096, 32,768 and 131,072 tokens and at the model's longest context on that card, how fast the prompt ran and
+  each generated token's time, once each. About 10-30 more minutes a model.
+
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 
 - **The RAM tier stops itself before Windows' limit.** On Windows, before the tier takes each new 1 GiB of pinned

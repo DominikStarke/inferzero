@@ -879,6 +879,11 @@ inline bool load(const char* want_name = nullptr, uint32_t want_id = 0) {
     getDeviceInfo(device, 0x1031 /* CL_DEVICE_PLATFORM */, sizeof pl, &pl, nullptr);
     getDeviceInfo(device, 0x102B /* CL_DEVICE_NAME */, sizeof(dname) - 1, dname, nullptr);
     getDeviceInfo(device, 0x102D /* CL_DRIVER_VERSION */, sizeof(dver) - 1, dver, nullptr);
+    // (the PCI device id after the driver: Meteor Lake's, Arrow Lake H's and the 140T's iGPUs share one OpenCL name,
+    //  tests/test_launch_budget.ps1 keys its rows by both; audit 2026-11-30 #3)
+    cl_uint pci = 0;
+    if (getDeviceInfo(device, 0x4251 /* CL_DEVICE_ID_INTEL */, sizeof pci, &pci, nullptr) == 0 && pci)
+      snprintf(dver + strlen(dver), sizeof dver - strlen(dver), ", PCI id 0x%04x", (unsigned)pci);
     const std::string pn = pl ? platform_name(pl) : std::string();
     std::string all;
     for (void* p : plats) all += (all.empty() ? "" : ", ") + platform_name(p);

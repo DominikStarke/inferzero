@@ -879,6 +879,8 @@
     cl_kernel k = kernel("x16", "-DACT_ONLY", "act_half");
     set_args(k, 0, aq, asc, Mp, K, act32, x16_ah_, x16_rs_);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    // (--prof's bytes: the int8 rows and their scales read, the f16 rows and their scales written)
+    launch_bytes((uint64_t)Mp * K + (uint64_t)Mp * (K / (act32 ? 32 : 256)) * 4 + (uint64_t)Mp * K * 2 + (uint64_t)Mp * 4);
     run("x16_act", k, 2, gws, lws);
   }
   // one GEMM, as matmul1 launches gemm.cl (row groups, split-K over ~17 superblocks of long rows); false: not a
@@ -901,6 +903,12 @@
     for (int sp = 0; sp < splits; ++sp) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1, M = Mp;
       set_args(k, 0, wq, wh, x16_ah_, x16_rs_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
+      {  // (--prof's bytes: the int8 weight and its scales, the f16 activations and their rows' scales, the output.
+         //  Its products are f16 on XMX, not int8: no operations counted against the int8 peak)
+        const uint64_t kp = (uint64_t)(s1 - s0) * 256;
+        launch_bytes((uint64_t)N * kp + (uint64_t)N * (kp / 256) * w8_hdr_bytes(qtype) + (uint64_t)Mp * (kp * 2 + 4) +
+                     (uint64_t)Mp * N * 4 * (ac ? 2 : 1));
+      }
       run(name, k, 2, gws, lws);
     }
     return true;

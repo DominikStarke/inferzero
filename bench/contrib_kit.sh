@@ -4,9 +4,13 @@
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
-#   F  what --ctx auto picks and the GPU memory the server reports for it.
-#   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--self-test]
+#   F  what --ctx auto picks and the GPU memory the server reports for it;
+#   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
+#   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--self-test]
 # --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. About 10-20 minutes a model.
+# --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
+# F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
+# per-step times show the slope over depth); ~10-30 more minutes a model. Off with --quick.
 # --self-test: the name hiding over fixed sample lines, no GPU run; exit 1 on any line not as expected.
 # bench/contrib_kit.ps1 is the same for Windows; the two must stay the same (change both together). Every GPU run goes
 # through bench/gpu_guard.sh. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -20,15 +24,16 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 SELFTEST=0
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 SELFTEST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
     --device) DEVICE=$2; shift 2;;
     --out) OUT=$2; shift 2;;
     --quick) QUICK=1; shift;;
+    --depth) DEPTH=1; shift;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--self-test])" >&2; exit 1;;
+    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--self-test])" >&2; exit 1;;
   esac
 done
 TMP=$(mktemp -d)
@@ -173,16 +178,18 @@ stop_server() {  # GPID: only the serverz this kit's gpu_guard started (by proce
 }
 
 step() {  # TITLE KEEP_REGEX ENV(k=v, or -) ARGS...: one runz run through gpu_guard, its lines matching KEEP
+  # (STEP_TIMEOUT: the run's time limit in seconds, default 1800; the depth runs set it by their length)
   local title="$1" keep="$2" envs="$3"; shift 3
   local m="$1"; shift
+  local t="${STEP_TIMEOUT:-1800}"
   add ""
   add "## $title"
   local o code
   if [ "$envs" = - ]; then
-    o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "$@" 2>&1); code=$?
+    o=$(bash "$GUARD" --timeout "$t" -- "$RUNZ" "$m" "$@" 2>&1); code=$?
     add "runz <model> $*"
   else
-    o=$(env "$envs" bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "$@" 2>&1); code=$?
+    o=$(env "$envs" bash "$GUARD" --timeout "$t" -- "$RUNZ" "$m" "$@" 2>&1); code=$?
     add "runz <model> $*  ($envs)"
   fi
   while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -E "$keep")
@@ -221,8 +228,10 @@ for m in "${MODEL_LIST[@]}"; do
     step "E. speed, prompt 4096 (run $i)" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1
   done
   step "G. launches a generated token (ARC_LAUNCH_STATS=1)" '^(launches:|tg[0-9])' ARC_LAUNCH_STATS=1 "$m" --bench-pp 512 --n 32
-  step "G. generation profile (--prof-gen)" '(launches\)|tg steps)' - "$m" --bench-pp 512 --n 32 --prof-gen
-  step "G. prompt profile (--prof)" 'launches\)' - "$m" --bench-pp 512 --n 1 --prof
+  # (each kernel's row: its time, launches, bytes a call, GB/s and share of the GPU's measured peak, a GEMM's TOPS; the
+  #  table's first lines say the peak and the GPU time in all)
+  step "G. generation profile (--prof-gen)" '(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 32 --prof-gen
+  step "G. prompt profile (--prof)" '(launches\)|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 1 --prof
   # F: --ctx auto in the server: its memory line, then the server it started is stopped (by process, not by name)
   add ""
   add "## F. memory (serverz --ctx auto)"
@@ -240,6 +249,23 @@ for m in "${MODEL_LIST[@]}"; do
   while IFS= read -r l; do add "$(printf '%s' "$l" | sed -E 's/^[^ ]+ [^ ]+ [IWE] //')"; done \
     < <(grep -v 'gpu_guard: ' "$LOG" | grep -E 'memory \(--ctx auto\)|--ctx auto|loaded|context|error|failed' |
         sed -E 's/^[^ ]+ [^ ]+ [IWE] //' | awk '!seen[$0]++')  # (each line once, as the .ps1)
+  # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
+  if [ $DEPTH = 1 ] && [ $QUICK = 0 ]; then
+    # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model list's
+    #  line, which a loading server does not print: the first version read that one and a mock printing it passed,
+    #  2026-11-30. A mock must print the real program's lines, checked against a real log)
+    AUTO=$(grep -v 'gpu_guard: ' "$LOG" | sed -n -E 's/.*loaded in [0-9.]+ s \|.*\| ctx ([0-9]+)( in each of [0-9]+ slots)? \|.*/\1/p' | head -1)
+    LIM=0
+    [ -n "$AUTO" ] && LIM=$((AUTO - 128 - 16))
+    if [ "$LIM" -le 0 ]; then add ""; add "## E at depth: skipped (F gave no --ctx auto context)"; fi
+    for L in 4096 32768 131072; do
+      [ "$L" -lt "$LIM" ] || continue
+      STEP_TIMEOUT=$((600 + L / 20)) step "E at depth, prompt $L + generation 128" '^(pp[0-9]|tg[0-9]|tg steps)' ARC_BENCH_RUNS=1 "$m" --bench-pp "$L" --n 128
+    done
+    if [ "$LIM" -gt 0 ]; then
+      STEP_TIMEOUT=$((600 + LIM / 20)) step "E at depth, prompt $LIM + generation 128 (the limit)" '^(pp[0-9]|tg[0-9]|tg steps)' ARC_BENCH_RUNS=1 "$m" --bench-pp "$LIM" --n 128
+    fi
+  fi
 done
 echo
 echo "Done. Please attach this file to the GitHub issue: $OUT"
