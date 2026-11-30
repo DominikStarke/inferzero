@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the Linux launcher's menu answers keys faster again (#81)
+
+- **The menu no longer starts a stack of small programs on every key.** d-dorok saw the CPU use and the input delay
+  come back over SSH. Each redraw still ran a few dozen subshells for the model's fields, the drafting default and
+  every row. These are now read once when the menu opens, and the rows are built in place. The menu shows the same
+  text, with one change: the folded options' row reads "N more that do not apply, folded" (or "..., shown"), and the
+  `a` key that folds them appears only once, in the keys line at the bottom.
+
 ## 2026-11-30 (unreleased): Arc 140T prompts 8-16 % faster by default
 
 - **The Arc 140T preset's prompt GEMMs now use the big tile by default** (`ARC_140T_BIG`, opt-in since 2026-11-23).
