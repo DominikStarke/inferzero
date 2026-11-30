@@ -666,6 +666,25 @@ marker by hand: that variable moves the marker too. The per-model budget file `t
 
 | Model | Card | Launches a token | Launches a 512 chunk | Warm-up (cold) | Start (cold) |
 |---|---|---|---|---|---|
+| Qwen3.5 4B UD-Q4_K_XL | 125H | 426 (floor 161) | 538 | 1.7 s | 7.8 s |
+| Qwen3.5 9B UD-Q4_K_XL | 125H | 426 (floor 161) | 969 | 3.1 s | 8.8 s |
+| Qwen3.8 27B GSQ-RCO IQ3_S | 125H | 837 (floor 321) | 1,522 | 8.4 s | 21.7 s |
+| Qwen3.6 35B-A3B UD-IQ4_XS | 125H | 632 (floor 241) | 1,232 | 1.9 s | 15.0 s |
+| Inkling 2 Mini UD-IQ4_XS | 125H | 1,387 (floor 385) | 2,341 | 9.8 s | 19.1 s |
+
+How it was measured (2026-11-30, fix/phase0-tables b3d4f80, driver 32.0.101.9175):
+- **A token:** `ARC_LAUNCH_STATS=1`, `runz --bench-pp 512 --n 32`.
+- **A chunk:** the launch counts of `--prof`'s table, which covers the last profiled 512-row prompt pass only.
+- **Cold:** `serverz` with `ARC_NO_KCACHE=1` (our kernel cache off, every kernel built), the warm-up line and the time
+  to "listening on". The driver may keep a cache of its own, so the cold warm-up may still be shorter than a first run
+  after a driver update.
+- **What stands out:**
+  - Every model runs 2.6-3.6 times its floor: Inkling 2 the most (1,387 against 385), then the 4B and 9B (2.6x).
+  - The 9B's chunk has nearly twice the 4B's launches (969 against 538): its W8 is just in time, so `decode_w8` (167)
+    and `h8_weights` (143) run per chunk.
+  - Inkling 2 and the 35B wait on the host per token (51 and 43 waits), the others 3: their routing reads.
+- **The floors and today's counts** are kept per model in `tests/launch_budget.txt`, with the fusion ways that close
+  each gap. Its test, `tests/test_launch_budget.ps1`, is still to come.
 
 ### Each kernel's GB/s against the card's peak (the user, 2026-11-30; the Inkling speed plan's step 0)
 
