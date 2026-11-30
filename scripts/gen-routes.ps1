@@ -43,6 +43,8 @@ $rules = @(
   @('^ops_dflash\.cl$', '.', 'Phase 2 (drafters)', 'the DFlash2 drafter''s own kernels; its products through the layer', 'golden dflash kind (to add)'),
   @('^ops_inkling\.cl$', '^dsp_', 'item 7 (Inkling)', 'the DSpark drafter''s own kernels; its products through the layer', 'golden dspark kind (to add)'),
   @('^ops_inkling\.cl$', '^ink_attn_pp$', 'item 7 (Inkling)', 'opt-in (`ARC_INK_ATTN_PP=1`): the prompt attention one sub-group a row and query head; kept as the prompt form or deleted with item 7', 'KL against f32 (prompt chunks); golden Inkling with it off'),
+  @('^ops_inkling\.cl$', '^ink_attn_ps$', 'item 7 (Inkling)', 'opt-in (`ARC_INK_ATTN_PS=S`): the prompt attention with each row''s keys in slices of one work-group; kept as the prompt form or deleted with item 7', 'KL against f32 (prompt chunks); golden Inkling with it off'),
+  @('^ops_inkling\.cl$', '^ink_attn_qb$', 'item 7 (Inkling)', 'opt-in (`ARC_INK_ATTN_QB=1`): the prompt attention in query blocks, flash-attention style; kept as the prompt form or deleted with item 7', 'KL against f32 (prompt chunks); golden Inkling with it off'),
   @('^ops_inkling\.cl$', '.', 'item 7 (Inkling)', 'Inkling''s chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs', 'golden Inkling'),
   @('^ops_ds41\.cl$', '.', 'Phase 3: DeepSeek-V4.1', 'its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue', 'tiny DeepSeek model (make_tiny_deepseek41), contributor'),
   @('^tp\.cl$', '.', 'with each model''s split (3.15)', 'the device sum post-op (generation and prompt forms)', 'golden tp2 / tp3 / layer under ARC_TP_SIM; contributors with several GPUs'),
