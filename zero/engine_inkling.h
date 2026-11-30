@@ -917,6 +917,14 @@
     set_args(kk, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, EX, NR, ink_att_, HH, HK, P0, W, CP, CK, NCH,
              parts, ink_acnt_);
     size_t g[2] = {(size_t)16 * G * nch, (size_t)T * HKV}, l[2] = {(size_t)16 * G, 1};
+    {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
+       //  rows' q / r / sink / gate floats read, the output written) and the chunks' parts, written once and read once
+       //  by the merge: T x H x nch x (D + 2) floats each way)
+      const int KG = HKV * hp.head_dim, D = hp.head_dim;
+      const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+      launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4 +
+                   2ull * T * H * nch * (D + 2) * 4);
+    }
     run("ink_attn_dec", kk, 2, g, l);
   }
   void ink_layer(int slot, int T, int Mp, bool msgs, int& nb) {
