@@ -9,6 +9,16 @@
   compiling now counts as progress, as an expert read from the SSD already did, so a slow first run is waited for
   and a real hang is still caught.
 
+## 2026-11-30 (unreleased): each kernel's GB/s in the profile
+
+- **`--prof` and `--prof-gen` show how close each kernel comes to the card's memory speed.** Each kernel's row now
+  also gives its bytes read and written a call, its GB/s, and its share of the bandwidth the engine measures on that
+  card; a prompt's matrix product its int8 TOPS. `ARC_GEMM_PLAN=1`'s lines end with the launch's bytes. The bytes are
+  counted where the code that launches a kernel knows its shapes: the matrix products and their decode, the norm, one
+  token's experts. Others show "-" (attention, DeltaNet, a prompt chunk's experts), never a guess. Logging only: the
+  output is unchanged. On the laptop the large one-token products read at 82-100 % of its 72-77 GB/s.
+- **The contributor kit** keeps those rows and the measured bandwidth in its file (both `contrib_kit.ps1` and `.sh`).
+
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 
 - **The RAM tier stops itself before Windows' limit.** On Windows, before the tier takes each new 1 GiB of pinned

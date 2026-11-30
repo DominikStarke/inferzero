@@ -667,6 +667,47 @@ marker by hand: that variable moves the marker too. The per-model budget file `t
 | Model | Card | Launches a token | Launches a 512 chunk | Warm-up (cold) | Start (cold) |
 |---|---|---|---|---|---|
 
+### Each kernel's GB/s against the card's peak (the user, 2026-11-30; the Inkling speed plan's step 0)
+
+`--prof` and `--prof-gen` print, per kernel, its bytes read and written a call, its achieved GB/s and its share of the
+card's measured read bandwidth (`Engine::read_gbs`, the same figure as "N % of this GPU's measured"), and a prompt
+GEMM's int8 TOPS. `ARC_GEMM_PLAN=1`'s line ends with the launch's bytes. The bytes are what each call must read and
+write at least once, from the shapes its launching code knows (`Engine::launch_bytes`): the GEMVs (raw rows), the W8
+and H8 GEMMs (the weight's form as that kernel reads it), `decode_w8`, `gemv_gu`, `rmsnorm_quant`, and one token's
+experts (`moe_gateup` / `moe_down` over its whole tile list). A GEMM's tiles may re-read through the caches, so its
+GB/s is the least it moved. Kernels whose bytes the launching code does not know print "-", never a guess: attention,
+DeltaNet's recurrence and conv, Inkling 2's mixes and controller, a prompt chunk's experts (its tiles and their experts
+are known on the GPU only). Logging only: the golden base equal on all five models.
+
+**The laptop** (Core Ultra 5 125H, measured 72-77 GB/s; `--bench-pp 512`, generation 32 tokens; main ebd3bb5 +
+this branch). Generation, the largest kernels:
+
+| Model | Kernel | Share of the step | MB a call | GB/s | Of the peak |
+|---|---|---|---|---|---|
+| Qwen3.5 4B | `gemm_down` / `gemm_gate` / `gemm_up` | 16 / 14 / 14 % | 16.6 / 13.8 / 13.8 | 67-68 | 87-88 % |
+| Qwen3.5 4B | `lm_head` | 15 % | 522 | 71.8 | 93 % |
+| Qwen3.5 4B | `gemm_k` / `gemm_v` / `gemm_ab` (small) | 0.7 % each | 1.6 / 2.2 / 0.18 | 38 / 50 / 13 | 50 / 64 / 17 % |
+| Qwen3.8 27B | `gemm_down` / `gemm_up` / `gemm_gate` | 21 / 20 / 20 % | 40.6 / 37.7 / 37.4 | 60-62 | 82-84 % |
+| Qwen3.8 27B | `lm_head` | 5 % | 716 | 74.4 | 100 % |
+| Qwen3.6 35B-A3B | `gemm_qkvz` | 24 % | 26.9 | 71.9 | 99 % |
+| Qwen3.6 35B-A3B | `moe_gateup` / `moe_down` (one token's 8 experts) | 14 / 8 % | 7.3 / 4.7 | 45 / 49 | 62 / 68 % |
+| Inkling 2 Mini | `ink_attn` | 26 % | - | - | - |
+| Inkling 2 Mini | `moe_gateup` / `moe_down` | 18 / 10 % | 24.2 / 13.5 | 58.5 / 59.0 | 82 % |
+| Inkling 2 Mini | `ink_qkv_stack` / `ink_o` | 10 / 5 % | 17.3 / 7.5 | 67 / 65 | 93 / 90 % |
+
+- **The byte counts check out:** the 4B's GEMV rows sit at 74-93 % of the measured 77 GB/s, the heads at 93-100 %,
+  as one token's weight-bound GEMVs should.
+- **What it shows:** the large GEMVs are near the bandwidth; the small ones (`gemm_k`, `gemm_v`, `gemm_ab`, under 2 MB)
+  and the 35B's experts (62-68 %) are not. On Inkling 2 the largest kernel of generation is its attention (26 % of a
+  step), whose bytes the code does not count yet; its experts read at 82 %.
+- **The prompt's GEMMs** (512 rows) do 7.3-9.0 int8 TOPS on DP4a (H8 on the 4B, W8 on the 27B and the 35B): compute
+  bound, so their GB/s (12-20) is not the measure. The int8 peak is not measured in the engine yet, so no share of it.
+  A prompt's experts (62 % of the 35B's prompt, 61 % of Inkling 2's) print "-".
+- **Spills seen on the way:** Inkling 2's one-token `moe_gateup_q` (Q5_K, TM 1) spills 320 bytes on Xe-LPG; the
+  prompt tiles' `moe_gateup_q` 700-1,600 bytes (the 35B's and Inkling 2's types).
+- **Next for this step:** the bytes of attention (its KV rows over the context), DeltaNet's recurrence (its state),
+  Inkling 2's mixes and controller, and a prompt's experts (the tile count read back under `--prof`); the int8 peak.
+
 ## H. Switches that steer GEMM / GEMV / expert choices
 
 349 distinct `getenv("ARC_...")` names (2026-11-27). Each is listed with the function that reads it and the member it

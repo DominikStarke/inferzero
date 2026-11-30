@@ -311,6 +311,17 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
   static uint64_t raw_bytes(const GpuWeight& w) { return (uint64_t)w.N * (w.K / 256) * gguf_sb_bytes(w.type); }
   std::map<std::string, double> prof_ms;
   std::map<std::string, int> prof_n;
+  // (--prof / --prof-gen: per kernel name the bytes its launches read and wrote, and their integer operations, summed
+  //  over the launches whose code knows them (launch_bytes); prof_nb: how many of its launches did. A kernel none of
+  //  whose launches knows them is "-" in the table: its bytes are not guessed)
+  std::map<std::string, double> prof_bytes, prof_ops;
+  std::map<std::string, int> prof_nb;
+  // the next launch's bytes read + written and its integer operations (2 x M x N x K for a GEMM; 0 for others), set by
+  // the code that knows its shapes just before run(), which takes them for the profile and ARC_GEMM_PLAN's line and
+  // clears them. Logging only: no launch depends on them
+  uint64_t lb_bytes_ = 0, lb_ops_ = 0;
+  void launch_bytes(uint64_t bytes, uint64_t ops = 0) { lb_bytes_ = bytes, lb_ops_ = ops; }
+  void prof_clear() { prof_ms.clear(), prof_n.clear(), prof_bytes.clear(), prof_ops.clear(), prof_nb.clear(); }
   // (runz's --prof on a tensor split: a shard's pending events into prof_ms, on its own GPU (zrt::cur set by the caller);
   //  the shards' passes do not collect them themselves)
   void collect_profile_pub() { collect_profile(); }
@@ -1255,18 +1266,22 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
            const std::source_location loc = std::source_location::current()) {
     cl_event e = nullptr;
     CL_CHECK(clEnqueueNDRangeKernel(cl_.queue, k, dims, nullptr, gws, lws, 0, nullptr, profile ? &e : nullptr));
-    if (profile) events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e});
+    if (profile)
+      events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
+                         lb_bytes_, lb_ops_});
     if (plan_on()) plan_note(name, k, dims, gws, lws, loc);  // (after the launch: the group size clrt chose is set)
     if (gc_log_) gc_note(k);  // (tools/gemm_check.cpp: the kernels a check launched, zero/gemm_check.h)
+    lb_bytes_ = lb_ops_ = 0;  // (this launch's: the next one's are set by its own code, or unknown)
   }
 #include "gemm_plan.h"  // (ARC_GEMM_PLAN=1: the log of each launch's kernel and options)
   void collect_profile() {
     if (!profile) return;
     clFinish(cl_.queue);
-    for (auto& [n, e] : events_) {
-      prof_ms[n] += ClRt::event_ms(e);
-      prof_n[n]++;
-      clReleaseEvent(e);
+    for (auto& ev : events_) {
+      prof_ms[ev.n] += ClRt::event_ms(ev.e);
+      prof_n[ev.n]++;
+      if (ev.bytes) prof_bytes[ev.n] += (double)ev.bytes, prof_ops[ev.n] += (double)ev.ops, prof_nb[ev.n]++;
+      clReleaseEvent(ev.e);
     }
     events_.clear();
   }
@@ -1300,12 +1315,15 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
     // whole rows of up to 16 superblocks, staged in local memory with coalesced loads (decode_w8_sl): types without
     // mins (Qwen3.6 35B prompt experts, 2048-token chunk: IQ3_XXS 1038 -> 518 ms, IQ4_XS 433 -> 303 ms)
     const int nsb = K / 256;
+    // (--prof's bytes: the raw rows read, the W8 form written, its header 8 or 10 words a row and superblock)
+    const uint64_t dec_bytes = (uint64_t)N * nsb * (raw_padded_sb_bytes(type) + 256 + (is_per32_type(type) && !mins ? 32 : 40));
     const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     if (sl) {
       cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) + (iq3t ? " -DIQ3T" : ""), "decode_w8_sl");
       set_args(k, 0, raw, N, K, tabs_, dq, dh);
       size_t g1 = (size_t)N * nsb, l1 = (size_t)16 * nsb;
+      launch_bytes(dec_bytes);
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
@@ -1313,6 +1331,7 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
     size_t gws[2] = {(size_t)N, (size_t)K / 256}, lws[2] = {lx, 1};
+    launch_bytes(dec_bytes);
     run(nm.c_str(), k, 2, gws, lws);
   }
 
@@ -1550,6 +1569,7 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
     set_args(k, 0, g.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a, u.raw);
     const size_t sgs = (size_t)N / grows, l1 = vk ? 256 : xe2_gemv_wg(sgs);  // (the work-group of one matrix's launch)
     size_t g1 = (2 * sgs * 16 + l1 - 1) / l1 * l1;
+    launch_bytes(gemv_bytes(raw_bytes(g) + raw_bytes(u), K, 2ull * N, 1, a));  // (both matrices, one input, 2N outputs)
     run("gemm_gate_up", k, 1, &g1, &l1);
     return true;
   }
@@ -1663,6 +1683,7 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
           set_args(k, 0, from(w.raw, (size_t)r0 * row_bytes), n, K, tabs_, aq_, asc_, absum_, M, C, co, a);
           const size_t sgp = (size_t)(n + grows - 1) / grows, lp = vk ? 256 : xe2_gemv_wg(sgp);
           size_t gp = (sgp * 16 + lp - 1) / lp * lp;
+          launch_bytes(gemv_bytes((uint64_t)row_bytes * n, K, n, 1, a));
           run(name, k, 1, &gp, &lp);
         }
         return;
@@ -1673,6 +1694,8 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
       size_t g1 = (sgs * 16 + l1 - 1) / l1 * l1;
       // (ARC_PROF_GVTYPE=1, profiling: each one-token GEMV's row of --prof-gen split by weight type, "gemm_gate Q4_K")
       static const bool by_type = getenv("ARC_PROF_GVTYPE") && atoi(getenv("ARC_PROF_GVTYPE")) != 0;
+      // (the two-pass GEMV, -DQ2F: the same weights once, both passes' activations and outputs)
+      launch_bytes(gemv_bytes(raw_bytes(w), K, N, fz ? 2 : 1, a));
       if (by_type && profile) {
         const std::string nm = std::string(name) + " " + ggml_type_name(w.type);
         run(nm.c_str(), k, 1, &g1, &l1);
@@ -1717,6 +1740,7 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
       rd_bytes += raw_bytes(w);
       set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
       size_t g1 = ((size_t)(N + gr - 1) / gr * 16 + 255) / 256 * 256, l1 = 256;
+      launch_bytes(gemv_bytes(raw_bytes(w), K, N, fuse ? 2 * T : T, a));
       run(name, k, 1, &g1, &l1);
       return;
     }
@@ -1770,9 +1794,25 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
     for (int sp = 0; sp < splits; ++sp) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1;
       set_args(k, 0, wq, wh, aq_, asc_, absum_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
+      launch_bytes(gemm_bytes((uint64_t)(s1 - s0) * 256, N, Mp, w8_hdr_bytes(w.gemm_qtype), ac),
+                   2ull * Mp * N * (uint64_t)(s1 - s0) * 256);
       run(name, k, 2, gws, lws);
     }
   }
+  // (--prof's bytes, zero/engine.h launch_bytes: the bytes a launch reads and writes at least once, its weight's
+  //  form as that kernel reads it, the activations' int8 rows and their per-32 scales, the output's floats (read too
+  //  when added to, a > 0). A GEMM's tiles may read a weight more than once through the caches: the figure is the
+  //  traffic it must have, so its GB/s is the least the kernel moved)
+  static uint64_t gemv_bytes(uint64_t weight, uint64_t K, uint64_t N, uint64_t T, int acc) {
+    return weight + T * (K + K / 32 * 4) + T * N * 4 * (acc ? 2 : 1);
+  }
+  // (a GEMM piece over Kp values of its rows: the int8 weight values, hdr bytes of scales per row and superblock, the
+  //  int8 activations with their per-32 scales, the output)
+  static uint64_t gemm_bytes(uint64_t Kp, uint64_t N, uint64_t M, uint64_t hdr, int acc) {
+    return N * Kp + N * (Kp / 256) * hdr + M * (Kp + Kp / 32 * 4) + M * N * 4 * (acc ? 2 : 1);
+  }
+  // (the W8 form's header bytes per row and superblock, decode.cl HSTR: 8 words for the per-32 Q8_0 form, 10 else)
+  static uint64_t w8_hdr_bytes(int gemm_qtype) { return gemm_qtype == (int)GGML_Q8_0 ? 32 : 40; }
 
   // Activation layout for a GEMM input: per-32 scales for sensitive inputs, the single-token GEMV, or on request.
   int act32_for(bool sensitive) const { return (cur_T_ <= 8 || sensitive || opt.act32_all) ? 1 : 0; }
@@ -1789,6 +1829,10 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
       gws[0] = 256 * (size_t)((K / 256 + 15) / 16);
       gws[1] = (size_t)T;
     }
+    // (--prof's bytes: the valid rows' floats and the norm weight read; the int8 rows, their scales (per 32 or 256)
+    //  and per-16 sums written, and H8R's float copy where the engine keeps one, H8F)
+    launch_bytes((uint64_t)T * K * 4 + (uint64_t)K * 4 +
+                 (uint64_t)T * (K + K / (act32 ? 32 : 256) * 4 + K / 16 * 2 + (h8f_off_ ? (uint64_t)K * 4 : 0)));
     run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
   }
 
@@ -2174,6 +2218,9 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
     int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = 1;
     set_args(k_rmsnorm_, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
     size_t gws[2] = {256, (size_t)n}, lws[2] = {256, 1};
+    // (--prof's bytes, as rmsnorm_quant's: the rows and the norm weight read, the int8 rows, per-32 scales and per-16
+    //  sums written, and the f32 rows to hout when asked)
+    launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
     matmul(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)

@@ -221,8 +221,10 @@ for m in "${MODEL_LIST[@]}"; do
     step "E. speed, prompt 4096 (run $i)" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1
   done
   step "G. launches a generated token (ARC_LAUNCH_STATS=1)" '^(launches:|tg[0-9])' ARC_LAUNCH_STATS=1 "$m" --bench-pp 512 --n 32
-  step "G. generation profile (--prof-gen)" '(launches\)|tg steps)' - "$m" --bench-pp 512 --n 32 --prof-gen
-  step "G. prompt profile (--prof)" 'launches\)' - "$m" --bench-pp 512 --n 1 --prof
+  # (each kernel's row: its time, launches, bytes a call, GB/s and share of the GPU's measured peak, a GEMM's TOPS; the
+  #  table's first lines say the peak and the GPU time in all)
+  step "G. generation profile (--prof-gen)" '(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s)' - "$m" --bench-pp 512 --n 32 --prof-gen
+  step "G. prompt profile (--prof)" '(launches\)|GPU time by kernel|measured [0-9]+ GB/s)' - "$m" --bench-pp 512 --n 1 --prof
   # F: --ctx auto in the server: its memory line, then the server it started is stopped (by process, not by name)
   add ""
   add "## F. memory (serverz --ctx auto)"

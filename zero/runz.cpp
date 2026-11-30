@@ -167,17 +167,41 @@ static void warn_gpu_neighbours() {
                     "measured now are not representative.\n", found.c_str());
 }
 
-// " (P % of this GPU's measured N GB/s)": the read bandwidth measured once on this machine (Engine::read_gbs)
-static std::string peak_note(Engine& eng, double gbs) {
+// the read bandwidth measured once on this machine (Engine::read_gbs), 0 when it could not be measured
+static double peak_gbs(Engine& eng) {
   static double peak = -1;
   if (peak < 0) {
+    const bool prof = eng.profile;
+    eng.profile = false;  // (its own launches are no kernel of the model's: not in the profile)
     try { peak = eng.read_gbs(); } catch (const std::exception&) { peak = 0; }  // (no room left for its buffer)
+    eng.profile = prof;
   }
+  return peak;
+}
+// " (P % of this GPU's measured N GB/s)": the read bandwidth measured once on this machine (Engine::read_gbs)
+static std::string peak_note(Engine& eng, double gbs) {
+  const double peak = peak_gbs(eng);
   // (a pass that read its weights faster than the probe's figure: the probe timed something else, so no figure; #45, #80)
   if (peak <= 0 || gbs > peak * 1.1) return "";
   char s[96];
   snprintf(s, sizeof(s), " (%.0f %% of this GPU's measured %.0f GB/s)", gbs / peak * 100, peak);
   return s;
+}
+
+// --prof / --prof-gen's bytes per kernel (Engine::launch_bytes, logging only): "  B MB a call, G GB/s, P % of the
+// measured peak[, T TOPS]". G is the bytes every call read and wrote at least once over its GPU time, so it is the least
+// it moved (a GEMM's tiles re-read through the caches). Where only some of a kernel's launches know their bytes, the
+// figure would mix them: "  (bytes for k of n launches)"; where none does, "  -"
+static std::string prof_bw(Engine& e, const std::string& n, double ms) {
+  const int nb = e.prof_nb.count(n) ? e.prof_nb[n] : 0, nn = e.prof_n[n];
+  if (nb == 0) return "  -";
+  if (nb != nn) return "  (bytes for " + std::to_string(nb) + " of " + std::to_string(nn) + " launches)";
+  const double bytes = e.prof_bytes[n], ops = e.prof_ops[n], s = ms / 1000.0, peak = peak_gbs(e);
+  char b[160];
+  int k = snprintf(b, sizeof b, "  %8.3f MB a call  %7.1f GB/s", bytes / nb / 1e6, s > 0 ? bytes / s / 1e9 : 0.0);
+  if (peak > 0 && s > 0) k += snprintf(b + k, sizeof b - k, "  %4.0f %%", bytes / s / 1e9 / peak * 100);
+  if (ops > 0 && s > 0) snprintf(b + k, sizeof b - k, "  %6.2f TOPS", ops / s / 1e12);
+  return b;
 }
 
 // (--prof / --prof-gen on a split model, 2026-11-23: the split paths took no profile flags, so they printed nothing
@@ -190,9 +214,10 @@ static void print_split_prof(Engine& e, const char* what, int r) {
   for (auto& [n, ms] : e.prof_ms) rows.push_back({ms, n});
   std::sort(rows.rbegin(), rows.rend());
   printf("GPU time by kernel, %s %d: total %.1f ms\n", what, r, total);
-  for (auto& [ms, n] : rows) printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)\n", n.c_str(), ms, total > 0 ? 100 * ms / total : 0.0, e.prof_n[n]);
-  e.prof_ms.clear();
-  e.prof_n.clear();
+  for (auto& [ms, n] : rows)
+    printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, total > 0 ? 100 * ms / total : 0.0, e.prof_n[n],
+           prof_bw(e, n, ms).c_str());
+  e.prof_clear();
 }
 // --gpus N --split layer: the model's layers over N GPUs (zero/mgpu/engine_pp.h): the prompt (or --bench-pp N), then
 // greedy generation, as run_tp; --tensor-split a,b,...: each GPU's share of the layers
@@ -1086,8 +1111,7 @@ static int run_main(int argc, char** argv) {
       if (prof_gen) {  // (--prof-gen: GPU time per kernel of a step, alone and batched, over `reps` steps each)
         std::map<std::string, double> a, b;
         auto run_prof = [&](std::map<std::string, double>& out, bool batched) {
-          eng.prof_ms.clear();
-          eng.prof_n.clear();
+          eng.prof_clear();
           eng.profile = true;
           for (int r = 0; r < reps; ++r) {
             if (batched) eng.forward_batch(sl, tk);
@@ -1436,8 +1460,7 @@ static int run_main(int argc, char** argv) {
     const int runs = getenv("ARC_BENCH_RUNS") ? std::max(1, atoi(getenv("ARC_BENCH_RUNS"))) : 3;
     for (int r = 0; r < runs; ++r) {
       eng.reset();
-      eng.prof_ms.clear();
-      eng.prof_n.clear();
+      eng.prof_clear();
       eng.profile = prof && r == runs - 1;
       auto t0 = std::chrono::steady_clock::now();
       eng.forward(bt.data(), bench_pp);
@@ -1445,7 +1468,7 @@ static int run_main(int argc, char** argv) {
       printf("pp%d run %d: %.1f ms  ->  %.1f tokens/s\n", bench_pp, r, ms, bench_pp / ms * 1000.0);
     }
     eng.profile = prof_gen;  // (--prof-gen: the per-kernel profile below is of generation instead)
-    if (prof_gen) { eng.prof_ms.clear(); eng.prof_n.clear(); prof = true; }
+    if (prof_gen) { eng.prof_clear(); prof = true; }
     int tok = 1000;
     const uint64_t b0 = eng.rd_bytes;
     std::vector<double> step_ms;
@@ -1671,7 +1694,7 @@ static int run_main(int argc, char** argv) {
       }
     }
     eng.profile = prof_gen;
-    if (prof_gen) { eng.prof_ms.clear(); eng.prof_n.clear(); prof = true; }
+    if (prof_gen) { eng.prof_clear(); prof = true; }
     std::vector<int> gen;
     int tok = tk[0].first;
     const uint64_t rb0 = eng.rd_bytes;
@@ -1769,7 +1792,11 @@ static int run_main(int argc, char** argv) {
     for (auto& [n, ms] : eng.prof_ms) rows.push_back({ms, n});
     std::sort(rows.rbegin(), rows.rend());
     printf("GPU time by kernel (last profiled forward): total %.1f ms\n", total);
-    for (auto& [ms, n] : rows) printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n]);
+    printf("  (each kernel's bytes read + written a call, its GB/s and its share of this GPU's measured %.0f GB/s; a GEMM's\n"
+           "   int8 TOPS; \"-\": its bytes are not known to the code that launches it)\n", peak_gbs(eng));
+    for (auto& [ms, n] : rows)
+      printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n],
+             prof_bw(eng, n, ms).c_str());
   }
   return 0;
 }
