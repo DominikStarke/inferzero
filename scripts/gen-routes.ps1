@@ -42,6 +42,7 @@ $rules = @(
   @('^ops_flashnext\.cl$', '.', 'Phase 3: Flash Next', 'its own kernels (`hc_*` mixers, QSA, PLE) or prologue / epilogue; `hc_down1` / `hc_up1` as `f32_small`', 'contributor with Flash Next, tiny Flash Next model'),
   @('^ops_dflash\.cl$', '.', 'Phase 2 (drafters)', 'the DFlash2 drafter''s own kernels; its products through the layer', 'golden dflash kind (to add)'),
   @('^ops_inkling\.cl$', '^dsp_', 'item 7 (Inkling)', 'the DSpark drafter''s own kernels; its products through the layer', 'golden dspark kind (to add)'),
+  @('^ops_inkling\.cl$', '^ink_ctrl_fused_t$', 'item 7 (Inkling)', 'opt-in (`ARC_INK_CTRL_TILE=1`): the controller''s gates for prompt chunks as a tiled product, the same values bit for bit; the default once a hash check shows it', 'golden Inkling with it on and off (bit for bit)'),
   @('^ops_inkling\.cl$', '.', 'item 7 (Inkling)', 'Inkling''s chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs', 'golden Inkling'),
   @('^ops_ds41\.cl$', '.', 'Phase 3: DeepSeek-V4.1', 'its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue', 'tiny DeepSeek model (make_tiny_deepseek41), contributor'),
   @('^tp\.cl$', '.', 'with each model''s split (3.15)', 'the device sum post-op (generation and prompt forms)', 'golden tp2 / tp3 / layer under ARC_TP_SIM; contributors with several GPUs'),
