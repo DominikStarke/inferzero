@@ -999,6 +999,16 @@ So an unmeasured family can delay a deletion but can't keep a dual path forever.
 
 **The trade-off of piloting with Inkling** (an open question, 9.6). Inkling is the most complex model: it has experts, loops, controllers and an attention of its own. The pilot therefore builds the most new code at once, and Inkling has few contributor runs to measure it on the discrete cards. Starting with the 27B would build the dense tile, the GEMV and the planner on the model measured on the most cards, and with the simplest chain. Inkling would come second, adding experts, loops and controllers on a proven base. The cost of that order is that Inkling's largest gap waits one model longer. Both can be checked on the laptop for correctness and speed, since both run on the 125H.
 
+**Names match their contents when the migration is done** (the user, 2026-11-30: "remove gargantuan non relevant name to contents like this"). Each route row that moves a part of today's code also moves it under a name that says what it holds, and Phase 4 checks that none is left. Known so far:
+
+| Today | What it holds | After |
+|---|---|---|
+| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | one catalog per GPU kind; `zero/xe2/` only XMX code, or the XMX code under a name for XMX |
+| `zero/kernels/decode.cl` | the one-token GEMVs (`gemv`, `gemv_v`, `gemv_mt`, `gemv_mt_v`) and the W8 decodes (`decode_w8_*`, `h8r_decode`) | the GEMVs as the layer's GEMV strategies, the decodes as the weight loaders: each in a file named for it |
+| `zero/kernels/ops.cl` | the norms and their quantization, Whisper's layer norm and GELU (`wh_*`), DeltaNet's conv, gates and recurrence | prologues / epilogues (the norms), the encoder's file (Whisper's), the DeltaNet chain's file |
+| `docs/xe2-tuning.md` | every GPU kind's switches, measurements and defaults | one page per GPU kind's catalog, or a name for all of them |
+
+The inventory (docs/gemm-inventory.md, table I) adds a row whenever another one is found.
 **The code shrinks visibly.** `ARC_GEMM_PLAN=1` prints the counts of routes, kernel files and switches. `docs/routes.md` keeps them per release, and they only go down: a change that adds a route without retiring one says why in its commit.
 
 ### 6.1 Alternative: rewrite instead of migrate

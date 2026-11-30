@@ -22,6 +22,15 @@ request reads like the rest of the engine. When a file does something differentl
 - **No work on the hot path that isn't needed:** no string building or map lookups per launch. A plan is computed once
   per weight and shape class and kept on the weight.
 
+## Names say what a thing holds
+
+- **A file's, folder's or function's name says what it holds,** and its contents stay inside that name (the user,
+  2026-11-30). A part that grows past its name is split or renamed when the change happens, not left with a
+  comment explaining the mismatch.
+- **One kind of thing a file:** one GPU kind's defaults, one model family's layers, one kernel family. A file that mixes
+  kinds (every GPU's defaults in a folder named for one) is the shared GEMM layer's to split (design-shared-gemm.md
+  section 6).
+
 ## Switches
 
 - **Every behaviour a user may want to change is an `ARC_*` environment variable, read once:**
