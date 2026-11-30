@@ -959,6 +959,8 @@ So an unmeasured family can delay a deletion but can't keep a dual path forever.
 | the expert split (`tp_moe_mask / _scatter / _tiles1 / _combine`, `tp_reduce_hc`) | expert sharding of `ExpertTiles` | the multi-GPU boxes |
 | the layer split (`engine_pp.h`, its hand-off) | stages planned from the layer chain, per-device catalogs (3.15) | the multi-GPU boxes, the mixed B60 + A770 box |
 
+**Spark-X2.6-4B (#95) is Phase 3's first model, 3.1** (the user, 2026-11-30), right after the pilot: a new model built on the layer from the start, with no old routes to retire. The order below follows it.
+
 **Order: model by model** (the user, 2026-11-25). Each model is moved whole onto the new path, and its old routes are retired, before the next one starts:
 
 | # | Model | What it brings into the shared layer |
