@@ -178,6 +178,29 @@ static double peak_gbs(Engine& eng) {
   }
   return peak;
 }
+// the int8 peak of the prompt GEMMs' engines (Engine::gemm_peak_tops: XMX or DP4a, measured once per device and driver
+// and kept in the data folder), 0 when it could not be measured; *xmx: which
+static double peak_tops(Engine& eng, bool* xmx = nullptr) {
+  static double peak = -1;
+  static bool on_xmx = false;
+  if (peak < 0) {
+    const bool prof = eng.profile;
+    eng.profile = false;  // (its own launches are no kernel of the model's)
+    try { peak = eng.gemm_peak_tops(&on_xmx); } catch (const std::exception&) { peak = 0; }
+    eng.profile = prof;
+  }
+  if (xmx) *xmx = on_xmx;
+  return peak;
+}
+// the profile header's " and their share of this GPU's measured T int8 TOPS (XMX|DP4a)", or nothing when not measured
+static std::string tops_note(Engine& eng) {
+  bool xmx = false;
+  const double pt = peak_tops(eng, &xmx);
+  if (pt <= 0) return "";
+  char s[96];
+  snprintf(s, sizeof s, " and their share of its measured %.1f int8 TOPS (%s)", pt, xmx ? "XMX" : "DP4a");
+  return s;
+}
 // " (P % of this GPU's measured N GB/s)": the read bandwidth measured once on this machine (Engine::read_gbs)
 static std::string peak_note(Engine& eng, double gbs) {
   const double peak = peak_gbs(eng);
@@ -200,7 +223,11 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   char b[160];
   int k = snprintf(b, sizeof b, "  %8.3f MB a call  %7.1f GB/s", bytes / nb / 1e6, s > 0 ? bytes / s / 1e9 : 0.0);
   if (peak > 0 && s > 0) k += snprintf(b + k, sizeof b - k, "  %4.0f %%", bytes / s / 1e9 / peak * 100);
-  if (ops > 0 && s > 0) snprintf(b + k, sizeof b - k, "  %6.2f TOPS", ops / s / 1e12);
+  if (ops > 0 && s > 0) {
+    const double tops = ops / s / 1e12, pt = peak_tops(e);
+    k += snprintf(b + k, sizeof b - k, "  %6.2f TOPS", tops);
+    if (pt > 0) snprintf(b + k, sizeof b - k, "  %4.0f %%", tops / pt * 100);
+  }
   return b;
 }
 
@@ -1793,7 +1820,8 @@ static int run_main(int argc, char** argv) {
     std::sort(rows.rbegin(), rows.rend());
     printf("GPU time by kernel (last profiled forward): total %.1f ms\n", total);
     printf("  (each kernel's bytes read + written a call, its GB/s and its share of this GPU's measured %.0f GB/s; a GEMM's\n"
-           "   int8 TOPS; \"-\": its bytes are not known to the code that launches it)\n", peak_gbs(eng));
+           "   int8 TOPS%s;\n   \"-\": its bytes are not known to the code that launches it)\n", peak_gbs(eng),
+           tops_note(eng).c_str());
     for (auto& [ms, n] : rows)
       printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n],
              prof_bw(eng, n, ms).c_str());

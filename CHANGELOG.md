@@ -15,9 +15,15 @@
   also gives its bytes read and written a call, its GB/s, and its share of the bandwidth the engine measures on that
   card; a prompt's matrix product its int8 TOPS. `ARC_GEMM_PLAN=1`'s lines end with the launch's bytes. The bytes are
   counted where the code that launches a kernel knows its shapes: the matrix products and their decode, the norm, one
-  token's experts. Others show "-" (attention, DeltaNet, a prompt chunk's experts), never a guess. Logging only: the
-  output is unchanged. On the laptop the large one-token products read at 82-100 % of its 72-77 GB/s.
-- **The contributor kit** keeps those rows and the measured bandwidth in its file (both `contrib_kit.ps1` and `.sh`).
+  token's experts, attention and DeltaNet's recurrence. Others show "-" (a prompt chunk's experts, Inkling 2's mixes),
+  never a guess. Logging only: the output is unchanged. On the laptop the large one-token products read at 82-100 %
+  of its 72-77 GB/s; Inkling 2's attention, a quarter of its generation step, at 5 %.
+- **A matrix product's TOPS gets a share of the card's int8 peak.** The engine measures that peak once per GPU and
+  driver (DP4a, and XMX where the card has it, with gpu_bench's probes) and keeps it in the data folder's
+  `int8_peak.txt`, so later runs read it instead of measuring again. The laptop's DP4a: 13.0 TOPS; the 4B's prompt
+  products reach 58-69 % of it.
+- **The contributor kit** keeps those rows, the measured bandwidth and the int8 peak in its file (both
+  `contrib_kit.ps1` and `.sh`).
 
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 

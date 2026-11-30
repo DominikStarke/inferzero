@@ -269,8 +269,8 @@ try {
     Invoke-Step "G. launches a generated token (ARC_LAUNCH_STATS=1)" $m @("--bench-pp", "512", "--n", "32") @{ ARC_LAUNCH_STATS = "1" } "^(launches:|tg\d)"
     # (each kernel's row: its time, launches, bytes a call, GB/s and share of the GPU's measured peak, a GEMM's TOPS; the
     #  table's first lines say the peak and the GPU time in all)
-    Invoke-Step "G. generation profile (--prof-gen)" $m @("--bench-pp", "512", "--n", "32", "--prof-gen") @{} "(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s)"
-    Invoke-Step "G. prompt profile (--prof)" $m @("--bench-pp", "512", "--n", "1", "--prof") @{} "(launches\)|GPU time by kernel|measured [0-9]+ GB/s)"
+    Invoke-Step "G. generation profile (--prof-gen)" $m @("--bench-pp", "512", "--n", "32", "--prof-gen") @{} "(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()"
+    Invoke-Step "G. prompt profile (--prof)" $m @("--bench-pp", "512", "--n", "1", "--prof") @{} "(launches\)|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()"
     # F: --ctx auto in the server: its memory line, then the server it started is stopped (by process, not by name)
     Add-Line ""
     Add-Line "## F. memory (serverz --ctx auto)"
