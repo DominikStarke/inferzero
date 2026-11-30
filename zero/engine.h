@@ -1204,7 +1204,8 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   // mirrored on every GPU (zero/mgpu/tp_mirror.h), so each shard or stage builds its own kernels; split_key names the
   // split (its shape, every stage's GPU, the sums' kernels) so a one-GPU run's marker does not stand for it. Empty
   // on one GPU: the marker as before
-  bool warm_up_once(int tok, bool prompt = true, const std::string& split_key = std::string()) {
+  // (force: runz --spill-scan, every pass whatever the marker says, and no marker written)
+  bool warm_up_once(int tok, bool prompt = true, const std::string& split_key = std::string(), bool force = false) {
     const std::string& dir = cl_.cache_dir;
     char hex[17];
     snprintf(hex, sizeof hex, "%016llx",
@@ -1212,7 +1213,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                                              "|" + std::to_string(opt.mtp) + "|" + opt.dflash + (opt.mtp_block ? "" : "|nomtp") +
                                              "|" + std::to_string(opt.mtp_drafts) +
                                              "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w3"));
-    const std::string marker = dir.empty() ? std::string() : dir + PLAT_SEP "warm-" + hex;
+    const std::string marker = dir.empty() || force ? std::string() : dir + PLAT_SEP "warm-" + hex;
     // (every start (prompt = true): a prompt long enough for the large-chunk kernels (moe_rg from 320 rows), then a token: their first
     //  use in a process cost seconds even from the kernel cache; 35B with drafters, a first 1,749-token request 8.6 s
     //  (203 tok/s), the next ones 3.5 s)
