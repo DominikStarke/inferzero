@@ -1,8 +1,5 @@
 # inferzero
 
-*Formerly arcinferzero (renamed 2026-11-10): links to the old GitHub address still lead here, and an existing data
-folder and Pi setup carry over by themselves.*
-
 **Fast local LLMs on an Intel laptop iGPU.** A from-scratch inference engine for **Intel integrated GPUs
 (Xe-LPG / Meteor Lake "Arc Graphics"; Xe2 / Xe3 such as Lunar Lake and Panther Lake's Arc B390 too)**, written in
 C++ on **Level Zero**. It loads GGUF files directly, serves an **OpenAI-, Anthropic- and Ollama-compatible API with
