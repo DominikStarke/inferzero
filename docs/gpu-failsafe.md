@@ -131,7 +131,8 @@ elapsed_s=84.2
 
 - **What ran** (since 2026-11-30, #114), so a rare hang can be read from the marker alone. These are the last launch *queued*, not the one that hung: launches are asynchronous, so the kernel that hung may be an earlier one of the same pass.
   - `grid=` / `local=`: the last launch's global and work-group sizes.
-  - `layer=` / `rows=`: the last layer queued and its token rows (`-1`: none yet).
+  - `layer=` / `rows=`: the last layer queued and its token rows (`-1`: none yet, or a model whose forward pass does not go through
+    `run_layer`, such as Flash Next's or DeepSeek-V4.1's own layer loops).
   - `bytes=`: that launch's bytes, where its code knows them (`launch_bytes`).
   - `pci=` / `integrated=`: the GPU's PCI address and whether it's an iGPU, read when the device opened (no GPU call after the fault).
   - `elapsed_s=`: seconds since the process started.
@@ -157,7 +158,9 @@ llama.cpp ran on the same card minutes later, while our marker asked for a resta
   - it fills a 1 MiB buffer with one pattern and its first 4 KiB with another, using the driver's fill kernels on
     the compute engine;
   - it copies the buffer back to host memory and compares every word;
-  - it waits at most 10 s, and a watchdog ends the process with code 3 if a call blocks for 20 s.
+  - it waits at most 10 s for the GPU;
+  - a watchdog runs from the start of the Level Zero runtime (its init, the device list, the context on the card that
+    hung) to the probe's end: past 30 s, a blocked call ends the process with code 3 and the marker stays.
 - **Passed:** the marker is deleted with one warning line ("the GPU (0000:03:00.0) was reset by the driver after a lost
   device in decode_w8_sb at ...; a test fill and copy on it ran correctly, so the marker was cleared"), and the program goes on.
 - **Failed:** exit code 3, as before, with what went wrong.

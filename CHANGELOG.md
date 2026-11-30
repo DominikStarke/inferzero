@@ -7,7 +7,9 @@
   device once on the first long prompt after a driver install; llama.cpp ran on the same card minutes later, but
   inferzero's hang marker refused every start until a restart. Now the next start tests that card first, with a
   small fill and copy whose result is checked, waiting at most 10 s. If the test passes, the marker is deleted with
-  one warning line and the program goes on. If it fails, the start is refused as before (exit code 3).
+  one warning line and the program goes on. If it fails, the start is refused as before (exit code 3). If the card
+  does not answer at all, from the start of the GPU runtime to the end of the test, the program ends after 30 s with
+  code 3 instead of waiting forever.
 - **Unchanged:** an iGPU still needs a restart, because a hung iGPU can freeze the screen. Windows is as before. A
   marker written by an older version is refused as before. `ARC_IGNORE_HANG=1` still runs anyway.
 - **The marker says what ran:** besides the kernel, the last launch's grid and work-group size, the layer and its

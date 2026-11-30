@@ -1483,6 +1483,9 @@ struct ClRt {
   static bool ze_start() {
     if (zrt::ctx) return true;
     gpufail::check_marker();  // (a GPU hang since this computer started: no GPU work, code 3; src/gpu_fail.h)
+    // (a marker left to the probe, #114: every GPU call from here to the probe's end is watched, the runtime's start
+    //  on the card that hung included: a call that blocks there ends the process with code 3, as the marker would have)
+    if (!gpufail::pending_probe.empty()) probe_watchdog(true);
     if (!ze_load()) { zlog::eprintf("cannot load ze_loader.dll (Level Zero)\n"); return false; }
     ZE_CHECK(zeInit(1));
     // the first driver whose device is a GPU (zeInit(1) lists GPU drivers only; after a zeInit(0) of the NPU
@@ -1524,9 +1527,26 @@ struct ClRt {
     if (!gpufail::pending_probe.empty()) {
       const char* why = "did not run correctly";
       const bool ok = hang_probe(gpufail::pending_probe["pci"], why);
-      gpufail::probe_done(ok, why);
+      gpufail::probe_done(ok, why);  // (false: the start refused, the process ends here)
+      probe_watchdog(false);
     }
     return true;
+  }
+  // The probe's watchdog (#114): on (true) at the start of ze_start when a marker is left to the probe, off (false)
+  // once the probe cleared it. Still on after 30 s: the process ends with code 3 and the marker stays (a Level Zero
+  // call on the card that hung blocked: its start, or the probe's fill, copy or wait)
+  static void probe_watchdog(bool on) {
+    static std::atomic<bool> done{false};
+    if (!on) { done.store(true); return; }
+    std::thread([] {
+      for (int i = 0; i < 300 && !done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      if (!done.load()) {
+        LOG_ERR("inferzero: the GPU named by the hang marker did not answer in 30 s (its start or its test): restart "
+                "the computer before using the GPU again\n");
+        fflush(stderr);
+        _Exit(gpufail::Hang);
+      }
+    }).detach();
   }
   // the hang marker's lines about the last launch of this thread and its GPU (gpufail::launch_detail): kept values
   // only, no GPU call (it runs after a fault)
@@ -1540,22 +1560,11 @@ struct ClRt {
   // (#114: the probe of a discrete card under Linux whose marker check_marker left to it, src/gpu_fail.h probe_allowed)
   // The GPU whose PCI address is pci, on any Level Zero driver: in a context of its own, a 1 MiB buffer filled with one
   // pattern, its first 4 KiB with another (the driver's fill kernels on the compute engine), copied back to host memory
-  // and compared, the whole waited for at most 10 s. A watchdog ends the process with code 3 if a call itself blocks
-  // 20 s. True when every word came back right; else false and why. Nothing is freed after a failure (the driver's
-  // cleanup of a stuck GPU can hang): the caller exits
+  // and compared, the whole waited for at most 10 s. The caller's watchdog (probe_watchdog, 30 s from ze_start's
+  // start) ends the process with code 3 if a call itself blocks. True when every word came back right; else false and
+  // why. Nothing is freed after a failure (the driver's cleanup of a stuck GPU can hang): the caller exits
   static bool hang_probe(const std::string& pci, const char*& why) {
     why = "did not run correctly";
-    static std::atomic<bool> done{false};
-    std::thread([] {
-      for (int i = 0; i < 200 && !done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      if (!done.load()) {
-        LOG_ERR("inferzero: the test of the GPU named by the hang marker did not return in 20 s: restart the computer "
-                "before using the GPU again\n");
-        fflush(stderr);
-        _Exit(gpufail::Hang);
-      }
-    }).detach();
-    struct Done { ~Done() { done.store(true); } } done_on_return;
     ze_driver_handle_t drv = nullptr;
     ze_device_handle_t dev = nullptr;
     uint32_t nd = 0;
