@@ -1,7 +1,7 @@
 # The launch budget (docs/design-shared-gemm.md 3.7 and 3.16; docs/gemm-inventory.md table G): per model in
 # tests/launch_budget.txt, the kernel launches of one generated token and of one 512-row prompt chunk must not grow.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_launch_budget.ps1 [-Models a.gguf,b.gguf]
-#       [-Budget <file>] [-TimeoutS 1200]
+#       [-Budget <file>] [-TimeoutS 1200] [-AllowNone]
 # Per model, two runs through bench\gpu_guard.ps1, as table G measured them:
 #   a token  ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32: "launches: N per token"
 #   a chunk  runz --bench-pp 512 --n 1 --prof: the launches of the profile's table (the last profiled prompt pass)
@@ -11,13 +11,16 @@
 #   UNDER   below the row: a gain. The row is to be lowered in the same commit (the test passes and says so)
 #   ok      equal
 # A model whose file is not in the Hugging Face cache, or that has no row for this card, is said and skipped (its
-# counts are printed, to add a row). The gap to the floor (a token) is printed too.
+# counts are printed, to add a row). The gap to the floor (a token) is printed too. A run that checked no model at all
+# (every model skipped: none found, or the GPU's name changed with a driver and no row matches) is NOTHING CHECKED and
+# fails, but with -AllowNone (a contributor's card that has no rows yet: its counts are printed to add them).
 # The runs see the defaults: the shell's ARC_*, INFERZERO_* and ZE_* variables are cleared for them (but ARC_DATA_DIR
 # and ZE_AFFINITY_MASK) and put back after, as tests\gemm_golden.ps1 does. Windows PowerShell 5.1 and 7.
 param(
   [string[]]$Models = @(),
   [string]$Budget = "",
-  [int]$TimeoutS = 1200
+  [int]$TimeoutS = 1200,
+  [switch]$AllowNone
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -67,6 +70,7 @@ foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ARC_|INFE
 $over = 0
 $under = 0
 $errors = 0
+$checked = 0
 try {
   foreach ($m in $Models) {
     $name = [IO.Path]::GetFileName($m)
@@ -92,6 +96,7 @@ try {
       Write-Host "skipped  $name : no row for this card ($card); measured $tok a token, $chunk a 512 chunk"
       continue
     }
+    $checked++
     foreach ($p in @(@{ what = "a token"; now = $tok; row = $r.tok }, @{ what = "a 512 chunk"; now = $chunk; row = $r.chunk })) {
       $st = if ($p.now -gt $p.row) { "OVER" } elseif ($p.now -lt $p.row) { "UNDER" } else { "ok" }
       if ($st -eq "OVER") { $over++ }
@@ -104,6 +109,11 @@ try {
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }  # (the caller's shell as it was)
 }
 if ($under) { Write-Host "launch_budget: $under count(s) below their rows: lower those rows in tests\launch_budget.txt in this commit" }
-Write-Host "launch_budget: $over over, $under under, $errors errors"
+Write-Host "launch_budget: $checked model(s) checked, $over over, $under under, $errors errors"
+# (every model skipped proves nothing: a failure, unless asked for)
+if ($checked -eq 0 -and $errors -eq 0) {
+  if ($AllowNone) { Write-Host "launch_budget: no model checked (-AllowNone)" }
+  else { Write-Host "NOTHING CHECKED: no model had a row for this card; -AllowNone for a card without rows"; exit 1 }
+}
 if ($over -or $errors) { exit 1 }
 exit 0
