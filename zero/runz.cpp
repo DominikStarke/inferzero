@@ -208,7 +208,7 @@ static std::string tops_note(Engine& eng) {
   if (!prof_has_ops(eng)) return "";
   const auto [dp4a, xmx] = peak_tops(eng);
   if (dp4a <= 0) return "";
-  char s[128];
+  char s[256];  // (the fixed text is ~120 characters: 128 cut the XMX figure off, audit 2026-12-01)
   int k = snprintf(s, sizeof s, " (the products as launched, tokens padded to the tile) and their share of this GPU's measured "
                    "int8 TOPS: %.1f on DP4a", dp4a);
   if (xmx > 0) snprintf(s + k, sizeof s - k, ", %.1f on XMX", xmx);
