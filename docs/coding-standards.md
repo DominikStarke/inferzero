@@ -11,7 +11,8 @@ request reads like the rest of the engine. When a file does something differentl
 - **The Engine class is split into parts:** `zero/engine_*.h` files included inside the class body (`engine.h`'s map
   in AGENTS.md). A new model or feature gets a part of its own, not more lines in `engine.h`.
 - **Where code goes:**
-  - code only for discrete cards in `zero/xe2/` and kernel files of its own;
+  - code only for discrete cards or XMX in `zero/xe2/` and kernel files of its own; a GPU kind's measured defaults in
+    `zero/xe2/engine_xe2.h`, a section per kind (until the shared layer's per-kind catalogs replace it);
   - multi-GPU code in `zero/mgpu/` and `zero/kernels/tp.cl`;
   - the iGPU path stays bit-identical when such code is added.
 - **Messages on stderr go through the log** (`src/log.h`): `LOG_ERR` / `LOG_WRN` / `LOG_INF` / `LOG_DBG`, never
