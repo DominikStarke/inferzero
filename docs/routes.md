@@ -141,6 +141,7 @@ route moves, its row's status column changes (old default, both, new default, ol
 | `ops_inkling.cl` | `dsp_w1_gather` | item 7 (Inkling) | the DSpark drafter's own kernels; its products through the layer | golden dspark kind (to add) | old default |
 | `ops_inkling.cl` | `ink_add` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_attn` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
+| `ops_inkling.cl` | `ink_attn_pp` | item 7 (Inkling) | opt-in (`ARC_INK_ATTN_PP=1`): the prompt attention one sub-group a row and query head; kept as the prompt form or deleted with item 7 | KL against f32 (prompt chunks); golden Inkling with it off | old default |
 | `ops_inkling.cl` | `ink_conv` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_conv_commit` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_conv_state` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
