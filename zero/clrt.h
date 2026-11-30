@@ -7,6 +7,7 @@
 #include "../src/app_dir.h"
 #include "../src/kcache.h"
 #include "ze_min.h"
+#include "io_beat.h"  // (g_kernel_builds: a program build counted as a split model's sign of life, ClRt::build)
 #ifdef _WIN32
 #include <dxgi1_4.h>
 #pragma comment(lib, "dxgi.lib")
@@ -1638,6 +1639,13 @@ struct ClRt {
 
   // The native binary for (source, options): from the shared kernel cache, else compiled by OpenCL and saved there.
   cl_program build(const std::string& src, const std::string& opts) {
+    // (a sign of life for a split model's waits, as an expert read is: its start and its end counted (zero/io_beat.h),
+    //  so a shard compiling a program, the first pass after an update, is slow, not hung. 4 Pro B60s' first runz after
+    //  an update gave up at the first chunk, "no sum completed for 120 s", while the shards compiled; PR #100)
+    struct Beat {
+      Beat() { g_kernel_builds.fetch_add(1, std::memory_order_relaxed); }
+      ~Beat() { g_kernel_builds.fetch_add(1, std::memory_order_relaxed); }
+    } beat;
     std::string path;
     std::vector<uint8_t> bin;
     if (!cache_dir.empty()) {
