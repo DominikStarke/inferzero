@@ -1863,6 +1863,11 @@ __kernel void rd_strip(__global const uint* p, __global uint* out, int per_item)
   void run_layer(Layer& L, int T, int Mp) {
     static const int pg = getenv("ARC_PROF_LAYERS") ? atoi(getenv("ARC_PROF_LAYERS")) : 0;
     prof_group_ = pg > 0 ? L.il / pg : -1;
+    // (the hang marker's layer= and rows=, #114: two stores a layer, src/gpu_fail.h. Kept after the layer: the launches
+    //  are asynchronous and a hang shows at a later wait, so the marker names the last layer queued, as kernel= names
+    //  the last kernel queued)
+    gpufail::last_layer.store(L.il, std::memory_order_relaxed);
+    gpufail::last_rows.store(T, std::memory_order_relaxed);
     struct Reset { int& g; ~Reset() { g = -1; } } reset{prof_group_};
     if (hp.gemma) {
       layer_gemma_attn(L, T, Mp);

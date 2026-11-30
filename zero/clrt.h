@@ -121,6 +121,7 @@ struct Dev {
   //  issue #4, 2026-11-21)
   int integ = -1, xehpc_dev = -1;
   int64_t hw_thr = -1, pci_id = -1;
+  char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   ze_command_list_handle_t cl_tp = nullptr;  // (see tp_copy_list)
   ze_event_handle_t tp_ev[32] = {};          // (see tp_event)
   std::vector<ze_event_handle_t> ev_free;  // (see ev_get)
@@ -1516,6 +1517,91 @@ struct ClRt {
     ze_command_queue_desc_t qd{ZE_STYPE_COMMAND_QUEUE_DESC, nullptr, 0, 0, 2 /* in order */, 2 /* asynchronous */, 0};
     ZE_CHECK(zeCommandListCreateImmediate(zrt::ctx, zrt::dev0.dev, &qd, &zrt::dev0.cl));
     ze_fail_hook = [] { zrt::print_memory(zlog::ERR); };  // (after a fatal error: E lines, kept at -lv 0)
+    ze_pci_address(zrt::dev0.dev, zrt::dev0.pci, sizeof zrt::dev0.pci);
+    (void)zrt::integrated();  // (GPU 0's kind read now: the marker's integrated= then needs no GPU call)
+    gpufail::launch_detail = &marker_detail;
+    // (a marker check_marker left to a probe, #114: tested on its card now, before any other GPU work)
+    if (!gpufail::pending_probe.empty()) {
+      const char* why = "did not run correctly";
+      const bool ok = hang_probe(gpufail::pending_probe["pci"], why);
+      gpufail::probe_done(ok, why);
+    }
+    return true;
+  }
+  // the hang marker's lines about the last launch of this thread and its GPU (gpufail::launch_detail): kept values
+  // only, no GPU call (it runs after a fault)
+  static std::string marker_detail() {
+    char b[256];
+    const zrt::Dev& d = zrt::D();
+    snprintf(b, sizeof b, "grid=%ux%ux%u\nlocal=%ux%ux%u\npci=%s\nintegrated=%s", zrt::last_gs[0], zrt::last_gs[1],
+             zrt::last_gs[2], zrt::last_ls[0], zrt::last_ls[1], zrt::last_ls[2], d.pci, d.integ < 0 ? "?" : d.integ ? "1" : "0");
+    return b;
+  }
+  // (#114: the probe of a discrete card under Linux whose marker check_marker left to it, src/gpu_fail.h probe_allowed)
+  // The GPU whose PCI address is pci, on any Level Zero driver: in a context of its own, a 1 MiB buffer filled with one
+  // pattern, its first 4 KiB with another (the driver's fill kernels on the compute engine), copied back to host memory
+  // and compared, the whole waited for at most 10 s. A watchdog ends the process with code 3 if a call itself blocks
+  // 20 s. True when every word came back right; else false and why. Nothing is freed after a failure (the driver's
+  // cleanup of a stuck GPU can hang): the caller exits
+  static bool hang_probe(const std::string& pci, const char*& why) {
+    why = "did not run correctly";
+    static std::atomic<bool> done{false};
+    std::thread([] {
+      for (int i = 0; i < 200 && !done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      if (!done.load()) {
+        LOG_ERR("inferzero: the test of the GPU named by the hang marker did not return in 20 s: restart the computer "
+                "before using the GPU again\n");
+        fflush(stderr);
+        _Exit(gpufail::Hang);
+      }
+    }).detach();
+    struct Done { ~Done() { done.store(true); } } done_on_return;
+    ze_driver_handle_t drv = nullptr;
+    ze_device_handle_t dev = nullptr;
+    uint32_t nd = 0;
+    if (zeDriverGet(&nd, nullptr) != ZE_RESULT_SUCCESS || !nd) { why = "found no Level Zero driver"; return false; }
+    std::vector<ze_driver_handle_t> drvs(nd);
+    if (zeDriverGet(&nd, drvs.data()) != ZE_RESULT_SUCCESS) { why = "found no Level Zero driver"; return false; }
+    for (ze_driver_handle_t dh : drvs) {
+      uint32_t c = 0;
+      if (zeDeviceGet(dh, &c, nullptr) != ZE_RESULT_SUCCESS || !c) continue;
+      std::vector<ze_device_handle_t> all(c);
+      if (zeDeviceGet(dh, &c, all.data()) != ZE_RESULT_SUCCESS) continue;
+      for (ze_device_handle_t x : all) {
+        char a[24];
+        ze_pci_address(x, a, sizeof a);
+        if (pci == a) { drv = dh, dev = x; break; }
+      }
+      if (dev) break;
+    }
+    if (!dev) { why = "could not be run: no GPU at that PCI address now"; return false; }
+    ze_context_handle_t c = nullptr;
+    ze_context_desc_t cd{ZE_STYPE_CONTEXT_DESC, nullptr, 0};
+    if (zeContextCreate(drv, &cd, &c) != ZE_RESULT_SUCCESS) return false;
+    ze_command_queue_desc_t qd{ZE_STYPE_COMMAND_QUEUE_DESC, nullptr, 0, 0, 2 /* in order */, 2 /* asynchronous */, 0};
+    ze_command_list_handle_t l = nullptr;
+    if (zeCommandListCreateImmediate(c, dev, &qd, &l) != ZE_RESULT_SUCCESS) return false;
+    const size_t n = (size_t)1 << 20, head = 4096;
+    void* dm = nullptr;
+    void* hm = nullptr;
+    ze_device_mem_alloc_desc_t dd{ZE_STYPE_DEVICE_MEM_ALLOC_DESC, nullptr, 0, 0};
+    ze_host_mem_alloc_desc_t hd{ZE_STYPE_HOST_MEM_ALLOC_DESC, nullptr, 0};
+    if (zeMemAllocDevice(c, &dd, n, 64, dev, &dm) != ZE_RESULT_SUCCESS || zeMemAllocHost(c, &hd, n, 64, &hm) != ZE_RESULT_SUCCESS)
+      return false;
+    memset(hm, 0, n);
+    const uint32_t p1 = 0x5a17c3e1u, p2 = 0x0badf00du;
+    if (zeCommandListAppendMemoryFill(l, dm, &p1, 4, n, nullptr, 0, nullptr) != ZE_RESULT_SUCCESS ||
+        zeCommandListAppendMemoryFill(l, dm, &p2, 4, head, nullptr, 0, nullptr) != ZE_RESULT_SUCCESS ||
+        zeCommandListAppendMemoryCopy(l, hm, dm, n, nullptr, 0, nullptr) != ZE_RESULT_SUCCESS)
+      return false;
+    if (zeCommandListHostSynchronize(l, 10ull * 1000000000ull) != ZE_RESULT_SUCCESS) { why = "did not finish in 10 s"; return false; }
+    const uint32_t* w = (const uint32_t*)hm;
+    for (size_t i = 0; i < n / 4; ++i)
+      if (w[i] != (i < head / 4 ? p2 : p1)) { why = "gave wrong values"; return false; }
+    zeMemFree(c, dm);
+    zeMemFree(c, hm);
+    zeCommandListDestroy(l);
+    zeContextDestroy(c);
     return true;
   }
   // GPUs 1..n-1 of the driver next to device 0 (after init), each with its own command list: zrt::devs. sim: n
@@ -1619,6 +1705,13 @@ struct ClRt {
       mp.stype = ZE_STYPE_DEVICE_MEMORY_PROPERTIES;
       ZE_CHECK(zeDeviceGetMemoryProperties(d->dev, &nm, &mp));
       d->global_mem = mp.totalSize;
+      // (its PCI address and kind for the hang marker, read now: after a fault no GPU call is made)
+      ze_pci_address(d->dev, d->pci, sizeof d->pci);
+      {
+        ze_device_properties_t dp{};
+        dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
+        if (d->integ < 0) d->integ = zeDeviceGetProperties(d->dev, &dp) == 0 && (dp.flags & 1u) ? 1 : 0;
+      }
       // (its own ARC_BATCH default, P0; a simulated shard is GPU 0 again: GPU 0's)
       d->batch_def = sim ? std::max(0, zrt::dev0.batch_def) : zrt::batch_default_for(d->dev);
       // (a GPU of another driver: ARC_BATCH's list append only where the loader exports it, as batch_fns otherwise
