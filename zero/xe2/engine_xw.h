@@ -335,7 +335,10 @@
         //  ARC_GEMM_XW_SLM_WG_GU=4,8 give the shapes of before; ARC_GEMM_XW_SPLIT=0 gives them too)
         b.y = 8;
       } else if (zrt::integrated() && p140_big_env() && !getenv("ARC_GEMM_XW_SLM_TILE") && !getenv("ARC_GEMM_XW_SLM_CPS")) {
-        // (the 140T preset with ARC_140T_BIG: 4 x 8 sub-groups, PascalSoftwares' phase X best, #5)
+        // (the 140T preset with ARC_140T_BIG, its default since 2026-11-30: 4 x 8 sub-groups, PascalSoftwares' phase X
+        //  best, #5. Per GPU kind, not per engine: an 8-lane iGPU that takes the big tile without the preset (only with
+        //  ARC_GEMM_XW_BIG=1 by hand) gets 4 x 8 too now, the same results bit for bit (checked at start);
+        //  ARC_140T_BIG=0 or ARC_GEMM_XW_SLM_WG=4,4 gives 4 x 4)
         b.y = 8;
       }
       if (const char* c2 = getenv("ARC_GEMM_XW_SLM_CPS")) {
@@ -483,14 +486,18 @@
     static const int e = getenv("ARC_GEMM_XW_PTR") ? (atoi(getenv("ARC_GEMM_XW_PTR")) != 0 ? 1 : 0) : -1;
     return e >= 0 ? e == 1 : (cl_.sg8 && !zrt::integrated()) || p140_big();
   }
-  // ARC_140T_BIG=1 (2026-11-23, opt-in until a 140T confirms it with generation; then the preset's default): the Arc
-  // 140T preset's prompt GEMMs on the big tile as PascalSoftwares' gpu_sweep phase X found best (#5, .20, driver 8864,
-  // the 27B with the same logits): 32 x 32 at 4 x 8 sub-groups, the epilogue a row at a time (EPI2), the pointer form,
-  // one chunk a stage, and ARC_GEMM_RG 2 for chunks of 2,048+ tokens and 8 below (its best at 4K and at 512: 4K 405.0 ->
+  // ARC_140T_BIG (2026-11-23 opt-in; the Arc 140T preset's default since 2026-11-30, the user; ARC_140T_BIG=0 off): the
+  // preset's prompt GEMMs on the big tile as PascalSoftwares' gpu_sweep phase X found best (#5, .20, driver 8864, the
+  // 27B with the same logits): 32 x 32 at 4 x 8 sub-groups, the epilogue a row at a time (EPI2), the pointer form, one
+  // chunk a stage, and ARC_GEMM_RG 2 for chunks of 2,048+ tokens and 8 below (its best at 4K and at 512: 4K 405.0 ->
   // 469.9 tok/s, +16 %; 512 247.8 -> 268.8). ARC_GEMM_XW_BIG=1 alone lost 10 % there: it took Alchemist's settings.
-  // Each of these switches set by hand still wins. Bit for bit, checked at start as every big-tile form
+  // Confirmed on two more machines before it became the default: mejoudeh's 255H (#84, Windows, driver 9030), the 27B
+  // Q4_K_S +13 % / +14 % at 4K / 8K, Gemma 4 mxfp4 unchanged; tof06's 285H (#11, Linux, driver 26.40), +8.5 % (329.6 ->
+  // 357.7; the big tile alone -7 %, EPI2 alone -3 %: the pair is the gain), generation unchanged in every run (5.23-5.26
+  // tok/s: the prompt GEMMs only). Each of these switches set by hand still wins. Bit for bit, checked at start as every
+  // big-tile form. Only the 140T preset takes it (p140_big: p140_, an iGPU with 8-lane sub-groups); no other GPU changes
   static bool p140_big_env() {
-    static const bool on = getenv("ARC_140T_BIG") && atoi(getenv("ARC_140T_BIG")) != 0;
+    static const bool on = !getenv("ARC_140T_BIG") || atoi(getenv("ARC_140T_BIG")) != 0;
     return on;
   }
   bool p140_big() const { return p140_big_env() && p140_ && zrt::integrated() && cl_.sg8; }
