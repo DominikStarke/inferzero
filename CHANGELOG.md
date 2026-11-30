@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-11-30 (unreleased): on Linux, a discrete card the driver recovered is tested instead of asking for a restart (#114)
+
+- **A discrete card under Linux no longer needs a restart after a hang the driver recovered from.** On Linux the
+  `xe` driver resets an engine whose job stops answering, and the card usually works again. A Pro B60 lost its
+  device once on the first long prompt after a driver install; llama.cpp ran on the same card minutes later, but
+  inferzero's hang marker refused every start until a restart. Now the next start tests that card first, with a
+  small fill and copy whose result is checked, waiting at most 10 s. If the test passes, the marker is deleted with
+  one warning line and the program goes on. If it fails, the start is refused as before (exit code 3). If the card
+  does not answer at all, from the start of the GPU runtime to the end of the test, the program ends after 30 s with
+  code 3 instead of waiting forever.
+- **Unchanged:** an iGPU still needs a restart, because a hung iGPU can freeze the screen. Windows is as before. A
+  marker written by an older version is refused as before. `ARC_IGNORE_HANG=1` still runs anyway.
+- **The marker says what ran:** besides the kernel, the last launch's grid and work-group size, the layer and its
+  token rows, the GPU's PCI address and kind, and the seconds since the program started. These are values the
+  program already kept, so nothing new is computed while it runs. docs/gpu-failsafe.md has the details, with the
+  driver's job timeout on Linux.
+- **Tested:** the decision is a plain function, tested without a GPU by `tests/test_hang_probe.cpp`. On the laptop's
+  iGPU the marker is still refused. The probe itself needs a discrete card under Linux, so it is proven by a user's
+  run.
+
 ## 2026-11-30 (unreleased): a split model's first run after an update no longer gives up while it compiles
 
 - **A model split over several GPUs no longer stops at its first prompt after an update.** The first run after an
