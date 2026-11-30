@@ -1,11 +1,18 @@
-// Tuning switches for GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60), zero/xe2/: A/B settings that only the owners of
-// these cards can measure (docs/xe2-tuning.md). A part of class Engine (zero/engine.h), included inside the class
-// body like zero/mgpu/engine_tp_shard.h: not a header of its own.
-// On for every GPU that offers XMX: discrete cards (one or the multi-GPU shards) and iGPUs with it (Lunar Lake, Panther
-// Lake, Arrow Lake H). Off on the others, as Xe-LPG: there every kernel is built and launched exactly as without this
-// file (xe2_ stays false, so the GEMM keeps 256 registers per thread, one column group per work-group, the GEMV its
-// default register file). Only discrete B60s have measured these defaults. ARC_XMX_TRY turns it on anywhere, for the
-// tests of the switches themselves.
+// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md). Despite the folder's name, this
+// file is not for Xe2 only: it holds every kind's measured choices, each in a section of its own:
+// - GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60 / B70 / B65, and the iGPUs with it: Lunar Lake, Panther Lake, Arrow
+//   Lake H): the xe2_ switches, on for every GPU that offers XMX (discrete cards, one or the multi-GPU shards, and
+//   those iGPUs). Only discrete B60s / B70s have measured most of these defaults. ARC_XMX_TRY turns them on anywhere,
+//   for the tests of the switches themselves;
+// - the Arc 140T preset (iGPUs with 8-lane DPAS), Alchemist's 8-lane rules (A770 / A750 / A580), the Data Center GPU
+//   Max (Xe-HPC);
+// - iGPUs without XMX: H8 on DP4a for Xe-LPG (the Core Ultra 5 125H, Arrow Lake-S). Xe-LP (Iris Xe / UHD, e.g.
+//   Raptor Lake) is named only where a rule leaves it out, unmeasured there.
+// A kind no rule names keeps the engine's defaults: every kernel built and launched exactly as without this file
+// (xe2_ false: the GEMM keeps 256 registers per thread, one column group per work-group, the GEMV its default register
+// file). A part of class Engine (zero/engine.h), included inside the class body like zero/mgpu/engine_tp_shard.h: not
+// a header of its own. The shared GEMM layer replaces this file with one catalog per GPU kind (docs/design-shared-gemm.md
+// section 6, step 4).
 
   bool xe2_ = false;  // (set before the XMX check: the GPU offers XMX, or ARC_XMX_TRY)
   // ---- the Arc 140T preset (iGPUs with 8-lane DPAS, weights decoded just in time; issue #5, 2026-11-08). A 140T's 27B

@@ -902,7 +902,7 @@ Each step:
 | 1 | `GemmOp` and `gemm::run`, wrapping today's `matmul` / `matmul1` unchanged; dense model calls move to `linear` / `linear_gu` | hashes equal |
 | 2 | Experts: `layer_moe`'s choices (per tile, `moe_rg`, `moe_gemm`, GSQ legacy, CPU) move into the planner as strategies with `ExpertTiles` | hashes equal, Inkling's switches included |
 | 3 | Encoders and Whisper through the layer, keeping each one's current kernels | hashes equal |
-| 4 | Traits and presets replace the card checks, with the same pick per card | the laptop (iGPU) now; discrete cards by contributors: `gemm_check` + hashes |
+| 4 | Traits and presets replace the card checks, with the same pick per card. **One catalog per GPU kind** (Xe-LP, Xe-LPG, the 140T, Xe2, Alchemist, Xe-HPC) replaces `zero/xe2/engine_xe2.h`, which today holds every kind's defaults under an Xe2 name (the user, 2026-11-30: fix the boundaries): afterwards `zero/xe2/` holds only XMX code, and no file mixes kinds | the laptop (iGPU) now; discrete cards by contributors: `gemm_check` + hashes |
 | 5 | `ARC_GEMM_PLAN` / `FORCE`; old switches become aliases | hashes equal; a table of each alias in docs |
 | 6 | The tuning cache, exact candidates only, opt-in | hashes equal with it on and off |
 | 7 | New kernels behind the layer, each its own row in before-after.md (below) | per kernel: `gemm_check`, spills, speed |
