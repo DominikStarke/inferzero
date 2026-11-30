@@ -769,7 +769,18 @@
       //  9, decode.cl -DW8_NV16), as the per-tile kernels read it, from the expert cache; ARC_NVFP4_FOLD=1 folded per 32)
       static const bool nv_fold_g = getenv("ARC_NVFP4_FOLD") && atoi(getenv("ARC_NVFP4_FOLD")) != 0;
       const bool nv16g = xc_ && hp.inkling && L.ex_type[i] == GGML_NVFP4 && !nv_fold_g;
-      cl_kernel k = moe_gemm_kernel(nv16g ? 9 : moe_gemm_qtype(L.ex_type[i]), -1, ink_up);
+      const int gqt = nv16g ? 9 : moe_gemm_qtype(L.ex_type[i]);
+      // (the native forms ARC_INK_MOE_GEMM brings, Q8_0 (8) and Q8_16 (9), on DP4a tiles: gemm_x8.cl (8-lane XMX,
+      //  ARC_MOE_X8) takes W8 and H8 layouts only and stops with an #error for them, and the XMX start check
+      //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
+      const bool native = gqt < 100;
+      const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && gqt == 9;
+      if (native && xmx_would && !ink_gemm_dp4a_said_ && (ink_gemm_dp4a_said_ = true))
+        zlog::eprintf("inferzero: ARC_INK_MOE_GEMM: the %s expert tiles on DP4a, not XMX (%s)\n",
+                      gqt == 9 ? "Q8_16 (NVFP4 per 16)" : "Q8_0", cl_.sg8 ? "gemm_x8 takes W8 / H8 layouts only"
+                                                                         : "the XMX start check covers no Q8_16 tile yet");
+      const int gxmx = native && (cl_.sg8 || gqt == 9) ? 0 : -1;
+      cl_kernel k = moe_gemm_kernel(gqt, gxmx, ink_up);
       // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)
       // (ARC_MOE_CG / ARC_MOE_WY: sub-groups per work-group along the columns / the tiles, default 1 x 1; the same
       //  sums in the same order whatever the shape)
