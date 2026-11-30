@@ -542,8 +542,37 @@ A baseline holds only for its build and driver. After a driver update, record a 
 One row per model x feature x setup: **works** (its proof), **refused** (the refusal's file:line), or **unknown**.
 Filled from the Developer's check of 2026-11-27 against main 01617e2.
 
+### The code side (the Developer, 2026-11-30, main ebd3bb5)
+
+The proof of a **works** row is the golden set on the laptop (C), twice on one build: `full1` (2026-11-28, 61 runs, 0
+not ok; the hashes below) and `full2` against it (2026-11-30, 61 runs, 0 not ok, none missing or gone). "= base" is a row that must equal the model's base hash.
+The setups the golden set runs: one-token decoding after the fixed prompt (base), a 4-token prompt (short), drafting
+with the MTP block (mtp), two conversations batched against each alone (slots), 1 GiB of the weights in host memory
+(host), the tensor split over 2 and 3 GPUs and the layer split over 2, all simulated on one GPU (tp2, tp3, layer).
+
 | Model | Feature / setup | State | Where / proof |
 |---|---|---|---|
+| Qwen3.5 4B | base / short / mtp | works | `70906E39A9EE61BB` / `9613C26F502BFF79` / `27B89864268729AB` |
+| Qwen3.5 4B | slots / host | works | slots-check ok; host = base |
+| Qwen3.5 4B | tp2 / tp3 / layer | works | `E0A0F497DD1F5D1C` / `B0BA7BD966879389` / layer = base |
+| Qwen3.5 9B | base / short / mtp | works | `5E65E3BD605C2168` / `63E6B8DDF0B15F32` / `ACE453A2F0378C41` |
+| Qwen3.5 9B | slots / host | works | slots-check ok; host = base |
+| Qwen3.5 9B | tp2 / tp3 / layer | works | `504022978E1F70A5` / `D135966F90E2A656` / layer = base |
+| Qwen3.8 27B GSQ IQ3_S | base / short / mtp | works | `5C199FD26C0DEF20` / `AB67E31DC3DCBD60` / `7124CD2145DB132D` |
+| Qwen3.8 27B GSQ IQ3_S | slots / host | works | slots-check ok; host = base |
+| Qwen3.8 27B GSQ IQ3_S | tp2 / tp3 / layer | works | `BAACDDD907A35506` / `AFF5335A3810AE3D` / layer = base |
+| Qwen3.6 35B-A3B | base / short / mtp | works | `EF37993715CC7D39` / `4DF9EDC35120412C` / `D2C88781C7E33EA5` |
+| Qwen3.6 35B-A3B | slots | works | slots-check ok |
+| Qwen3.6 35B-A3B | tp2 / tp3 / layer | works | `E60D3067AC1F90D9` / `8D8548ACEA4264AA` / layer = base |
+| Qwen3.6 35B-A3B | weights in host memory | unknown | not in the golden set: its experts stream from the SSD; `ARC_HOST_WEIGHTS_GB` would move its dense parts, never run |
+| Inkling 2 Mini | base / short | works | `8C9B0CF29F635EFC` / `3501F8CDC91475A1` |
+| Inkling 2 Mini | MTP / DFlash2 drafters, `--gpus N` | refused | `engine_inkling.h:188` (it drafts with DSpark, `--dspark`) |
+| Inkling 2 Mini | `--split layer` | refused | `engine_load.h:740` |
+| Inkling 2 Mini | `--slots N` (N > 1) | one slot, with a warning | `engine.h:610` |
+| Inkling 2 Mini | weights in host memory | unknown | not in the golden set (MoE) |
+| Gemma 4, Flash Next, DeepSeek-V4.1 | `--split layer` | refused | `engine_load.h:740` |
+| DeepSeek-V4.1 | slots, drafters | refused | `engine_ds41.h:210` |
+| Gemma 4, Flash Next, DeepSeek-V4.1 | everything else | unknown | no file on the laptop: their own runs (the kit, J) |
 
 ## E. Speed baseline
 
