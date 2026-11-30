@@ -775,10 +775,10 @@
       //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
       const bool native = gqt < 100;
       const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && gqt == 9;
-      if (native && xmx_would && !ink_gemm_dp4a_said_ && (ink_gemm_dp4a_said_ = true))
-        zlog::eprintf("inferzero: ARC_INK_MOE_GEMM: the %s expert tiles on DP4a, not XMX (%s)\n",
-                      gqt == 9 ? "Q8_16 (NVFP4 per 16)" : "Q8_0", cl_.sg8 ? "gemm_x8 takes W8 / H8 layouts only"
-                                                                         : "the XMX start check covers no Q8_16 tile yet");
+      static std::atomic<bool> dp4a_said{false};  // (once a process, the Researcher's review)
+      if (native && xmx_would && !dp4a_said.exchange(true))
+        LOG_INF("inferzero: Inkling's %s expert tiles: DP4a on this GPU (%s)\n", cl_.sg8 ? "Q8_0 / Q8_16" : "Q8_16",
+                cl_.sg8 ? "8-lane XMX has no native-type tile" : "the XMX start check covers no Q8_16 tile yet");
       const int gxmx = native && (cl_.sg8 || gqt == 9) ? 0 : -1;
       cl_kernel k = moe_gemm_kernel(gqt, gxmx, ink_up);
       // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)

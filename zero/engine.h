@@ -1427,7 +1427,6 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
 #include "engine_alloc.h"  // (the activation buffers and the memory plan)
   bool nv16_said_ = false;  // (the NVFP4 per-16 line said: engine_moe.h)
   bool ink_gemm_said_ = false;  // (the ARC_INK_MOE_GEMM line said: engine_moe.h)
-  bool ink_gemm_dp4a_said_ = false;  // (its native tiles kept on DP4a on an XMX GPU, said: engine_moe.h moe_gemm)
   uint64_t ink_gemm_layer_said_ = 0;  // (ARC_INK_MOE_GEMM: the layers whose choice was said, a bit each)
   bool gu2_said_ = false;   // (the ARC_MOE_GU2 line said: engine_moe.h)
   bool ink_down_tile_said_ = false;  // (ARC_INK_DOWN_TILE's line said: engine_moe.h)
