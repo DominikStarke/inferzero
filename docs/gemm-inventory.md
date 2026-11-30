@@ -285,163 +285,163 @@ Line numbers are main 6fb85d7's; since 3b102cd, engine.h's lines after 255 are o
 
 #### B.1 zero/engine.h
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| guard | head softcap epilogue only for the head, softcap > 0, not `q2_nocap_` | 1309 | run_tests 4c |
-| invariant | two-pass: the head's softcap applies to the sum of both passes | 1413-1414 | run_tests 4c |
-| guard | fused two-pass GEMV (`q2_fuse_`) only at T <= 4 | 1416 | golden short / mtp |
-| guard | no second pass when `!q2mm_ \|\| q2_off_`; the drafter forces one pass (engine_drafters.h:71-72) | 1420 | run_tests 4c |
-| guard | two-pass with a fused epilogue (acc > 1) throws | 1421 | none |
-| invariant | second pass reads aq_/asc_/absum_ at q2 offsets, skipped when fused (buffers x2: engine_alloc.h:10, 42, 44) | 1422-1430, 1395-1401 | run_tests 4c |
-| guard | two-pass head over > 8 rows throws | 1434 | none |
-| invariant | `q2mm_` decided once (q2_init): Gemma but E2B/E4B, Flash Next with ARC_FN_Q2, Qwen3 unless ARC_Q3_Q2=0 | 1387-1392 | run_tests 4c |
-| invariant | `gemv_v_ok` type list (IQ3_S excluded: "measured" only) | 1320-1321 | none |
-| guard | ARC_GVROWS outside 1-8 ignored; forced count only if <= N | 1330-1331, 1338 | none |
-| invariant | Xe-HPC: 1 row unless ARC_GVROWS | 1335 | none |
-| invariant | gemv_v rows: N > 4096 or K >= 8192 -> 4, but IQ4_XS / Q6_K / Q4_0 | 1343-1344 | golden base |
-| guard | tiled IQ3_S never on gemv_v | 1451 | none |
-| guard | K4 rule: !q2mm_, not the head; default Q5_K, N >= 8192, N >= 2K, iGPU, no XMX | 1461-1464 | none |
-| guard | ARC_GV_SMALL: iGPU, no XMX, Xe-LPG <= 640 threads (or SMALL_ANY) | 1474-1476 | none |
-| guard | GV_SMALL=2 widening needs gv_k4 != 0, !q2mm_, not the head | 1477-1478 | none |
-| invariant | Alchemist (sg8 + XMX + discrete + unbatched): vk types 1 row | 1488 | none |
-| guard | ARC_GEMV_ROWS / gv_small overrides only for !vk and N <= 65536 | 1492-1493 | none |
-| invariant | default rows 1 / 2 / 4 / 2 by N, then xe2_gemv_rows | 1495 | golden base / short |
-| invariant | host_gemv_mb: 0 on an iGPU, 4 MB discrete, per call | 1499-1502 | golden host |
-| guard | gemv_gu: env, T == 1, !q2mm_, both raw, same type/N/K, not the head | 1518-1520 | golden fusion GEMV_GU=1 |
-| guard | gemv_gu: iq3t must match | 1521 | none |
-| guard | gemv_gu: host weights refused | 1522 | golden host |
-| guard | gemv_gu: N % grows refused | 1528 | none |
-| invariant | gemv_gu kernel / rows cached on g at first use, never re-evaluated | 1523-1534 | none |
-| guard | gemv split-K: refused when off, ARC_GEMV_ROWS set, no thread count, N > 65536, MoE | 1556-1557 | none |
-| guard | SPLITK_FORCE: power of two 2-8, <= steps | 1573 | none |
-| guard | host-CPU GEMV (ARC_HOST_CPU) only with act32 | 1593 | none |
-| invariant | one-token kernel cached per weight (g1k[q2_fuse_], g1rows, g1vk, g1srows, g1split) | 1602-1626 | none |
-| guard | GV_PROBE never on vk types or the head | 1613 | none |
-| guard | split-K GEMV excluded for fused two-pass, iq3t, probe, head, GEMV_DEEP | 1617-1619 | none |
-| guard | fused two-pass GEMV with an epilogue throws | 1631 | none |
-| guard | host pieces only if host, not fused, split 1, host_mb > 0, rows > host_mb; whole row groups | 1646-1648 | golden host |
-| invariant | GEMV grid / WG 256 for gemv_v or split | 1660-1661 | none |
-| invariant | 2-8 rows: vk adds IQ3_S (untiled) and Qwen3 Q8_0 fused | 1682 | golden mtp |
-| invariant | 2-8 rows: Q6_K 1, T < 6 -> 4 / 2, then xe2_gemv_mt_rows | 1689-1697 | golden mtp |
-| guard | 2-8 rows two-pass fuse only when q2_fuse_ && vk && a <= 1 | 1696 | run_tests 4c |
-| guard | GEMM: ldc % 4 or c_off % 4 throws | 1714-1716 | none |
-| guard | h8_takes tested first on the GEMM path | 1719 | golden option H8=0 |
-| invariant | staged W8 re-decoded unless owner and not the H8 form | 1725-1730 | golden base |
-| guard | x16 GEMM tried first, falls back when it returns false | 1732 | none |
-| invariant | 140T preset tile choice (32 tokens / cg 2; 16 / cg 1; else xe2_cg_for) | 1735-1737, 1743 | xmx_check mode 1 |
-| guard | GEMM shape Mp % tm, N % 16, K % 256 throws | 1745-1747 | none |
-| invariant | ARC_GEMM_SPLIT: 0-4096, default 17; only a != 2 and K > 8192; pieces 2+ accumulate | 1751, 1754, 1759 | none |
-| invariant | wgy doubles while it divides Mp / tm, up to ARC_GEMM_WGY 8 (no comment) | 1756 | none |
-| guard | decode_w8: N % 16 throws | 1277 | none |
-| invariant | decode_w8 WG halves until it divides N; vb needs lx >= 64 and Q8_0 / Q4_0 (no comment on 64) | 1286-1287 | none |
-| guard | decode_w8_sl: no requant, nsb <= 16, N % 16, <= 32 KB, not IQ1_M / IQ1_S (no comment on IQ1 / 32 KB) | 1291-1292 | none |
-| guard | short-prompt 8-row passes only when !keep_rows, !w8_resident, !stream_, n <= few, max_chunk >= 64 | 752-753 | golden short |
-| invariant | Mp: >= 128 rounded to 128 (capped at max_chunk), else to 16 | 758, 802-805 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| guard | head softcap epilogue only for the head, softcap > 0, not `q2_nocap_` | 1309 | run_tests 4c | (last change) bc0ed2e 2026-10-21 Q2: cap the output head's logits once, after both passes (w... |
+| invariant | two-pass: the head's softcap applies to the sum of both passes | 1413-1414 | run_tests 4c | 46aac29 2026-10-23 Gemma 4 E4B: matmuls in one int8 pass again (KL 0.00075, prompt +51 %) |
+| guard | fused two-pass GEMV (`q2_fuse_`) only at T <= 4 | 1416 | golden short / mtp | 57b2274 2026-10-23 F21.13: Flash Next accuracy measured part by part; ARC_FN_Q2 experiment |
+| guard | no second pass when `!q2mm_ \|\| q2_off_`; the drafter forces one pass (engine_drafters.h:71-72) | 1420 | run_tests 4c | - |
+| guard | two-pass with a fused epilogue (acc > 1) throws | 1421 | none | (last change) 994dffd 2026-10-21 Gemma 4 two-pass mode (ARC_Q2=1, opt-in): KL < 0.01 on the ... |
+| invariant | second pass reads aq_/asc_/absum_ at q2 offsets, skipped when fused (buffers x2: engine_alloc.h:10, 42, 44) | 1422-1430, 1395-1401 | run_tests 4c | 8e31d20 2026-10-22 Gemma 4 two-pass mode: one-token GEMVs read the weights once for both pas... |
+| guard | two-pass head over > 8 rows throws | 1434 | none | (last change) bc0ed2e 2026-10-21 Q2: cap the output head's logits once, after both passes (w... |
+| invariant | `q2mm_` decided once (q2_init): Gemma but E2B/E4B, Flash Next with ARC_FN_Q2, Qwen3 unless ARC_Q3_Q2=0 | 1387-1392 | run_tests 4c | (last change) c1ee482 2026-11-02 Gemma 4 31B with tight-memory mode; web UI memory and proje... |
+| invariant | `gemv_v_ok` type list (IQ3_S excluded: "measured" only) | 1320-1321 | none | c8e33c1 2026-10-22 Remove the int8 vision attention and three A/B switches (-350 lines) |
+| guard | ARC_GVROWS outside 1-8 ignored; forced count only if <= N | 1330-1331, 1338 | none | (last change) fffaf1a 2026-11-12 The server's log as llama.cpp's (a time and a level on ever... |
+| invariant | Xe-HPC: 1 row unless ARC_GVROWS | 1335 | none | 7b16db6 2026-11-21 Docs and help for PRs #67 / #68 in our words; the Max defaults' env check... |
+| invariant | gemv_v rows: N > 4096 or K >= 8192 -> 4, but IQ4_XS / Q6_K / Q4_0 | 1343-1344 | golden base | b256283 2026-11-04 Codebook GEMVs 4 rows, DeltaNet with fewer launches (QUEUE 31.13) |
+| guard | tiled IQ3_S never on gemv_v | 1451 | none | 4f37221 2026-11-17 ARC_IQ3S_TILE=1, opt-in (in review): dense IQ3_S rows in pairs of superbl... |
+| guard | K4 rule: !q2mm_, not the head; default Q5_K, N >= 8192, N >= 2K, iGPU, no XMX | 1461-1464 | none | 20b0658 2026-11-26 Tall Q5_K one-token GEMVs (N >= 8192, N >= 2K) through gemv_v at 2 rows b... |
+| guard | ARC_GV_SMALL: iGPU, no XMX, Xe-LPG <= 640 threads (or SMALL_ANY) | 1474-1476 | none | b0cf8bd 2026-11-27 ARC_GV_SMALL=1/2 (opt-in, a test for small Xe-LPG iGPUs, <= 640 hardware ... |
+| guard | GV_SMALL=2 widening needs gv_k4 != 0, !q2mm_, not the head | 1477-1478 | none | 41a7219 2026-11-27 fix/review-1127: the Researcher's review of 11-27 |
+| invariant | Alchemist (sg8 + XMX + discrete + unbatched): vk types 1 row | 1488 | none | 14b95df 2026-11-19 Alchemist's one-row GEMVs only without batching (an A770: unbatched +4.8 ... |
+| guard | ARC_GEMV_ROWS / gv_small overrides only for !vk and N <= 65536 | 1492-1493 | none | 46f6705 2026-11-20 gemv: ARC_GEMV_SPLITK=1, split a row group's steps over sub-groups where ... |
+| invariant | default rows 1 / 2 / 4 / 2 by N, then xe2_gemv_rows | 1495 | golden base / short | cabf48f 2026-11-15 The GEMVs' rows per sub-group by the GPU's thread count on discrete cards... |
+| invariant | host_gemv_mb: 0 on an iGPU, 4 MB discrete, per call | 1499-1502 | golden host | 41a7219 2026-11-27 fix/review-1127: the Researcher's review of 11-27; refs: #99 |
+| guard | gemv_gu: env, T == 1, !q2mm_, both raw, same type/N/K, not the head | 1518-1520 | golden fusion GEMV_GU=1 | eb2bfd0 2026-11-11 Gate + up in one GEMV launch (opt-in, QUEUE 33.5); website_bench warmed u... |
+| guard | gemv_gu: iq3t must match | 1521 | none | 4f37221 2026-11-17 ARC_IQ3S_TILE=1, opt-in (in review): dense IQ3_S rows in pairs of superbl... |
+| guard | gemv_gu: host weights refused | 1522 | golden host | 41a7219 2026-11-27 fix/review-1127: the Researcher's review of 11-27; refs: #99 |
+| guard | gemv_gu: N % grows refused | 1528 | none | eb2bfd0 2026-11-11 Gate + up in one GEMV launch (opt-in, QUEUE 33.5); website_bench warmed u... |
+| invariant | gemv_gu kernel / rows cached on g at first use, never re-evaluated | 1523-1534 | none | ef08951 2026-11-21 The one-token GEMV's kernel kept on its weight (no key built and looked u... |
+| guard | gemv split-K: refused when off, ARC_GEMV_ROWS set, no thread count, N > 65536, MoE | 1556-1557 | none | (last change) 46f6705 2026-11-20 gemv: ARC_GEMV_SPLITK=1, split a row group's steps over sub... |
+| guard | SPLITK_FORCE: power of two 2-8, <= steps | 1573 | none | 5c711f1 2026-11-24 ARC_GEMV_SPLITK_FORCE=S (a test): every eligible GEMV split S ways at one... |
+| guard | host-CPU GEMV (ARC_HOST_CPU) only with act32 | 1593 | none | ef08951 2026-11-21 The one-token GEMV's kernel kept on its weight (no key built and looked u... |
+| invariant | one-token kernel cached per weight (g1k[q2_fuse_], g1rows, g1vk, g1srows, g1split) | 1602-1626 | none | ef08951 2026-11-21 The one-token GEMV's kernel kept on its weight (no key built and looked u... |
+| guard | GV_PROBE never on vk types or the head | 1613 | none | (last change) ef08951 2026-11-21 The one-token GEMV's kernel kept on its weight (no key buil... |
+| guard | split-K GEMV excluded for fused two-pass, iq3t, probe, head, GEMV_DEEP | 1617-1619 | none | 46f6705 2026-11-20 gemv: ARC_GEMV_SPLITK=1, split a row group's steps over sub-groups where ... |
+| guard | fused two-pass GEMV with an epilogue throws | 1631 | none | (last change) 8e31d20 2026-10-22 Gemma 4 two-pass mode: one-token GEMVs read the weights onc... |
+| guard | host pieces only if host, not fused, split 1, host_mb > 0, rows > host_mb; whole row groups | 1646-1648 | golden host | 5078a9a 2026-11-27 One-token GEMVs over host-memory weights in row pieces of at most ARC_HOS... |
+| invariant | GEMV grid / WG 256 for gemv_v or split | 1660-1661 | none | 46f6705 2026-11-20 gemv: ARC_GEMV_SPLITK=1, split a row group's steps over sub-groups where ... |
+| invariant | 2-8 rows: vk adds IQ3_S (untiled) and Qwen3 Q8_0 fused | 1682 | golden mtp | 4f37221 2026-11-17 ARC_IQ3S_TILE=1, opt-in (in review): dense IQ3_S rows in pairs of superbl... |
+| invariant | 2-8 rows: Q6_K 1, T < 6 -> 4 / 2, then xe2_gemv_mt_rows | 1689-1697 | golden mtp | (last change) 2a1f6e6 2026-10-22 Remove seven lost-experiment switches (-193 lines): ARC_MT_... |
+| guard | 2-8 rows two-pass fuse only when q2_fuse_ && vk && a <= 1 | 1696 | run_tests 4c | 2a1f6e6 2026-10-22 Remove seven lost-experiment switches (-193 lines): ARC_MT_OLD, ARC_DFL_S... |
+| guard | GEMM: ldc % 4 or c_off % 4 throws | 1714-1716 | none | 7d7181a 2026-11-17 gemm_xw8: L1 column sharing for the Arc 140T (ARC_GEMM_XW_WGX=2 / 4, ARC_... |
+| guard | h8_takes tested first on the GEMM path | 1719 | golden option H8=0 | 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output, swiglu_quant ... |
+| invariant | staged W8 re-decoded unless owner and not the H8 form | 1725-1730 | golden base | d980970 2026-11-08 The Arc 140T preset: XMX + H8 for long prompt chunks, on by default |
+| guard | x16 GEMM tried first, falls back when it returns false | 1732 | none | 48dbcd6 2026-11-02 f16 XMX prompt GEMM for W8 weights on discrete GPUs (ARC_X16=1) |
+| invariant | 140T preset tile choice (32 tokens / cg 2; 16 / cg 1; else xe2_cg_for) | 1735-1737, 1743 | xmx_check mode 1 | d980970 2026-11-08 The Arc 140T preset: XMX + H8 for long prompt chunks, on by default |
+| guard | GEMM shape Mp % tm, N % 16, K % 256 throws | 1745-1747 | none | 64a2441 2026-10-18 arcinferzero: launch safety, 128K auto context for streamed MoE, 4-bit KV... |
+| invariant | ARC_GEMM_SPLIT: 0-4096, default 17; only a != 2 and K > 8192; pieces 2+ accumulate | 1751, 1754, 1759 | none | (last change) 069d7d5 2026-11-15 Self audit and DeepSeek audit of the day's changes, fixed; ...; refs: #1 |
+| invariant | wgy doubles while it divides Mp / tm, up to ARC_GEMM_WGY 8 (no comment) | 1756 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| guard | decode_w8: N % 16 throws | 1277 | none | (last change) 636dbe8 2026-11-04 MCP servers for the model; self audit of every kernel, the ... |
+| invariant | decode_w8 WG halves until it divides N; vb needs lx >= 64 and Q8_0 / Q4_0 (no comment on 64) | 1286-1287 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| guard | decode_w8_sl: no requant, nsb <= 16, N % 16, <= 32 KB, not IQ1_M / IQ1_S (no comment on IQ1 / 32 KB) | 1291-1292 | none | c11ee28 2026-10-22 Remove the W8 decode A/B switches and the per-32-block decode_w8 kernel (... |
+| guard | short-prompt 8-row passes only when !keep_rows, !w8_resident, !stream_, n <= few, max_chunk >= 64 | 752-753 | golden short | e7e38a5 2026-10-30 Gemma 4 12B: short prompts in passes of 8 rows up to 32 tokens (two-pass ... |
+| invariant | Mp: >= 128 rounded to 128 (capped at max_chunk), else to 16 | 758, 802-805 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
 
 #### B.2 zero/engine_h8.h
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| guard | h8_init: (ARC_H8 \|\| p140_ \|\| h8_auto_ \|\| h8_dp4a_) && !q2mm_ && !npu | 84 | golden option |
-| guard | f32 source only when H8R, not ARC_H8_INT, !hc, !gemma | 77, 85-88 | none |
-| invariant | h8_block: largest power of two <= cap dividing K, >= 256 | 108-116 | none |
-| guard | h8_ok: role 0-10, qtype Q8_0 / 100-103, K % 256, N % 16; H8R K / hb <= 32, K <= 130000 | 117-121 | none |
-| guard | h8_takes: T > 8, !q2mm_, h8_ok, 140T take rule, resident or h8_igpu_rows_ok | 265-267 | golden base / option |
-| invariant (A1) | resident W8 always takes H8 (rotated in place); the plain GEMM never reads a rotated copy | 266, 276-278 | h8_e2e_check |
-| guard (spec_) | h8_dp4a_ without ARC_H8: not in verification passes for JIT weights | 285 | golden mtp |
-| guard | 16-lane-XMX iGPU: H8 from Mp >= ARC_H8_MIN (256) | 286-288 | none |
-| guard | h8_swi_ok: env, H8R, f32 copy, h8_takes(down) | 290-293 | golden fusion H8_SWI=0 |
-| guard | h8_norm_env defaults: p140_ \|\| discrete non-Xe-HPC \|\| (h8_dp4a_ && hb <= 512) | 319-323 | golden fusion H8_NORM=0 |
-| guard | rmsnorm_h8 falls back on any of 11 conditions (no share scope, wide rows, K / hb > 16, row > 60 KB ...) | 331-332 | golden fusion |
-| invariant | h8_pre_live_ cleared by rmsnorm_quant / ~H8Share / any rotation; used only if Mp and K match | 255, 347, 464-465 | golden fusion H8_NORM=0 |
-| guard | h8_out_env default only for discrete sg8 (Alchemist) | 358-361 | none |
-| guard | h8_out_ok: rmsnorm_h8's row limits | 362-366 | none |
-| invariant | rotation reuse only if K, M, act32 and the source match | 467-470 | golden fusion H8_REUSE=0 |
-| guard | H8 GEMM without h8_act in its call throws (h8_input_check) | 456-459, 589, 610 | none |
-| guard | h8_act with an f32 source without H8R throws | 485 | none |
-| guard | h8_e2e_check A/B/A on layer 0's qkv; skipped for MoE / hc / gemma / ds41 / inkling, ARC_H8_E2E=0, dry | 393-455 (engine.h:605) | itself |
-| invariant | e2e Restore keeps resident rotated entries | 427-441 | none |
-| guard | h8_dec_ok: one-pass decode+rotate type list, hb >= 512, N % 16 (no comment on IQ1) | 193-202 | none |
-| guard | h8_prepare: a resident weight asked for packed order throws | 498 | none |
-| invariant (A1) | resident copy rotated once; p140_res_ keeps them unrotated; w8_part_auto erases the mark on a fresh decode | 497-506; engine_load.h:260 | h8_e2e_check (#80) |
-| invariant | staged H8 re-decoded unless owner, H8 flag and packed order match | 514 | golden base |
-| guard | H8SB scales buffer grown when small | 542-544 | none |
-| invariant | h8_splits: 17 superblocks iGPU / 140T, 34 discrete; never with a == 2 (decides bits) | 567-572 | none |
-| guard | ARC_H8_Q2 with fused SwiGLU throws | 579 | none |
-| guard | H8R int32: a piece over 133,000 values throws | 593-598 | none |
-| guard | packed operands not taken by gemm_xw8: throws | 617-618 | xw_check |
-| guard | H8 GEMM shape throws | 625-626 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| guard | h8_init: (ARC_H8 \|\| p140_ \|\| h8_auto_ \|\| h8_dp4a_) && !q2mm_ && !npu | 84 | golden option | - |
+| guard | f32 source only when H8R, not ARC_H8_INT, !hc, !gemma | 77, 85-88 | none | c925386 2026-11-07 H8 rotates Qwen activations from f32, without the random signs |
+| invariant | h8_block: largest power of two <= cap dividing K, >= 256 | 108-116 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
+| guard | h8_ok: role 0-10, qtype Q8_0 / 100-103, K % 256, N % 16; H8R K / hb <= 32, K <= 130000 | 117-121 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
+| guard | h8_takes: T > 8, !q2mm_, h8_ok, 140T take rule, resident or h8_igpu_rows_ok | 265-267 | golden base / option | 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output, swiglu_quant ... |
+| invariant (A1) | resident W8 always takes H8 (rotated in place); the plain GEMM never reads a rotated copy | 266, 276-278 | h8_e2e_check | 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output, swiglu_quant ... |
+| guard (spec_) | h8_dp4a_ without ARC_H8: not in verification passes for JIT weights | 285 | golden mtp | b19beaf 2026-11-26 Drafting verification of more than 8 rows off H8 for just-in-time weights... |
+| guard | 16-lane-XMX iGPU: H8 from Mp >= ARC_H8_MIN (256) | 286-288 | none | 4e515e7 2026-11-26 H8 prompt GEMMs by default on iGPUs without XMX for Qwen dense models wit... |
+| guard | h8_swi_ok: env, H8R, f32 copy, h8_takes(down) | 290-293 | golden fusion H8_SWI=0 | 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output, swiglu_quant ... |
+| guard | h8_norm_env defaults: p140_ \|\| discrete non-Xe-HPC \|\| (h8_dp4a_ && hb <= 512) | 319-323 | golden fusion H8_NORM=0 | - |
+| guard | rmsnorm_h8 falls back on any of 11 conditions (no share scope, wide rows, K / hb > 16, row > 60 KB ...) | 331-332 | golden fusion | 4847079 2026-11-26 ARC_H8_NORM (the norm and the rotation in one kernel) on by default with ... |
+| invariant | h8_pre_live_ cleared by rmsnorm_quant / ~H8Share / any rotation; used only if Mp and K match | 255, 347, 464-465 | golden fusion H8_NORM=0 | 06056a4 2026-11-14 The norm and the H8 rotation of its rows in one kernel, opt-in (ARC_H8_NO... |
+| guard | h8_out_env default only for discrete sg8 (Alchemist) | 358-361 | none | 413151a 2026-11-22 The DeltaNet and attention outputs rotated where they are made, opt-in (A...; refs: #45 |
+| guard | h8_out_ok: rmsnorm_h8's row limits | 362-366 | none | 413151a 2026-11-22 The DeltaNet and attention outputs rotated where they are made, opt-in (A... |
+| invariant | rotation reuse only if K, M, act32 and the source match | 467-470 | golden fusion H8_REUSE=0 | 6f6cdf9 2026-11-12 H8 prompt GEMMs on the same input rotate it once (q / k / v, gate / up, q... |
+| guard | H8 GEMM without h8_act in its call throws (h8_input_check) | 456-459, 589, 610 | none | 3f14baa 2026-11-23 A guard for the H8 GEMMs' input (after the h8_act regression of 326febb):... |
+| guard | h8_act with an f32 source without H8R throws | 485 | none | (last change) 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output,... |
+| guard | h8_e2e_check A/B/A on layer 0's qkv; skipped for MoE / hc / gemma / ds41 / inkling, ARC_H8_E2E=0, dry | 393-455 (engine.h:605) | itself | 839b7a5 2026-11-23 h8_e2e_check: at load, one H8 prompt GEMM (the first layer's qkv / wq, ch... |
+| invariant | e2e Restore keeps resident rotated entries | 427-441 | none | f903415 2026-11-23 Fixed (#80, a regression of 839b7a5): wrong prompts of 48+ tokens on disc... |
+| guard | h8_dec_ok: one-pass decode+rotate type list, hb >= 512, N % 16 (no comment on IQ1) | 193-202 | none | 685ff57 2026-11-08 H8's weight rotation in the decode pass; a weight prefetch switch; self a... |
+| guard | h8_prepare: a resident weight asked for packed order throws | 498 | none | (last change) 57b480d 2026-11-14 Arc 140T: gemm_xw8's operands written in the DPAS order by ... |
+| invariant (A1) | resident copy rotated once; p140_res_ keeps them unrotated; w8_part_auto erases the mark on a fresh decode | 497-506; engine_load.h:260 | h8_e2e_check (#80) | f7e01b4 2026-11-19 Alchemist: the decoded weights resident for short prompt chunks, the 140T... |
+| invariant | staged H8 re-decoded unless owner, H8 flag and packed order match | 514 | golden base | 57b480d 2026-11-14 Arc 140T: gemm_xw8's operands written in the DPAS order by the kernels th... |
+| guard | H8SB scales buffer grown when small | 542-544 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
+| invariant | h8_splits: 17 superblocks iGPU / 140T, 34 discrete; never with a == 2 (decides bits) | 567-572 | none | 582cb5e 2026-11-18 Alchemist (the 140T preset on discrete cards): H8 GEMMs split in 17-super...; refs: #36, #27 |
+| guard | ARC_H8_Q2 with fused SwiGLU throws | 579 | none | (last change) 91afeed 2026-11-21 ARC_H8_Q2=1 (opt-in, step 1): H8 in two int8 passes, the re... |
+| guard | H8R int32: a piece over 133,000 values throws | 593-598 | none | f2b2a60 2026-11-07 H8 with one scale per column and token, the rotation in registers |
+| guard | packed operands not taken by gemm_xw8: throws | 617-618 | xw_check | 83eced9 2026-11-11 The 140T H8 GEMM with coalesced loads and a wider tile, opt-in (QUEUE 33.4b) |
+| guard | H8 GEMM shape throws | 625-626 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
 
 #### B.3 zero/xe2/engine_xe2.h and the setup (engine.h)
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| guard | h8_dp4a_wanted: not with ARC_H8, XMX, discrete, non-Xe-LPG, moe/gemma/hc/qwen3/ds41/inkling, !h8_row; resident yes, else gate Q4_K / Q5_K | xe2:60-68 | none |
-| guard | h8_auto_wanted: XMX, 16 lanes, not moe/gemma/hc/qwen3 | xe2:69-72 | golden option |
-| guard | p140_wanted: XMX (or test), sg8, resident rule, not moe/gemma/hc/qwen3, H8R | xe2:79-92 | xmx_check mode 1 |
-| guard | p140_take: qtype 100-103, Mp >= 512 (768 res), Mp % 32, N % 32 (no comment on N % 32) | xe2:30-32 | xmx_check 140T |
-| invariant | setup order q2_init -> p140_ -> h8_auto_ -> h8_dp4a_ -> h8_init -> p140_ &= h8_ | engine.h:455-465 | none |
-| invariant | h8_cg_for: 4 groups with h8_auto_ on discrete when (N/16) % 4 == 0 | xe2:75-78 | xmx_check mode 1 |
-| invariant | xehpc_on / xe2_g21 / t1280 / moe_grf: per engine | xe2:133-137, 150-162, 217-227 | none |
-| invariant | xe2_cg_for only with xe2_ or ARC_GEMM_CG, (N/16) % cg | xe2:230-240 | xmx_check (cg <= 4) |
-| invariant | xe2_gemv_rows / mt_rows / wg rules | xe2:309-352 | golden mtp (mt) |
-| guard | 8-lane iGPU: XMX off unless FORCE / TRY / p140_ | engine.h:474-479 | none |
-| guard | xmx_check mode 0 once per device_id; 2D retried without; sets xmx_ / slow. **Finding 1** | engine.h:487-531 | start-up |
-| guard | xmx_check(1) for H8 keyed by device, qtype, cg, 140t, env, 2d; failure drops p140_ / h8_auto_ / h8_, keeps XMX | engine.h:536-551 | start-up |
-| guard | p140_ / h8_auto_ without xmx_: off | engine.h:554-561 | none |
-| invariant | H8 off after checks: h8f_off_ dropped, kernels rebuilt | engine.h:566-570 | none |
-| guard | x16: wanted rule; x16_check once per device; shape refusals | xe2:823-847, 882, 911-1003 | x16_check |
-| guard | xw_init / xw_check per key; fall back DPASW -> split barrier -> C_RND -> 2D -> off | engine_xw.h:1060-1198 | xw_check |
-| guard | rgx_first_use: DP4a vs XMX copy byte compare per type key; differs or no room -> DP4a for that type, layer back to decode + GEMM | engine_moe_xw.h:78-127, 43-53; engine_moe.h:614-616 | itself |
-| guard | rgx_kernel build failure -> DP4a (soft_fail) | engine_moe_xw.h:55-66 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| guard | h8_dp4a_wanted: not with ARC_H8, XMX, discrete, non-Xe-LPG, moe/gemma/hc/qwen3/ds41/inkling, !h8_row; resident yes, else gate Q4_K / Q5_K | xe2:60-68 | none | 4e515e7 2026-11-26 H8 prompt GEMMs by default on iGPUs without XMX for Qwen dense models wit... |
+| guard | h8_auto_wanted: XMX, 16 lanes, not moe/gemma/hc/qwen3 | xe2:69-72 | golden option | 96c17fc 2026-11-08 B60 defaults (H8 + 4 column groups, GEMV prefetch), a 0.5 GiB driver rese... |
+| guard | p140_wanted: XMX (or test), sg8, resident rule, not moe/gemma/hc/qwen3, H8R | xe2:79-92 | xmx_check mode 1 | d980970 2026-11-08 The Arc 140T preset: XMX + H8 for long prompt chunks, on by default |
+| guard | p140_take: qtype 100-103, Mp >= 512 (768 res), Mp % 32, N % 32 (no comment on N % 32) | xe2:30-32 | xmx_check 140T | d980970 2026-11-08 The Arc 140T preset: XMX + H8 for long prompt chunks, on by default |
+| invariant | setup order q2_init -> p140_ -> h8_auto_ -> h8_dp4a_ -> h8_init -> p140_ &= h8_ | engine.h:455-465 | none | (last change) 994dffd 2026-10-21 Gemma 4 two-pass mode (ARC_Q2=1, opt-in): KL < 0.01 on the ... |
+| invariant | h8_cg_for: 4 groups with h8_auto_ on discrete when (N/16) % 4 == 0 | xe2:75-78 | xmx_check mode 1 | 96c17fc 2026-11-08 B60 defaults (H8 + 4 column groups, GEMV prefetch), a 0.5 GiB driver rese...; refs: audit 2026-11-17 |
+| invariant | xehpc_on / xe2_g21 / t1280 / moe_grf: per engine | xe2:133-137, 150-162, 217-227 | none | e905e4b 2026-11-21 Data Center GPU Max (Xe-HPC): its own defaults from hibagus's one-stack M...; refs: #48 |
+| invariant | xe2_cg_for only with xe2_ or ARC_GEMM_CG, (N/16) % cg | xe2:230-240 | xmx_check (cg <= 4) | f9e62e6 2026-11-01 Switches for Arc B-series tuning (zero/xe2), serverz --act256, sweep and ... |
+| invariant | xe2_gemv_rows / mt_rows / wg rules | xe2:309-352 | golden mtp (mt) | cabf48f 2026-11-15 The GEMVs' rows per sub-group by the GPU's thread count on discrete cards... |
+| guard | 8-lane iGPU: XMX off unless FORCE / TRY / p140_ | engine.h:474-479 | none | 685ff57 2026-11-08 H8's weight rotation in the decode pass; a weight prefetch switch; self a... |
+| guard | xmx_check mode 0 once per device_id; 2D retried without; sets xmx_ / slow. **Finding 1** | engine.h:487-531 | start-up | 92dae8c 2026-11-23 The XMX start check (XMX, 2D block loads, the iGPU speed check) and the H...; refs: audit of 2026-11-23, #57 |
+| guard | xmx_check(1) for H8 keyed by device, qtype, cg, 140t, env, 2d; failure drops p140_ / h8_auto_ / h8_, keeps XMX | engine.h:536-551 | start-up | 96c17fc 2026-11-08 B60 defaults (H8 + 4 column groups, GEMV prefetch), a 0.5 GiB driver rese...; refs: audit 2026-11-08 |
+| guard | p140_ / h8_auto_ without xmx_: off | engine.h:554-561 | none | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve...; refs: audit 2026-11-17 |
+| invariant | H8 off after checks: h8f_off_ dropped, kernels rebuilt | engine.h:566-570 | none | 79dc9a3 2026-11-18 IQ3T v2 reads ahead (bit-identical), Flash Next HCF_ROWS store loop exact... |
+| guard | x16: wanted rule; x16_check once per device; shape refusals | xe2:823-847, 882, 911-1003 | x16_check | 8fd167f 2026-11-02 Self audit of the B60 work; docs for discrete GPUs |
+| guard | xw_init / xw_check per key; fall back DPASW -> split barrier -> C_RND -> 2D -> off | engine_xw.h:1060-1198 | xw_check | 1badde8 2026-11-11 The H8 prompt GEMMs with wider XMX tiles, opt-in (QUEUE 33.4) |
+| guard | rgx_first_use: DP4a vs XMX copy byte compare per type key; differs or no room -> DP4a for that type, layer back to decode + GEMM | engine_moe_xw.h:78-127, 43-53; engine_moe.h:614-616 | itself | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
+| guard | rgx_kernel build failure -> DP4a (soft_fail) | engine_moe_xw.h:55-66 | none | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
 
 #### B.4 zero/engine_setup.h
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| guard | gemm_self_check: Q8_0 64 x 1024 vs CPU; rel > 1e-3 -> warning + driver_warning, never a refusal; ARC_SELF_CHECK=0 skip, =2 fake | 612-694 (engine.h:472) | ARC_SELF_CHECK=2 |
-| guard | xmx_check mode 0: qtypes x act32 x store / split / add / swiglu, bit for bit vs DP4a; MoE tiles | 735-780 | start-up |
-| guard | MoE x8 failure on sg8: moe_x8_ok_ off, dense XMX kept | 781-813 | none |
-| guard | mode 1 140T cases | 817-846 | start-up |
-| guard | speed check: XMX must be 3 % faster on 512 x 17408 x 5120; skipped with FORCE / p140_ / TRY (**finding 1**) | 857-907 | start-up |
-| guard | build exceptions -> DP4a; GpuWaitError rethrown | 909-916 | none |
-| invariant | p140_res_ only with ARC_140T_RES, resident, not TP, discrete | 437-440 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| guard | gemm_self_check: Q8_0 64 x 1024 vs CPU; rel > 1e-3 -> warning + driver_warning, never a refusal; ARC_SELF_CHECK=0 skip, =2 fake | 612-694 (engine.h:472) | ARC_SELF_CHECK=2 | a9e53f5 2026-11-21 Builds: a stall watchdog for the source drive (S1: a clean error, the pro... |
+| guard | xmx_check mode 0: qtypes x act32 x store / split / add / swiglu, bit for bit vs DP4a; MoE tiles | 735-780 | start-up | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| guard | MoE x8 failure on sg8: moe_x8_ok_ off, dense XMX kept | 781-813 | none | a6fae7a 2026-11-24 ARC_MOE_X8=1 (opt-in): the MoE expert GEMMs of prompt chunks on 8-lane XM... |
+| guard | mode 1 140T cases | 817-846 | start-up | 96c17fc 2026-11-08 B60 defaults (H8 + 4 column groups, GEMV prefetch), a 0.5 GiB driver rese... |
+| guard | speed check: XMX must be 3 % faster on 512 x 17408 x 5120; skipped with FORCE / p140_ / TRY (**finding 1**) | 857-907 | start-up | 96c17fc 2026-11-08 B60 defaults (H8 + 4 column groups, GEMV prefetch), a 0.5 GiB driver rese... |
+| guard | build exceptions -> DP4a; GpuWaitError rethrown | 909-916 | none | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| invariant | p140_res_ only with ARC_140T_RES, resident, not TP, discrete | 437-440 | none | (last change) f7e01b4 2026-11-19 Alchemist: the decoded weights resident for short prompt ch...; refs: #35 |
 
 #### B.5 zero/engine_moe.h (layer_moe, line 8)
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| invariant | q2on / q2f / q2g (fused per tile, two-pass on the GEMM) | 99-102 | run_tests 4c 26B |
-| invariant | tile size rules; ARC_MOE_TM_SMALL in {0,1,2,4,8,16} | 87-94, 106 | none |
-| invariant | max_tiles grid, extra WGs exit | 167 | none |
-| guard | gemm_ok: moe_group_, Fp == F, moe_gemm_layer_ok, !tp_moe, !ds41 | 196 | run_tests 35B |
-| guard | rg_ok: moe_std, tm 16, T >= rg_min or q2g, F % 64, layer ok, !ds41 (no comment on tm / F % 64 here) | 197 | run_tests 35B |
-| invariant | gate/up order: moe_rg -> moe_gemm -> per tile gateup_q -> GSQ legacy | 212-219, 447-458 | run_tests 35B; golden 35B |
-| invariant | down order: moe_rg -> moe_gemm (tm 16, T >= 1152) -> per tile down_q -> GSQ legacy (no comment on tm 16) | 215-216, 470-481 | same |
-| guard | moe_gemm_part_ok: W8 type, not Q8_0 / Q4_0, variant < 2 | 527-533 | none |
-| guard | moe_gemm_pad_on: discrete 16-lane, padded F, not gemma | 544-554 | none |
-| guard | moe_rg_type list | 562-570 | none |
-| guard | XCPU path: xc_, T == 1, !use_gemm, moe_std, xsplit, !q2g, (!tp_moe \|\| xsplit_tp) | 337 | none |
-| guard | xsplit_tp off unless ARC_XSPLIT_TP=1 (F30) | 523-526 | none |
-| guard | xcpu_layer_ok: discrete 16-lane default, moe_std, not gemma / inkling | xe2/engine_xcpu.h:50-55, 72-79 | none |
-| invariant | xgpu: GPU tiles skipped when the CPU took every expert | 416, 452, 460, 475 | none |
-| invariant | moe_rg two-pass then moe_gelu_mul | 597-629 | run_tests 4c 26B |
-| invariant | moe_gemm sub-buffers per group (+kRawSlack, clamped) | 640-648 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| invariant | q2on / q2f / q2g (fused per tile, two-pass on the GEMM) | 99-102 | run_tests 4c 26B | ae6e6c9 2026-11-18 Review fixes (kernels, failsafes, headers): a dense model near a discrete... |
+| invariant | tile size rules; ARC_MOE_TM_SMALL in {0,1,2,4,8,16} | 87-94, 106 | none | 4929c6d 2026-11-12 The static audit's fixes (docs/audit-2026-11-12.md): kernel cache per dri...; refs: audit 2026-11-12, #8 |
+| invariant | max_tiles grid, extra WGs exit | 167 | none | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
+| guard | gemm_ok: moe_group_, Fp == F, moe_gemm_layer_ok, !tp_moe, !ds41 | 196 | run_tests 35B | 678da4b 2026-11-01 Multi-GPU MoE (Qwen3.6 35B-A3B) and experts in RAM on GPUs with memory of... |
+| guard | rg_ok: moe_std, tm 16, T >= rg_min or q2g, F % 64, layer ok, !ds41 (no comment on tm / F % 64 here) | 197 | run_tests 35B | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
+| invariant | gate/up order: moe_rg -> moe_gemm -> per tile gateup_q -> GSQ legacy | 212-219, 447-458 | run_tests 35B; golden 35B | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve... |
+| invariant | down order: moe_rg -> moe_gemm (tm 16, T >= 1152) -> per tile down_q -> GSQ legacy (no comment on tm 16) | 215-216, 470-481 | same | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve... |
+| guard | moe_gemm_part_ok: W8 type, not Q8_0 / Q4_0, variant < 2 | 527-533 | none | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve... |
+| guard | moe_gemm_pad_on: discrete 16-lane, padded F, not gemma | 544-554 | none | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve...; refs: #27 |
+| guard | moe_rg_type list | 562-570 | none | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
+| guard | XCPU path: xc_, T == 1, !use_gemm, moe_std, xsplit, !q2g, (!tp_moe \|\| xsplit_tp) | 337 | none | - |
+| guard | xsplit_tp off unless ARC_XSPLIT_TP=1 (F30) | 523-526 | none | 0ab7ed3 2026-11-19 ARC_XCPU for DeepSeek-V4.1: MXFP4 / Q5_1 / Q8_0 CPU expert kernels (exact...; refs: #56 |
+| guard | xcpu_layer_ok: discrete 16-lane default, moe_std, not gemma / inkling | xe2/engine_xcpu.h:50-55, 72-79 | none | f4cd1cf 2026-11-20 ARC_XCPU on by default on discrete B-series cards (a B60: Flash Next +17 ... |
+| invariant | xgpu: GPU tiles skipped when the CPU took every expert | 416, 452, 460, 475 | none | 026c956 2026-11-19 ARC_XCPU=1: a token's expert-cache misses computed by the CPU from the RA... |
+| invariant | moe_rg two-pass then moe_gelu_mul | 597-629 | run_tests 4c 26B | ae6e6c9 2026-11-18 Review fixes (kernels, failsafes, headers): a dense model near a discrete... |
+| invariant | moe_gemm sub-buffers per group (+kRawSlack, clamped) | 640-648 | none | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
 
 #### B.6 Layout contracts
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| invariant | kRawSlack = 1024 bytes after the last superblock (GEMV reads past a row) | engine_load.h:98, 134, 178 | none |
-| invariant | superblocks padded to 8 bytes | src/quants.h:857; engine_load.h:131 | test_quant_rows (CPU) |
-| guard | IQ3_S tiling only K % 512, bp 112, nsb even, ARC_IQ3S_TILE; reported to w.iq3t | engine_load.h:132-133, 278 | none |
-| invariant | host flag: up_host_ copied by every upload_padded caller | engine_load.h:137-142, 279; engine_load_gemma.h:142, 158, 254, 265, 270; engine_stream.h:574; engine_drafters.h:751; engine_inkling.h:273 | golden host |
-| invariant | views copy their stack's iq3t / host by hand | engine_load.h:450-455; engine_stream.h:583; engine_inkling.h:290-291 | golden host |
-| invariant | view size N * sbr + kRawSlack | engine_load.h:439; engine_stream.h:588; engine_inkling.h:277 | none |
-| invariant | "512-byte aligned" views: comment only (**finding 2**) | engine_stream.h:563 | none |
-| invariant | w8_bytes_q = N*K, w8_bytes_h = N/8 * K/256 * 320 | src/quants.h:832-833 | none |
-| invariant | stage_need_q_/h_ max per role; ensure_stage for later weights; no size check at the write (**finding 3**) | engine_load.h:285-286, 311-316; engine_stream.h:584-585; engine_alloc.h:207-209; engine_sessions.h:862-870; engine.h:1722-1726 | none |
-| invariant | H8SB scales sized stage_need_h_ / 8 + 64 | engine_h8.h:135 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| invariant | kRawSlack = 1024 bytes after the last superblock (GEMV reads past a row) | engine_load.h:98, 134, 178 | none | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| invariant | superblocks padded to 8 bytes | src/quants.h:857; engine_load.h:131 | test_quant_rows (CPU) | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| guard | IQ3_S tiling only K % 512, bp 112, nsb even, ARC_IQ3S_TILE; reported to w.iq3t | engine_load.h:132-133, 278 | none | 4f37221 2026-11-17 ARC_IQ3S_TILE=1, opt-in (in review): dense IQ3_S rows in pairs of superbl... |
+| invariant | host flag: up_host_ copied by every upload_padded caller | engine_load.h:137-142, 279; engine_load_gemma.h:142, 158, 254, 265, 270; engine_stream.h:574; engine_drafters.h:751; engine_inkling.h:273 | golden host | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| invariant | views copy their stack's iq3t / host by hand | engine_load.h:450-455; engine_stream.h:583; engine_inkling.h:290-291 | golden host | 4f37221 2026-11-17 ARC_IQ3S_TILE=1, opt-in (in review): dense IQ3_S rows in pairs of superbl... |
+| invariant | view size N * sbr + kRawSlack | engine_load.h:439; engine_stream.h:588; engine_inkling.h:277 | none | 636dbe8 2026-11-04 MCP servers for the model; self audit of every kernel, the web UI and speech |
+| invariant | "512-byte aligned" views: comment only (**finding 2**) | engine_stream.h:563 | none | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| invariant | w8_bytes_q = N*K, w8_bytes_h = N/8 * K/256 * 320 | src/quants.h:832-833 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| invariant | stage_need_q_/h_ max per role; ensure_stage for later weights; no size check at the write (**finding 3**) | engine_load.h:285-286, 311-316; engine_stream.h:584-585; engine_alloc.h:207-209; engine_sessions.h:862-870; engine.h:1722-1726 | none | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| invariant | H8SB scales sized stage_need_h_ / 8 + 64 | engine_h8.h:135 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
 
 #### B.7 Process-wide statics tied to a device
 
@@ -449,33 +449,40 @@ None: no `static const` initializer calls zrt::integrated(), xe_lpg(), cl_.xmx o
 
 #### B.8 Cache keys
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| invariant | kernel binary = fnv1a(src, opts, device_id = CL name + driver); a damaged binary is recompiled | clrt.h:1643, 1412, 1708-1716 | none |
-| invariant | warm marker = fnv1a(sources, model path, warm_key_extra (all ARC_*), split_key, mtp / dflash / drafts / max_chunk / device_id, "w3") | engine.h:994-1033 | none |
-| invariant | split_key: "\|tp<n>\|fnv(tp.cl)" or "\|pp<n>" + each stage's range@gpu_id | tools/server_load.h:393-411 | none |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| invariant | kernel binary = fnv1a(src, opts, device_id = CL name + driver); a damaged binary is recompiled | clrt.h:1643, 1412, 1708-1716 | none | (last change) 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Lev... |
+| invariant | warm marker = fnv1a(sources, model path, warm_key_extra (all ARC_*), split_key, mtp / dflash / drafts / max_chunk / device_id, "w3") | engine.h:994-1033 | none | 02e2f76 2026-11-19 The warm-up marker also keys on the ARC_* switches and the MTP head file:...; refs: #54 |
+| invariant | split_key: "\|tp<n>\|fnv(tp.cl)" or "\|pp<n>" + each stage's range@gpu_id | tools/server_load.h:393-411 | none | - |
 
 #### B.9 Failure paths
 
-| kind | protects | file:line | test |
-|---|---|---|---|
-| guard | CL_CHECK: message + _Exit(1) (**finding 5**) | clrt.h:89-97 | none |
-| guard | check_marker: a marker from this boot (< 12 h) -> _Exit(3); ARC_IGNORE_HANG warns | gpu_fail.h:161-196; clrt.h:1481 | gpu_guard |
-| guard | gpu_fatal: Hang 3 / Lost 4 write the marker; ze_exit 0x70000001 -> 4, else 5 | gpu_fail.h:29, 218-241, 262-264 | gpu_guard |
-| guard | ARC_GPU_WAIT_S >= 5 s; a longer wait -> Hang | clrt.h:371-383, 409-411 | gpu_guard |
-| guard | per-kernel wait (ARC_ZE_WATCH / SYNC_EACH) -> Hang | clrt.h:1165-1169, 1320-1329 | none |
-| guard | ARC_GPU_FAULT_TEST=hang / lost | clrt.h:398-404; gpu_fail.h:268-276 | manual |
-| guard | launch: g == 0 none; g > 2^32 refused; failed append -> ze_exit | clrt.h:1251-1255, 1308-1313 | none |
-| invariant | run(..., nullptr): suggestion shrunk until it divides; a given lws that does not divide -> -54 | clrt.h:1260-1280 | none |
-| guard | spill warning once per name + opts (**finding 4**) | clrt.h:1753-1770 | none |
-| guard | cancel: between chunks; per layer only when !w8_resident; layer-major start and after each layer (TP barrier); never inside matmul or generation | engine.h:745-766, 806-862; engine_sessions.h:221-238 | none |
-| guard | ARC_FAIL_PASS: the N-th verify / batched pass throws after writing its state | engine_slots.h:386-391; tools/server_load.h:431 | tests/fail_inject.ps1 |
+| kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
+|---|---|---|---|---|
+| guard | CL_CHECK: message + _Exit(1) (**finding 5**) | clrt.h:89-97 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| guard | check_marker: a marker from this boot (< 12 h) -> _Exit(3); ARC_IGNORE_HANG warns | gpu_fail.h:161-196; clrt.h:1481 | gpu_guard | f88be46 2026-11-23 A GPU failsafe (docs/gpu-failsafe.md, after a hung test kernel froze the ... |
+| guard | gpu_fatal: Hang 3 / Lost 4 write the marker; ze_exit 0x70000001 -> 4, else 5 | gpu_fail.h:29, 218-241, 262-264 | gpu_guard | f88be46 2026-11-23 A GPU failsafe (docs/gpu-failsafe.md, after a hung test kernel froze the ... |
+| guard | ARC_GPU_WAIT_S >= 5 s; a longer wait -> Hang | clrt.h:371-383, 409-411 | gpu_guard | f88be46 2026-11-23 A GPU failsafe (docs/gpu-failsafe.md, after a hung test kernel froze the ... |
+| guard | per-kernel wait (ARC_ZE_WATCH / SYNC_EACH) -> Hang | clrt.h:1165-1169, 1320-1329 | none | f88be46 2026-11-23 A GPU failsafe (docs/gpu-failsafe.md, after a hung test kernel froze the ... |
+| guard | ARC_GPU_FAULT_TEST=hang / lost | clrt.h:398-404; gpu_fail.h:268-276 | manual | f88be46 2026-11-23 A GPU failsafe (docs/gpu-failsafe.md, after a hung test kernel froze the ... |
+| guard | launch: g == 0 none; g > 2^32 refused; failed append -> ze_exit | clrt.h:1251-1255, 1308-1313 | none | 664a8c1 2026-11-10 Self audit after the transcription crash: live drafts kept, recordings su... |
+| invariant | run(..., nullptr): suggestion shrunk until it divides; a given lws that does not divide -> -54 | clrt.h:1260-1280 | none | (last change) 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Lev... |
+| guard | spill warning once per name + opts (**finding 4**) | clrt.h:1753-1770 | none | (last change) 91bda53 2026-11-24 A register spill said by default (the user: "make sure no r... |
+| guard | cancel: between chunks; per layer only when !w8_resident; layer-major start and after each layer (TP barrier); never inside matmul or generation | engine.h:745-766, 806-862; engine_sessions.h:221-238 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| guard | ARC_FAIL_PASS: the N-th verify / batched pass throws after writing its state | engine_slots.h:386-391; tools/server_load.h:431 | tests/fail_inject.ps1 | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
 
 Not tested by any dedicated test: every logic_error / runtime_error shape refusal in matmul1 and h8_matmul.
 
 ### The history side
 
-To come (the Researcher): each row's commit and the bug or audit that added it, from CHANGELOG.md, docs/before-after.md, docs/audit-*.md and BUGS.md, merged into the rows above.
+Merged into the rows above (the Researcher, 2026-11-30), as the last column of each table, and in K's fused-form tables likewise:
+- **The commit that first wrote the row's line**, found by `git log -S` on that line's text at 6fb85d7 (the earliest commit
+  that added it), with its date and subject. Where the line's text is too short or was rewritten since, the line's last
+  change instead, marked "(last change)".
+- **The references in the code's own comment** right above the line: the GitHub issue (`#n`), the audit (`audit
+  2026-11-23 #9`) or the review that asked for it. A row with none has no such comment.
+- The subject names the change and its QUEUE row or issue; CHANGELOG.md has the full entry for that date. A row added
+  by an audit's fix is where a past bug was, so Phase 1 must keep it exactly.
 
 ## C. The golden test set
 
@@ -702,37 +709,37 @@ Each fused form in use: the unfused chain it replaces, its switch and default, w
 
 #### Fused GEMMs
 
-| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof |
-|---|---|---|---|---|---|
-| gate+up GEMV (`gemv` -DGU2) | the gate and the up GEMVs, two launches | `ARC_GEMV_GU=1` (off: opt-in) | engine.h:1517 (gemv_gu's rules: B 1) | no (opt-in) | golden fusion ARC_GEMV_GU=1 = base on the 4B, 9B, 27B |
-| gate+up+SwiGLU GEMM (`gemm_xw` -DXW_GU, role gemm_gateup) | the gate GEMM, the up GEMM and swiglu_quant | `ARC_GEMM_XW_GU` (the default per kind: discrete XMX) | engine_qwen.h:499; xe2/engine_xw.h:231 | no (no XMX) | unproven on the laptop: xw_check at start (B 3), the kit on XMX cards |
-| qkv+z stacked GEMV / GEMM (`gemm_qkvz`) | the qkv and the z products, two launches | none: taken when attn_qkv and attn_gate share a type and the shapes fit | engine_load.h:405-455 (the stack), engine_qwen.h:22 | yes: 27B, 35B (the 4B / 9B UD files mix types: two products) | no off switch, so no A/B hash; exact by construction (the same rows and kernel over one buffer) |
-| router+shared gate/up GEMV (`gemm_router_sh`, Layer::rgu) | the router, the shared expert's gate and up: three GEMVs | none: taken when the shared gate / up are Q8_0, E % 256, not w8_resident on a dense model | engine_stream.h:560-595, engine_moe.h:65 | yes: 35B | no off switch, no A/B hash; exact by construction |
-| both int8 passes in one weight read (`gemv` -DQ2F) | the two-pass GEMV run twice | none: two-pass models (q2mm_: Gemma, Qwen3) at T <= 4 | engine.h:1415-1416, 1454, 1623 | no (no two-pass model on the laptop) | unproven here: needs a Gemma 4 / Qwen3 file; run_tests 4c covers Gemma's KL |
-| expert decode + GEMM in registers (`moe_rg`) | decode_w8 of the experts, then the expert GEMM | none to turn off; ARC_MOE_RG_MIN / _MAX move its row range (320 / 1280) | engine_moe.h:188-197 (rg_ok), 212-219, 584 | yes: 35B, Inkling | golden 35B `ARC_MOE_RG_MIN=1000000 ARC_MOE_GEMM_MIN=1` = base: every expert chunk then takes decode_w8_sl + gemm `-DMOE_TILES` (plan log), so moe_rg equals decode + GEMM bit for bit. Inkling's same row takes the per-tile kernels (its NVFP4 / IQ4_NL down layers), a different path with its own hash (DE5E8415DE35CD96): not counted as proof, its KL to measure with the Inkling work |
-| Inkling's controller gain + forget + apply (`ink_ctrl_fused`) | three steps, separate launches | `ARC_INK_FUSE=0` turns it off (on by default) | engine_inkling.h:727, 818-824 | yes: Inkling | golden `ARC_INK_FUSE=0` = base on Inkling |
+| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof | added by (first commit of its choice line, at 6fb85d7) |
+|---|---|---|---|---|---|---|
+| gate+up GEMV (`gemv` -DGU2) | the gate and the up GEMVs, two launches | `ARC_GEMV_GU=1` (off: opt-in) | engine.h:1517 (gemv_gu's rules: B 1) | no (opt-in) | golden fusion ARC_GEMV_GU=1 = base on the 4B, 9B, 27B | (last change) eb2bfd0 2026-11-11 Gate + up in one GEMV launch (opt-in, QUEUE 33.5); website_... |
+| gate+up+SwiGLU GEMM (`gemm_xw` -DXW_GU, role gemm_gateup) | the gate GEMM, the up GEMM and swiglu_quant | `ARC_GEMM_XW_GU` (the default per kind: discrete XMX) | engine_qwen.h:499; xe2/engine_xw.h:231 | no (no XMX) | unproven on the laptop: xw_check at start (B 3), the kit on XMX cards | e93fac1 2026-11-20 ARC_GEMM_XW_GU=1 (opt-in): the FFN's gate and up GEMMs in one gemm_xw lau... |
+| qkv+z stacked GEMV / GEMM (`gemm_qkvz`) | the qkv and the z products, two launches | none: taken when attn_qkv and attn_gate share a type and the shapes fit | engine_load.h:405-455 (the stack), engine_qwen.h:22 | yes: 27B, 35B (the 4B / 9B UD files mix types: two products) | no off switch, so no A/B hash; exact by construction (the same rows and kernel over one buffer) | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| router+shared gate/up GEMV (`gemm_router_sh`, Layer::rgu) | the router, the shared expert's gate and up: three GEMVs | none: taken when the shared gate / up are Q8_0, E % 256, not w8_resident on a dense model | engine_stream.h:560-595, engine_moe.h:65 | yes: 35B | no off switch, no A/B hash; exact by construction | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| both int8 passes in one weight read (`gemv` -DQ2F) | the two-pass GEMV run twice | none: two-pass models (q2mm_: Gemma, Qwen3) at T <= 4 | engine.h:1415-1416, 1454, 1623 | no (no two-pass model on the laptop) | unproven here: needs a Gemma 4 / Qwen3 file; run_tests 4c covers Gemma's KL | 8e31d20 2026-10-22 Gemma 4 two-pass mode: one-token GEMVs read the weights once for both pas... |
+| expert decode + GEMM in registers (`moe_rg`) | decode_w8 of the experts, then the expert GEMM | none to turn off; ARC_MOE_RG_MIN / _MAX move its row range (320 / 1280) | engine_moe.h:188-197 (rg_ok), 212-219, 584 | yes: 35B, Inkling | golden 35B `ARC_MOE_RG_MIN=1000000 ARC_MOE_GEMM_MIN=1` = base: every expert chunk then takes decode_w8_sl + gemm `-DMOE_TILES` (plan log), so moe_rg equals decode + GEMM bit for bit. Inkling's same row takes the per-tile kernels (its NVFP4 / IQ4_NL down layers), a different path with its own hash (DE5E8415DE35CD96): not counted as proof, its KL to measure with the Inkling work | (last change) a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543... |
+| Inkling's controller gain + forget + apply (`ink_ctrl_fused`) | three steps, separate launches | `ARC_INK_FUSE=0` turns it off (on by default) | engine_inkling.h:727, 818-824 | yes: Inkling | golden `ARC_INK_FUSE=0` = base on Inkling | (last change) 847bae9 2026-11-24 Inkling 2, I2 step 1 (third part): a norm and its GEMM's qu... |
 
 #### Fused prologues (norm, quantization, rotation)
 
-| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof |
-|---|---|---|---|---|---|
-| norm+rot (`rmsnorm_h8r`) | rmsnorm_quant (with its f32 copy) then h8r_act's rotation | `ARC_H8_NORM` (p140_, discrete non-Xe-HPC, or h8_dp4a_ with hb <= 512) | engine_h8.h:319-332 | yes: 4B (9B no: hb 1024) | golden ARC_H8_NORM=0 = base on the 4B (taken); the 9B and 27B rows pass without taking it |
-| one rotation shared by the GEMMs of one input | a rotation before each GEMM | `ARC_H8_REUSE` (on) | engine_h8.h:238-255, 467-470 | yes: 4B, 9B | golden ARC_H8_REUSE=0 = base on the 4B, 9B |
-| swiglu+rot (the down GEMM's rotation reads gate / up) | swiglu_quant, then the rotation of its output | `ARC_H8_SWI` (on where H8R has its f32 copy) | engine_h8.h:290-293, engine_qwen.h:511 | yes: 4B, 9B | golden ARC_H8_SWI=0 = base on the 4B, 9B |
-| attn gate+rot / gated norm+rot (`attn_gate_h8r`, `gated_norm_h8r`) | the gate / gated norm quant, then the rotation for o / ssm_out | `ARC_H8_OUT` (default: discrete 8-lane, Alchemist) | engine_h8.h:347-375, engine_qwen.h:105, 470 | no | unproven on the laptop (not taken by default; ARC_H8_OUT=1 not in golden) |
-| quant+f32 copy (`-DH8F`) | a separate f32 copy of the rows H8R rotates from | none: on whenever H8R takes its f32 source (h8_float: not ARC_H8_INT, not hc / gemma) | engine.h:562, engine_h8.h:77, 87, 475 | yes: 4B, 9B | inside every H8 run: golden base of the 4B / 9B; no A/B of its own |
-| norm+quant (`rmsnorm_quant`), swiglu+quant, gated norm+quant, attn gate+quant | the norm / activation, then a quantization kernel | none: the only form there is | engine.h:1768-1780; engine_qwen.h:114, 480, 520 | yes: every model | no unfused form exists to compare; they are the reference chain |
-| add+norm(+quant) (`add_norm_quant`, `add_rmsnorm`) | the residual add, then the norm (and its quantization) | none | engine.h:1911-1992, engine_gemma.h:169 | no (Gemma 4's sandwich norms; the drafter's add_rmsnorm) | unproven on the laptop (no Gemma file) |
-| q/k norm + RoPE + KV store (`attn_prep`, `attn_prep_g`) | the per-head norms, RoPE, the cache writes (and the int8 copies for attn_q8) | none | engine.h:1959; engine_gemma.h:39 | yes: the Qwen models | no unfused form; the reference |
+| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof | added by (first commit of its choice line, at 6fb85d7) |
+|---|---|---|---|---|---|---|
+| norm+rot (`rmsnorm_h8r`) | rmsnorm_quant (with its f32 copy) then h8r_act's rotation | `ARC_H8_NORM` (p140_, discrete non-Xe-HPC, or h8_dp4a_ with hb <= 512) | engine_h8.h:319-332 | yes: 4B (9B no: hb 1024) | golden ARC_H8_NORM=0 = base on the 4B (taken); the 9B and 27B rows pass without taking it | 4847079 2026-11-26 ARC_H8_NORM (the norm and the rotation in one kernel) on by default with ... |
+| one rotation shared by the GEMMs of one input | a rotation before each GEMM | `ARC_H8_REUSE` (on) | engine_h8.h:238-255, 467-470 | yes: 4B, 9B | golden ARC_H8_REUSE=0 = base on the 4B, 9B | 6f6cdf9 2026-11-12 H8 prompt GEMMs on the same input rotate it once (q / k / v, gate / up, q... |
+| swiglu+rot (the down GEMM's rotation reads gate / up) | swiglu_quant, then the rotation of its output | `ARC_H8_SWI` (on where H8R has its f32 copy) | engine_h8.h:290-293, engine_qwen.h:511 | yes: 4B, 9B | golden ARC_H8_SWI=0 = base on the 4B, 9B | 05ad5dd 2026-11-12 The H8 down GEMM's rotation reads the up GEMM's f32 output, swiglu_quant ... |
+| attn gate+rot / gated norm+rot (`attn_gate_h8r`, `gated_norm_h8r`) | the gate / gated norm quant, then the rotation for o / ssm_out | `ARC_H8_OUT` (default: discrete 8-lane, Alchemist) | engine_h8.h:347-375, engine_qwen.h:105, 470 | no | unproven on the laptop (not taken by default; ARC_H8_OUT=1 not in golden) | 06056a4 2026-11-14 The norm and the H8 rotation of its rows in one kernel, opt-in (ARC_H8_NO... |
+| quant+f32 copy (`-DH8F`) | a separate f32 copy of the rows H8R rotates from | none: on whenever H8R takes its f32 source (h8_float: not ARC_H8_INT, not hc / gemma) | engine.h:562, engine_h8.h:77, 87, 475 | yes: 4B, 9B | inside every H8 run: golden base of the 4B / 9B; no A/B of its own | 79dc9a3 2026-11-18 IQ3T v2 reads ahead (bit-identical), Flash Next HCF_ROWS store loop exact... |
+| norm+quant (`rmsnorm_quant`), swiglu+quant, gated norm+quant, attn gate+quant | the norm / activation, then a quantization kernel | none: the only form there is | engine.h:1768-1780; engine_qwen.h:114, 480, 520 | yes: every model | no unfused form exists to compare; they are the reference chain | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| add+norm(+quant) (`add_norm_quant`, `add_rmsnorm`) | the residual add, then the norm (and its quantization) | none | engine.h:1911-1992, engine_gemma.h:169 | no (Gemma 4's sandwich norms; the drafter's add_rmsnorm) | unproven on the laptop (no Gemma file) | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
+| q/k norm + RoPE + KV store (`attn_prep`, `attn_prep_g`) | the per-head norms, RoPE, the cache writes (and the int8 copies for attn_q8) | none | engine.h:1959; engine_gemma.h:39 | yes: the Qwen models | no unfused form; the reference | (last change) 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Lev... |
 
 #### Fused epilogues and other steps
 
-| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof |
-|---|---|---|---|---|---|
-| conv + state update (`gdn_conv` -DCONV_UPD) | the short conv, then the conv history update | `ARC_GDN_FUSE` (on) | engine_load.h:36; engine_qwen.h:39, 51-52 (one token, not in verification passes) | yes: the Qwen models | golden `ARC_GDN_FUSE=0` = base on the 4B, 9B, 27B, 35B |
-| recurrence + gates (`gdn_recur` / `gdn_chunk` -DFUSE_GATES) | gdn_gates, then the recurrence | `ARC_GDN_FUSE` (on; not in verification passes: `!spec_`) | engine_load.h:56; engine_qwen.h:39, 77, 89 | yes: the Qwen models | golden `ARC_GDN_FUSE=0` = base on the 4B, 9B, 27B, 35B |
-| two recurrence steps in one sweep (`gdn_recur` -DGDN_FUSE2) | the second pass of token t and the first of t + 1 | `ARC_GDN_FUSE2=1` (off: opt-in; not with ARC_GDN_PF) | engine_load.h:50-54 | no (opt-in) | golden ARC_GDN_FUSE2=1 = base on the 4B, 9B, 27B |
-| the multi-GPU sums' fused forms (tp.cl) | a sum, then the residual add / norm | per split (choose_sums, ARC_TP_*) | zero/mgpu/engine_tp.h | yes under ARC_TP_SIM (tp2 / tp3) | golden tp2 / tp3: their own hashes, stable over two runs; not against one GPU (not bit-identical by design) |
+| fused form | replaces | switch (default) | chosen at | taken on the laptop | proof | added by (first commit of its choice line, at 6fb85d7) |
+|---|---|---|---|---|---|---|
+| conv + state update (`gdn_conv` -DCONV_UPD) | the short conv, then the conv history update | `ARC_GDN_FUSE` (on) | engine_load.h:36; engine_qwen.h:39, 51-52 (one token, not in verification passes) | yes: the Qwen models | golden `ARC_GDN_FUSE=0` = base on the 4B, 9B, 27B, 35B | (last change) b256283 2026-11-04 Codebook GEMVs 4 rows, DeltaNet with fewer launches (QUEUE ... |
+| recurrence + gates (`gdn_recur` / `gdn_chunk` -DFUSE_GATES) | gdn_gates, then the recurrence | `ARC_GDN_FUSE` (on; not in verification passes: `!spec_`) | engine_load.h:56; engine_qwen.h:39, 77, 89 | yes: the Qwen models | golden `ARC_GDN_FUSE=0` = base on the 4B, 9B, 27B, 35B | (last change) 6c76c76 2026-11-15 gdn_recur's operands further ahead, opt-in: ARC_GDN_PF (reg... |
+| two recurrence steps in one sweep (`gdn_recur` -DGDN_FUSE2) | the second pass of token t and the first of t + 1 | `ARC_GDN_FUSE2=1` (off: opt-in; not with ARC_GDN_PF) | engine_load.h:50-54 | no (opt-in) | golden ARC_GDN_FUSE2=1 = base on the 4B, 9B, 27B | ceb8d32 2026-11-22 gdn_recur in one sweep a token, opt-in (ARC_GDN_FUSE2=1: token t's update... |
+| the multi-GPU sums' fused forms (tp.cl) | a sum, then the residual add / norm | per split (choose_sums, ARC_TP_*) | zero/mgpu/engine_tp.h | yes under ARC_TP_SIM (tp2 / tp3) | golden tp2 / tp3: their own hashes, stable over two runs; not against one GPU (not bit-identical by design) | - |
 
 **Gaps in the proof:**
 - **Closed 2026-11-28** (d96c538): `ARC_GDN_FUSE=0` and `ARC_INK_FUSE=0` equal base, and `moe_rg` equals decode + GEMM on the 35B. Inkling's experts without moe_rg take the per-tile kernels, a different path with its own hash; its KL waits for the Inkling work (an f32 reference of the Mini has never been run).
