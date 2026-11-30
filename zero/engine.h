@@ -884,6 +884,28 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       }
     clFinish(cl_.queue);
   }
+  // runz --spill-scan's depth pass (a pass from a position the cache never reached): every context buffer of the bound
+  // slot filled with zeros first, its whole size: the KV caches and their scales (every layer's, the MTP block's,
+  // DFlash2's rings, the DSpark drafter's), QSA's pooled keys, Inkling's slots, DeepSeek-V4.1's compressed and indexer
+  // caches, its pending rows and windows. Zero keys and values keep every softmax finite, so the layers after the
+  // attention, a router among them, see ordinary numbers, not what the allocation held (the Researcher: a NaN top-k
+  // could hand the expert gather an index out of range). Recurrent states as reset() leaves them
+  void zero_context() {
+    std::set<cl_mem> seen;
+    auto z = [&](cl_mem m) {
+      if (m && seen.insert(m).second) fill(m, m->size / 4 * 4);  // (fill's pattern is 4 bytes)
+    };
+    auto zl = [&](Layer& L) {
+      for (cl_mem m : {L.kq, L.vq, L.ksc, L.vsc, L.kc, L.vc, L.pk}) z(m);
+    };
+    for (Layer& L : layers_) zl(L);
+    if (mtp_block_) zl(mtp_);
+    for (auto& D : dfl_l_) { z(D.rk); z(D.rv); }
+    for (auto& S : inks_) { z(S.kc); z(S.vc); }
+    for (auto& S : dsl_) { z(S.cc); z(S.ic); z(S.pend); z(S.ring); }
+    for (auto& L : dsp_l_) { z(L.kc); z(L.vc); }
+    clFinish(cl_.queue);
+  }
 
   // Feeds tokens at the current position; returns the logits for the last token.
   // ---- a layer split's stage (opt.pp_begin / pp_end, zero/mgpu/engine_pp.h): a stage after the first takes each

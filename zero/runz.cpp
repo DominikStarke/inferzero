@@ -1000,12 +1000,16 @@ static int run_main(int argc, char** argv) {
       eng.bind(0);
     }
     if (spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx) {
-      try {  // (the chunk and a token from position spill_depth: whatever the cache holds there, only the forms count)
+      try {  // (the chunk and a token from position spill_depth: the caches zeroed first, so every value is finite)
         const std::vector<int> t = ids(eng.max_chunk);
         eng.reset();
+        eng.zero_context();
         eng.pos = spill_depth;
         eng.forward(t.data(), eng.max_chunk);
-        eng.forward(&tok, 1);
+        const std::vector<float>& lg = eng.forward(&tok, 1);
+        size_t bad = 0;
+        for (size_t i = 0; i < std::min(lg.size(), VK); ++i) bad += !std::isfinite(lg[i]);
+        if (bad) printf("spill-scan: depth pass: non-finite values (%zu of the last token's %zu logits)\n", bad, std::min(lg.size(), VK));
       } catch (const std::exception& e) {
         not_reached.push_back("position " + std::to_string(spill_depth) + " (" + e.what() + ")");
       }
