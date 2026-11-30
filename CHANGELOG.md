@@ -24,6 +24,9 @@
   products reach 58-69 % of it.
 - **The contributor kit** keeps those rows, the measured bandwidth and the int8 peak in its file (both
   `contrib_kit.ps1` and `.sh`).
+- **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts
+  of 4,096, 32,768 and 131,072 tokens and at the model's longest context on that card, how fast the prompt ran and
+  each generated token's time, once each. About 10-30 more minutes a model.
 
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 

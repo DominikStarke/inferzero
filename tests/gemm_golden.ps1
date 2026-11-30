@@ -17,6 +17,17 @@
 #            The "form" column says whether the fused form ran (ARC_GEMM_PLAN=1 on the base and fusion rows): a row
 #            whose form was not taken proves nothing. Also "switch ARC_BATCH=64" (command-list batching, not a fusion)
 #   option   the options page's ARC_H8=0: its own hash (another path, other numbers)
+#   depth    generation at depth (the user, 2026-11-28): the fixed prompt's own tokens (runz --dump-ids) repeated and cut
+#            to 4, 512 and 4,096 tokens, then 64 generated tokens, every step hashed: their own hashes. With -Long also
+#            16,384, 32,768, 65,536, 131,072 and the limit: the context --ctx auto gives the model on this GPU (serverz
+#            --list-models' ctx) less the 64 generated and 16; a length above the limit is skipped and said. The default
+#            prompt chunk (what a user gets), not 512. Splits at 512 and 4,096, and with -Long at 16,384 (where the
+#            split's attention takes the key-split path): tp2 / tp3 their own hashes, layer must equal the same length
+#            on one GPU. Under ARC_TP_SIM every shard sits on the one GPU, so a split at 16,384 runs only where it fits:
+#            the one-GPU run's GPU buffers at that length, plus a quarter for the shards' duplicated parts, within the
+#            device less 1 GiB; else skipped and said. A split's own limit is not run (one GPU's is not a real split's).
+#            -DepthLengths 32768,limit: only those lengths (a second look at a -Long run, with -Baseline: the other
+#            depth rows are then not GONE)
 # Writes <Out>\results.tsv (model, kind, expect, hash, status, form, seconds) and prints each row; exit 1 when any row
 # is DIFFERS (a path that must equal base does not), CHANGED (a hash unlike the baseline's), SHORT (it generated fewer
 # than its 16 tokens: the end-of-text token came first, so less was checked), FAIL, ERROR, or, with -Baseline, MISSING
@@ -32,6 +43,8 @@ param(
   [string]$Baseline = "",
   [string]$Out = "",
   [int]$TimeoutS = 1500,
+  [switch]$Long,
+  [string[]]$DepthLengths = @(),
   [switch]$List
 )
 $ErrorActionPreference = "Stop"
@@ -39,7 +52,12 @@ $root = Split-Path $PSScriptRoot -Parent
 $runz = Join-Path $root "bin\runz.exe"
 $guard = Join-Path $root "bench\gpu_guard.ps1"
 $prompt = Join-Path $PSScriptRoot "gemm_golden_prompt.txt"
-$allKinds = @("base", "short", "mtp", "slots", "host", "tp2", "tp3", "layer", "fusion", "option")
+$allKinds = @("base", "short", "mtp", "slots", "host", "tp2", "tp3", "layer", "fusion", "option", "depth")
+$depthShort = @(4, 512, 4096)
+$depthLong = @(16384, 32768, 65536, 131072)
+$depthSplit = @(512, 4096, 16384)  # (the lengths the splits run at; 16,384 with -Long only)
+$DepthLengths = @($DepthLengths | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+foreach ($d in $DepthLengths) { if ($d -ne "limit" -and $d -notmatch '^\d+$') { throw "-DepthLengths: numbers or 'limit' ('$d')" } }
 # (a comma list in one argument too: -Kinds base,host from cmd or a script)
 $Kinds = @($Kinds | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 $Models = @($Models | ForEach-Object { $_ -split "," } | Where-Object { $_ })
@@ -117,6 +135,23 @@ function Get-Runs([hashtable]$mk, [string]$kind) {
       return , $r
     }
     "option" { if (-not $mk.moe) { return , @(@{ id = "option ARC_H8=0"; args = $long; env = @{ ARC_H8 = "0" }; expect = "-" }) } }
+    "depth" {
+      # (depth: the length, or "limit"; the tokens file is made just before the run, Resolve-Depth)
+      $r = @()
+      # ($script:Long: the switch. This function's own $long, the base prompt's arguments, has the same name in
+      #  PowerShell, which ignores case)
+      $lens = @($depthShort) + $(if ($script:Long) { @($depthLong) + @("limit") } else { @() })
+      if ($DepthLengths.Count) { $lens = @($DepthLengths | ForEach-Object { if ($_ -eq "limit") { $_ } else { [int]$_ } }) }
+      foreach ($L in $lens) {
+        $r += @{ id = "depth $L"; args = @("--n", "64"); env = @{}; expect = "-"; depth = $L; n = 64 }
+        if (-not $mk.inkling -and ($depthSplit -contains $L) -and ($L -ne 16384 -or $script:Long -or $DepthLengths.Count)) {
+          $r += @{ id = "depth $L tp2"; args = @("--n", "64", "--gpus", "2"); env = @{ ARC_TP_SIM = "1" }; expect = "-"; depth = $L; n = 64 }
+          $r += @{ id = "depth $L tp3"; args = @("--n", "64", "--gpus", "3"); env = @{ ARC_TP_SIM = "1" }; expect = "-"; depth = $L; n = 64 }
+          $r += @{ id = "depth $L layer"; args = @("--n", "64", "--gpus", "2", "--split", "layer"); env = @{ ARC_TP_SIM = "1" }; expect = "depth $L"; depth = $L; n = 64 }
+        }
+      }
+      return , $r
+    }
   }
   return , @()
 }
@@ -150,10 +185,81 @@ if ($Baseline) {
 }
 $rows = New-Object System.Collections.ArrayList
 $produced = New-Object System.Collections.Generic.HashSet[string]
+$skipped = New-Object System.Collections.Generic.HashSet[string]  # (depth runs skipped on purpose: not GONE)
 $bad = 0
 $notTaken = 0
 $baseLog = ""
 function Get-Sha([string]$f) { if (Test-Path $f) { return (Get-FileHash -Algorithm SHA256 $f).Hash.Substring(0, 16) } return "" }
+
+# ---- the depth kind's prompts and limit, per model (cached)
+$depthIds = @{}
+$depthLimit = @{}
+$depthDev = @{}  # (the device's bytes, --list-models' memory.device: a split's fit at 16,384)
+# the fixed prompt's token ids (runz --dump-ids: the vocabulary only, no GPU), split into the BOS the model puts first (or
+# none) and the text's own ids, which are repeated
+function Get-DepthIds([string]$m) {
+  if ($depthIds.ContainsKey($m)) { return $depthIds[$m] }
+  $f1 = Join-Path $Out "ids-text.txt"
+  $f2 = Join-Path $Out "ids-a.txt"
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  & $runz $m --text-file $prompt --dump-ids $f1 2>&1 | Out-Null
+  & $runz $m "a" --dump-ids $f2 2>&1 | Out-Null
+  $ErrorActionPreference = $eap
+  if (-not (Test-Path $f1) -or -not (Test-Path $f2)) { throw "runz --dump-ids gave no ids for $m" }
+  $ids = @(([IO.File]::ReadAllText($f1)).Trim() -split "," | ForEach-Object { [int]$_ })
+  $one = @(([IO.File]::ReadAllText($f2)).Trim() -split "," | ForEach-Object { [int]$_ })
+  # (a model that puts a BOS first: the one-word text gives it too, before the word; it is kept once, not repeated)
+  $bos = @()
+  if ($one.Count -ge 2 -and $one[0] -eq $ids[0]) { $bos = @($ids[0]); $ids = @($ids[1..($ids.Count - 1)]) }
+  Remove-Item $f1, $f2 -ErrorAction SilentlyContinue
+  $v = @{ bos = $bos; body = $ids }
+  $depthIds[$m] = $v
+  return $v
+}
+# the limit: the context --ctx auto gives the model on this GPU (serverz --list-models' ctx for the file), less the 64
+# generated tokens and 16; 0 when it is not known
+function Get-DepthLimit([string]$m) {
+  if ($depthLimit.ContainsKey($m)) { return $depthLimit[$m] }
+  $serverz = Join-Path $root "bin\serverz.exe"
+  $lim = 0
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 600 -- $serverz --list-models 2>$null | Out-String
+    # (the JSON only: gpu_guard prints its own lines before and after it, "gpu_guard: exit code 0")
+    $i = $o.IndexOf("[{")
+    $k = $o.LastIndexOf("}]")
+    if ($i -ge 0 -and $k -gt $i) {
+      $e = @($o.Substring($i, $k + 2 - $i) | ConvertFrom-Json | Where-Object { $_.file -eq [IO.Path]::GetFileName($m) }) | Select-Object -First 1
+      if ($e -and $e.ctx) { $lim = [int]$e.ctx - 64 - 16 }
+      if ($e -and $e.memory -and $e.memory.device) { $depthDev[$m] = [double]$e.memory.device }
+    }
+  } catch { $lim = 0 }
+  $ErrorActionPreference = $eap
+  $depthLimit[$m] = $lim
+  return $lim
+}
+# a depth run's length (the limit resolved) and its tokens file; 0 when the run is skipped (the reason said)
+function Resolve-Depth([string]$m, [hashtable]$r) {
+  $L = $r.depth
+  if ($L -eq "limit") {
+    $L = Get-DepthLimit $m
+    if ($L -le 0) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): the limit is not known (serverz --list-models), skipped"; return 0 }
+    if ($depthLong -contains $L) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): the limit is $L, run already, skipped"; return 0 }
+  } elseif ($L -gt 4096) {
+    $lim = Get-DepthLimit $m
+    if ($lim -gt 0 -and $L -gt $lim) { Write-Host "gemm_golden: $([IO.Path]::GetFileName($m)) $($r.id): above the limit ($lim), skipped"; return 0 }
+  }
+  $v = Get-DepthIds $m
+  $n = [int]$L - $v.bos.Count
+  $sb = New-Object System.Text.StringBuilder
+  foreach ($b in $v.bos) { [void]$sb.Append("$b,") }
+  for ($i = 0; $i -lt $n; ++$i) { [void]$sb.Append($v.body[$i % $v.body.Count]); if ($i -lt $n - 1) { [void]$sb.Append(",") } }
+  $f = Join-Path $Out "ids-$L.txt"
+  [IO.File]::WriteAllText($f, $sb.ToString(), (New-Object Text.UTF8Encoding $false))
+  return [int]$L
+}
 
 # (every run sees the defaults plus its own switch only: the ARC_* / INFERZERO_* / ZE_* variables of the caller's
 #  shell are saved, cleared for the runs and put back at the end, so a golden "base" can't be a non-default path.
@@ -172,6 +278,8 @@ foreach ($m in $Models) {
   $mk = Get-ModelKind $m
   $baseHash = ""
   $baseLog = ""
+  $depthHash = @{}
+  $depthGib = @{}  # (each one-GPU depth run's GPU buffers, GiB)
   # (base first: the kinds that must equal it compare with this run's)
   $order = @("base") + @($Kinds | Where-Object { $_ -ne "base" })
   foreach ($k in $order) {
@@ -181,6 +289,26 @@ foreach ($m in $Models) {
       $dump = Join-Path $Out "$tag.bin"
       $log = Join-Path $Out "$tag.log"
       $a = @($m) + $r.args
+      $tmo = $TimeoutS
+      if ($r.ContainsKey("depth")) {
+        # (a split at 16,384 under ARC_TP_SIM: every shard on the one GPU, so only where it fits; judged from the one-GPU
+        #  run of the same length: its GPU buffers and a quarter more for the parts each shard holds whole)
+        if ($r.env.ContainsKey("ARC_TP_SIM") -and $r.depth -eq 16384) {
+          $null = Get-DepthLimit $m
+          $one = $depthGib["depth 16384"]
+          $dev = $(if ($depthDev.ContainsKey($m)) { $depthDev[$m] / 1GB } else { 0 })
+          if (-not $one -or $dev -le 0 -or $one * 1.25 -gt $dev - 1) {
+            Write-Host ("gemm_golden: {0} {1}: skipped, may not fit one GPU's memory under ARC_TP_SIM (one GPU {2} GiB x 1.25 against {3:N2} GiB less 1)" -f $mk.name, $r.id, $(if ($one) { $one } else { "?" }), $dev)
+            [void]$skipped.Add($mk.name + "|" + $r.id)
+            continue
+          }
+        }
+        $L = Resolve-Depth $m $r
+        if ($L -le 0) { [void]$skipped.Add($mk.name + "|" + $r.id); continue }
+        $a += @("--tokens-file", (Join-Path $Out "ids-$L.txt"))
+        # (a long prompt: about 20 tokens a second at least, the 27B's 163,840 near the end of its context)
+        $tmo = [math]::Max($TimeoutS, 600 + [int]($L / 20))
+      }
       if ($r.id -ne "slots") { $a += @("--dump-logits", $dump) }
       if (Test-Path $dump) { Remove-Item $dump }  # (a dump left by an earlier run must not pass for this run's)
       # (the base and fusion rows log their kernels (ARC_GEMM_PLAN=1, logging only: the logits are the same), so a
@@ -194,7 +322,7 @@ foreach ($m in $Models) {
       #  would otherwise refuse gpu_guard.ps1 where 5.1's policy is Restricted)
       $eap = $ErrorActionPreference
       $ErrorActionPreference = "Continue"
-      $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $TimeoutS -- $runz @a 2>&1 | Out-String
+      $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $tmo -- $runz @a 2>&1 | Out-String
       $code = $LASTEXITCODE
       $ErrorActionPreference = $eap
       foreach ($e in $r.env.Keys) { Remove-Item "Env:$e" -ErrorAction SilentlyContinue }
@@ -226,11 +354,18 @@ foreach ($m in $Models) {
         $gen = -1
         if ($o -match "generation: (\d+) tokens") { $gen = [int]$Matches[1] }
         # (no such line: what was generated is unknown, so the run proves nothing: ERROR)
+        $want = $(if ($r.ContainsKey("n")) { $r.n } else { 16 })
         if (-not $hash -or $code -ne 0 -or $gen -lt 0) { $status = "ERROR" }
-        elseif ($gen -lt 16) { $status = "SHORT" }
+        elseif ($gen -lt $want) { $status = "SHORT" }
         elseif ($r.expect -eq "base") { $status = $(if ($hash -eq $baseHash) { "ok" } else { "DIFFERS" }) }
+        elseif ($r.expect -like "depth *") {
+          # (a split at depth that must equal the same length on one GPU)
+          $status = $(if ($depthHash.ContainsKey($r.expect) -and $hash -eq $depthHash[$r.expect]) { "ok" } else { "DIFFERS" })
+        }
       }
       if ($r.id -eq "base" -and $status -ne "ERROR") { $baseHash = $hash }
+      if ($r.id -like "depth *" -and $r.expect -eq "-" -and $status -ne "ERROR") { $depthHash[$r.id] = $hash }
+      if ($r.id -match '^depth \d+$' -and $o -match 'GPU buffers ([\d.]+) GiB') { $depthGib[$r.id] = [double]$Matches[1] }
       $key = $mk.name + "|" + $r.id
       [void]$produced.Add($key)
       if ($Baseline -and -not $base.ContainsKey($key) -and $status -ne "ERROR") {
@@ -255,10 +390,14 @@ foreach ($m in $Models) {
 if ($Baseline) {
   $names = @($Models | ForEach-Object { [IO.Path]::GetFileName($_) })
   foreach ($key in @($base.Keys | Sort-Object)) {
-    if ($produced.Contains($key)) { continue }
+    if ($produced.Contains($key) -or $skipped.Contains($key)) { continue }
     $mn = ($key -split '\|', 2)[0]; $id = ($key -split '\|', 2)[1]
     $kind = ($id -split ' ')[0]
     if ($kind -eq "switch") { $kind = "fusion" }
+    # (a baseline made with -Long: its long depth rows are not GONE from a run without it)
+    if ($kind -eq "depth" -and -not $Long -and -not $DepthLengths.Count -and $depthShort -notcontains ($id -split ' ')[1]) { continue }
+    # (-DepthLengths: only those lengths were asked for)
+    if ($kind -eq "depth" -and $DepthLengths.Count -and $DepthLengths -notcontains ($id -split ' ')[1]) { continue }
     if ($names -notcontains $mn -or $Kinds -notcontains $kind) { continue }
     $line = "{0}`t{1}`t-`t{2}`tGONE`t-`t0" -f $mn, $id, $base[$key]
     [void]$rows.Add($line); Write-Host $line; $bad++

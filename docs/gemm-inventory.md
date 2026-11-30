@@ -510,7 +510,23 @@ kind:
   tokens**, all hashed (`--dump-logits` holds every step);
 - base path only, not the fusion and option matrix, since it's long: the long lengths run under a `-Long` switch.
   On the laptop the 27B's 163,840 alone is about half an hour;
-- the splits (tp2 / tp3 / layer) at medium and at their own limit.
+- the splits (tp2 / tp3 / layer) at medium, and with `-Long` at 16,384, where the split's attention takes the
+  key-split path. Under `ARC_TP_SIM` every shard sits on the one GPU, so a split at 16,384 runs only where it fits:
+  the one-GPU run's GPU buffers at that length, plus a quarter for what each shard holds whole, within the device less
+  1 GiB. A split's own limit is not run: one GPU's memory holding every shard is not a real split's limit.
+
+**How it is built** (`tests/gemm_golden.ps1`'s `depth` kind, 2026-11-30):
+- the prompt is the fixed text's own ids (`runz --dump-ids`), repeated and cut to the length, given with
+  `--tokens-file`. A model that puts a BOS first keeps it once;
+- the limit is `serverz --list-models`' `ctx` for the file (its `--ctx auto` on this GPU), less the 64 generated and 16;
+- the default prompt chunk, what a user gets (the other kinds use 512);
+- 4, 512 and 4,096 by default (in every golden run), the rest with `-Long`. `-DepthLengths 32768,limit` runs only
+  those lengths: a second look at a `-Long` run against its results;
+- the 4B, twice (5.1, then 7 against the first): all 9 hashes repeat, and the layer split equals one GPU at 512 and
+  4,096.
+- **The plan for the long runs** (the Researcher, 2026-11-30): one full `-Long` run, then a second look at 32K for every
+  model and at the 4B's limit against it: "green twice" catches nondeterminism, and the long lengths (the key-split
+  attention, atomics over a long KV) are where it would show. Their start is the user's call (~9-10 hours of the GPU).
 **The harness:** `tests/gemm_golden.ps1` (merged 2026-11-28, 5d63cc2) runs these kinds through `bench\gpu_guard.ps1`
 and writes `results.tsv` to a temp folder. A row is one of:
 - ok;
@@ -624,6 +640,12 @@ uncounted buffer the layer must add (first suspects: the JIT decode areas, H8's 
 | Qwen3.6 35B-A3B | 14.80 + 0.72 + 2.76 = 18.28 | 262,144 | 18.19 | 18.189 / 18.190 | 16.867 / 16.868 |
 | Inkling 2 Mini | 13.39 + 0.29 + 6.16 = 19.84 | 188,416 | 19.14 | 19.138 / 19.139 | 15.264 / 15.265 |
 
+- **Measured again on Phase 0's build** (2026-11-30, fix/phase0-tables b3d4f80 + the tests, the same driver): every
+  plan line, context chosen, serverz's load and counted / allocated after the warm-up equal to the table above.
+  runz at its end, counted / allocated: 6.771 / 6.771, 6.646 / 6.646, 12.867 / 12.867, 17.422 / 17.423 and 15.255 /
+  15.256 GiB (`--bench-pp 1024 --n 0`, ARC_GEMM_PLAN=1). Equal within 0.001 again, so no gap. The 9B, 27B and 35B
+  hold 0.6-1.1 GiB more than the 11-28 column. That column's exact runz command was not kept, so the reason is not
+  known yet (a different command or a change since 6fb85d7); to look at with the after-Phase-0 memory items.
 - **No uncounted buffer on any of the five:** counted equals allocated within 0.001 GiB, after the warm-up's prompt too.
   H8's areas, the staging and the buffers made at the first prompt are all in `gpu_bytes`.
 - **What that proves, and what it doesn't** (the 2026-11-28 audits): `buf()` adds to `gpu_bytes` and allocates through
@@ -980,7 +1002,7 @@ kernel, its file and its host references) in the inventory's data folder.
 - the device, driver and release;
 - A's plan log;
 - E's pp512 / pp4096 / tg128 x 2;
-- **generation at depth** (2026-11-28): pp and tg128 after 4,096, 32,768 and 131,072 tokens and at the model's limit on that card, once each (a `-Depth` option, ~10-30 more minutes a model; off with `-Quick`);
+- **generation at depth** (2026-11-28; in the kit since 2026-11-30): pp and tg128 after 4,096, 32,768 and 131,072 tokens and at the model's limit on that card (F's `--ctx auto` context less 144), each up to the limit, once each, with one prompt pass (`ARC_BENCH_RUNS=1`) and the per-step times (`-Depth` / `--depth`, ~10-30 more minutes a model; off with `-Quick`);
 - G's launch counts;
 - F's `--ctx auto` memory line;
 

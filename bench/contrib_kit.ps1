@@ -3,10 +3,14 @@
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
-#   F  what --ctx auto picks and the GPU memory the server reports for it.
+#   F  what --ctx auto picks and the GPU memory the server reports for it;
+#   E at depth (-Depth): generation after long prompts, the prompt's speed at their length.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model <a.gguf>[,<b.gguf>] [-Device N]
-#       [-Out <file>] [-Quick] [-SelfTest]
+#       [-Out <file>] [-Quick] [-Depth] [-SelfTest]
 # -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. About 10-20 minutes a model.
+# -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in F,
+# less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
+# per-step times show the slope over depth); ~10-30 more minutes a model. Off with -Quick.
 # -SelfTest: the name hiding over fixed sample lines, no GPU run; exit 1 on any line that does not come out as expected.
 # bench/contrib_kit.sh is the same for Linux; the two must stay the same (change both together). Every GPU run goes
 # through bench\gpu_guard.ps1. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -22,6 +26,7 @@ param(
   [string]$Device = "",
   [string]$Out = "",
   [switch]$Quick,
+  [switch]$Depth,
   [switch]$SelfTest
 )
 $ErrorActionPreference = "Stop"
@@ -289,13 +294,25 @@ try {
     $p.WaitForExit(30000) | Out-Null
     # (each line once: gpu_guard copies the server's lines to both of its outputs)
     $seenF = New-Object 'System.Collections.Generic.HashSet[string]'
+    $autoCtx = 0
     foreach ($f in @($log, "$log.out")) {
       if (Test-Path $f) {
         foreach ($l in (Get-Content -Encoding UTF8 $f)) {
           if ($l -notmatch "memory \(--ctx auto\)|--ctx auto|loaded|context|error|failed") { continue }
           $l2 = ($l -replace '^\S+ \S+ [IWE] ', '').TrimEnd()
+          # (the context the server chose: its "loaded in ... | ctx N |" line)
+          if ($l2 -match '^loaded in [\d.]+ s \|.*\| ctx (\d+) \|' -and $autoCtx -eq 0) { $autoCtx = [int]$Matches[1] }
           if ($seenF.Add($l2)) { Add-Line $l2 }
         }
+      }
+    }
+    # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
+    if ($Depth -and -not $Quick) {
+      $lim = $(if ($autoCtx -gt 0) { $autoCtx - 128 - 16 } else { 0 })
+      if ($lim -le 0) { Add-Line ""; Add-Line "## E at depth: skipped (F gave no --ctx auto context)" }
+      $lens = @(4096, 32768, 131072 | Where-Object { $_ -lt $lim }) + $(if ($lim -gt 0) { @($lim) } else { @() })
+      foreach ($L in $lens) {
+        Invoke-Step "E at depth, prompt $L + generation 128$(if ($L -eq $lim) { ' (the limit)' })" $m @("--bench-pp", "$L", "--n", "128") @{ ARC_BENCH_RUNS = "1" } "^(pp\d|tg\d|tg steps)" (600 + [int]($L / 20))
       }
     }
   }
