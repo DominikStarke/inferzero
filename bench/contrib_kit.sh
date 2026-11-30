@@ -251,7 +251,9 @@ for m in "${MODEL_LIST[@]}"; do
         sed -E 's/^[^ ]+ [^ ]+ [IWE] //' | awk '!seen[$0]++')  # (each line once, as the .ps1)
   # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
   if [ $DEPTH = 1 ] && [ $QUICK = 0 ]; then
-    # (the context the server chose: its "loaded in ... | ctx N |" line)
+    # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model list's
+    #  line, which a loading server does not print: the first version read that one and a mock printing it passed,
+    #  2026-11-30. A mock must print the real program's lines, checked against a real log)
     AUTO=$(grep -v 'gpu_guard: ' "$LOG" | sed -n -E 's/.*loaded in [0-9.]+ s \|.*\| ctx ([0-9]+) \|.*/\1/p' | head -1)
     LIM=0
     [ -n "$AUTO" ] && LIM=$((AUTO - 128 - 16))

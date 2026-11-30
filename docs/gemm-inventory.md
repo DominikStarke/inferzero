@@ -645,7 +645,9 @@ uncounted buffer the layer must add (first suspects: the JIT decode areas, H8's 
   runz at its end, counted / allocated: 6.771 / 6.771, 6.646 / 6.646, 12.867 / 12.867, 17.422 / 17.423 and 15.255 /
   15.256 GiB (`--bench-pp 1024 --n 0`, ARC_GEMM_PLAN=1). Equal within 0.001 again, so no gap. The 9B, 27B and 35B
   hold 0.6-1.1 GiB more than the 11-28 column. That column's exact runz command was not kept, so the reason is not
-  known yet (a different command or a change since 6fb85d7); to look at with the after-Phase-0 memory items.
+  known yet. Since counted still equals allocated, it is a change in what the engine plans, not an uncounted buffer.
+  After Phase 0: the same runz command on 6fb85d7 and on this build, then the commits between (the `decode_w8`
+  guard's buffers, gemm_check's hooks, the RAM tier's changes).
 - **No uncounted buffer on any of the five:** counted equals allocated within 0.001 GiB, after the warm-up's prompt too.
   H8's areas, the staging and the buffers made at the first prompt are all in `gpu_bytes`.
 - **What that proves, and what it doesn't** (the 2026-11-28 audits): `buf()` adds to `gpu_bytes` and allocates through

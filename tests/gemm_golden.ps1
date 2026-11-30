@@ -18,7 +18,7 @@
 #            whose form was not taken proves nothing. Also "switch ARC_BATCH=64" (command-list batching, not a fusion)
 #   option   the options page's ARC_H8=0: its own hash (another path, other numbers)
 #   depth    generation at depth (the user, 2026-11-28): the fixed prompt's own tokens (runz --dump-ids) repeated and cut
-#            to 4, 512 and 4,096 tokens, then 64 generated tokens, every step hashed: their own hashes. With -Long also
+#            from the front to 4, 512 and 4,096 tokens (so each ends where the text ends, mid-sentence), then 64 generated tokens, every step hashed: their own hashes. With -Long also
 #            16,384, 32,768, 65,536, 131,072 and the limit: the context --ctx auto gives the model on this GPU (serverz
 #            --list-models' ctx) less the 64 generated and 16; a length above the limit is skipped and said. The default
 #            prompt chunk (what a user gets), not 512. Splits at 512 and 4,096, and with -Long at 16,384 (where the
@@ -139,7 +139,8 @@ function Get-Runs([hashtable]$mk, [string]$kind) {
       # (depth: the length, or "limit"; the tokens file is made just before the run, Resolve-Depth)
       $r = @()
       # ($script:Long: the switch. This function's own $long, the base prompt's arguments, has the same name in
-      #  PowerShell, which ignores case)
+      #  PowerShell, which ignores case: read as $Long it was always "on", and every run listed the long lengths
+      #  (2026-11-30). A script-level name a function reads must not match a local one in any casing)
       $lens = @($depthShort) + $(if ($script:Long) { @($depthLong) + @("limit") } else { @() })
       if ($DepthLengths.Count) { $lens = @($DepthLengths | ForEach-Object { if ($_ -eq "limit") { $_ } else { [int]$_ } }) }
       foreach ($L in $lens) {
@@ -231,7 +232,9 @@ function Get-DepthLimit([string]$m) {
     $i = $o.IndexOf("[{")
     $k = $o.LastIndexOf("}]")
     if ($i -ge 0 -and $k -gt $i) {
-      $e = @($o.Substring($i, $k + 2 - $i) | ConvertFrom-Json | Where-Object { $_.file -eq [IO.Path]::GetFileName($m) }) | Select-Object -First 1
+      # (two steps: Windows PowerShell 5.1's ConvertFrom-Json sends the whole array down a pipeline as one object)
+      $list = $o.Substring($i, $k + 2 - $i) | ConvertFrom-Json
+      $e = @($list | ForEach-Object { $_ } | Where-Object { $_.file -eq [IO.Path]::GetFileName($m) }) | Select-Object -First 1
       if ($e -and $e.ctx) { $lim = [int]$e.ctx - 64 - 16 }
       if ($e -and $e.memory -and $e.memory.device) { $depthDev[$m] = [double]$e.memory.device }
     }
@@ -255,7 +258,11 @@ function Resolve-Depth([string]$m, [hashtable]$r) {
   $n = [int]$L - $v.bos.Count
   $sb = New-Object System.Text.StringBuilder
   foreach ($b in $v.bos) { [void]$sb.Append("$b,") }
-  for ($i = 0; $i -lt $n; ++$i) { [void]$sb.Append($v.body[$i % $v.body.Count]); if ($i -lt $n - 1) { [void]$sb.Append(",") } }
+  # (the prompt ends where the fixed text ends, mid-sentence, so the model writes on: cut from the front, the 27B's
+  #  4-token prompt was a whole phrase and it stopped after 45 of its 64 tokens, SHORT, 2026-11-30)
+  $c = $v.body.Count
+  $start = ($c - ($n % $c)) % $c
+  for ($i = 0; $i -lt $n; ++$i) { [void]$sb.Append($v.body[($start + $i) % $c]); if ($i -lt $n - 1) { [void]$sb.Append(",") } }
   $f = Join-Path $Out "ids-$L.txt"
   [IO.File]::WriteAllText($f, $sb.ToString(), (New-Object Text.UTF8Encoding $false))
   return [int]$L
