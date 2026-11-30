@@ -862,6 +862,21 @@
 - **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts
   of 4,096, 32,768 and 131,072 tokens and at the model's longest context on that card, how fast the prompt ran and
   each generated token's time, once each. About 10-30 more minutes a model.
+## 2026-11-30 (unreleased): a 4-GPU server at `--chunk 1024` starts again
+
+- **A split model's direct sums overflow their inbox, and the overflow only showed up at the first sum's copy.**
+  A half of a GPU's inbox carries the reduce-scatter's N parts at `r * stride` *and* its own block's sums at
+  `N * stride` — 2N parts, not the N + 1 it was sized for. So the sums of the last blocks landed in the inbox's other
+  half and the next sum overwrote them; it showed as `0x70000003` in the `put_to` copy or as a hang on the pieces.
+  The room is now `2 * max(half_b, half_b_f32)`, which covers the f16 reduce-scatter and the one-step f32 path alike.
+  - Separately, the driver commits a device allocation lazily, so an inbox that did not fit failed only at the first
+    sum's copy, where no fallback runs and `serverz` died in its warm-up. The allocation is now written through once
+    at load, so it fails like any other allocation failure and the sums go through host memory as designed.
+  - `serverz --gpus 4 --ctx auto --mtp --mtp-drafts 5 --driver-reserve-gb 1.25 --chunk 1024 --slots 4` on four
+    Pro B60s: died at warm-up before, now starts in 11 s and answers at **81.7 tok/s** generation (161 tok/s
+    prompt). `--dump-logits` of a 128-token prompt + 8 tokens is **bit-identical** whether the sums take the direct
+    path or host memory.
+
 ## 2026-11-29 (unreleased): a split model's sums pack their parts tight
 
 - **A split model's one-step sums get a small inbox of their own, and the direct path stops overrunning the chunk

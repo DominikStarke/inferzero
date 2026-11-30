@@ -417,8 +417,6 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   const int h = c.half[r];
   // (direct: the part to every GPU's inbox, its own included, packed; a part too large for a half, which only
   //  ARC_TP_SUM=f32 makes, goes through host memory as before; every GPU decides alike, from the same rows)
-  const bool p2p = c.p2p && !c.p2p_prompt_only && !a.bg && (size_t)c.n * n * 4 <= c.half_b;
-  cl_ulong off = (cl_ulong)h * c.n * c.slot_floats, stride = c.slot_floats;
   // (a generated token's / a draft pass's one-step sum takes the small inbox (TpComm::inbox_tok) whenever it fits: a
   //  few rows, so it fits however large the chunk is. The chunk's inbox serves the reduce-scatter, which needs n + 1
   //  chunk-sized parts; where a large chunk made that fail, the whole direct path used to be off, and these sums, 134
