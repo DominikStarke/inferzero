@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-30 (unreleased): a split model's first run after an update no longer gives up while it compiles
+
+- **A model split over several GPUs no longer stops at its first prompt after an update.** The first run after an
+  update compiles the kernels, on every GPU, in the middle of the first prompt. The multi-GPU safety timer, which gives
+  up when no sum completes for 120 s, took that for a GPU that hangs: 4 Pro B60s with DeepSeek-V4.1-Flash stopped at
+  the first chunk ("no sum completed for 120 s", every GPU "does not answer"), and ran on the next start. A kernel
+  compiling now counts as progress, as an expert read from the SSD already did, so a slow first run is waited for
+  and a real hang is still caught.
+
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 
 - **The RAM tier stops itself before Windows' limit.** On Windows, before the tier takes each new 1 GiB of pinned
