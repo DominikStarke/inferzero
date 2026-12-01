@@ -1060,14 +1060,38 @@
       if (ink_attn_dec_on(T)) {
         ink_attn_dec(L, S, T, p0, win, cap);
       } else {
-        cl_kernel ka = ink_k("ink_attn");
-        set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
         {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
-           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written)
+           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written; the
+           //  same for ink_attn_pp, the one launch below either way)
           const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
           launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
         }
-        ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
+        // (ARC_INK_ATTN_PP, 2026-11-29: chunks of more than 8 rows through ink_attn_pp, one sub-group a (row, query head),
+        //  the bias of each key's distance where it is used; zero/kernels/ops_inkling.cl. KL-checked, not bit for bit.
+        //  ARC_INK_ATTN_PP_TT: rows a work-group, default 4)
+        // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, pp512 102.5 ->
+        //  128.7 tok/s, pp4096 60.0 -> 109.0; against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00447, max 0.149 ->
+        //  0.268 (both at position 126, where the per-tile experts' error is too), the same top token without near-ties
+        //  98.1 % both. =0 off; =1 on discrete cards too, not measured there yet)
+        static const int attn_pp_env = getenv("ARC_INK_ATTN_PP") ? (atoi(getenv("ARC_INK_ATTN_PP")) != 0 ? 1 : 0) : -1;
+        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && zrt::integrated());
+        const int G = H / HKV;
+        static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
+        const int pp_tt = std::clamp(pp_tt_env, 1, std::max(1, 16 / G));
+        if (attn_pp && T > 8 && D == 128 && nrel <= 32 && G * pp_tt <= 16) {
+          if (!ink_attn_pp_said_ && (ink_attn_pp_said_ = true))
+            zlog::eprintf("inferzero: Inkling 2: the prompt attention one sub-group a row and head, %d rows a work-group "
+                          "(%s)\n", pp_tt, attn_pp_env == 1 ? "ARC_INK_ATTN_PP=1" : "an integrated GPU; ARC_INK_ATTN_PP=0 off");
+          cl_kernel kp = ink_k("ink_attn_pp");
+          int TN = T, tt = pp_tt;
+          set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap,
+                   TN, tt);
+          ink_rung("ink_attn", kp, (size_t)HKV * ((T + pp_tt - 1) / pp_tt), (size_t)16 * G * pp_tt);
+        } else {
+          cl_kernel ka = ink_k("ink_attn");
+          set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
+          ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
+        }
       }
     }
     ink_dump("att", ip, ink_att_, (size_t)T * H * D, T);

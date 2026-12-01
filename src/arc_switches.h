@@ -199,6 +199,8 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_INK_ATTN_DEC",
     "ARC_INK_ATTN_DEC_CK",
     "ARC_INK_ATTN_DEC_PP",
+    "ARC_INK_ATTN_PP",
+    "ARC_INK_ATTN_PP_TT",
     "ARC_INK_DOWN_TILE",
     "ARC_INK_DUMP",
     "ARC_INK_F32SG",

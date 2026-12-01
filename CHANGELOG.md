@@ -2,6 +2,12 @@
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
+- **Inkling 2 reads long prompts much faster on integrated GPUs.** Its prompt attention runs one sub-group a row and
+  query head, without the old kernel's table and barriers: on a Core Ultra 5 125H, Inkling 2 Mini's 512-token prompt
+  102 -> 129 tok/s, 4,096 tokens 60 -> 109. Not bit-identical: against an f32 reference the KL mean is 0.0045 (0.0037
+  before), the top token agrees as often. `ARC_INK_ATTN_PP=0` turns it off; on a discrete card `ARC_INK_ATTN_PP=1`
+  turns it on (not measured there yet).
+
 - **Inkling 2 generates faster on integrated GPUs, more so in long conversations.** Its attention for new tokens
   splits the keys over many work-groups: on a Core Ultra 5 125H, Inkling 2 Mini after a 4,096-token prompt 7.0-7.8 ->
   9.2-9.6 tok/s, after 16,384 tokens 5.2 -> 8.1. Not bit-identical (another order of sums): against an f32 reference,
