@@ -850,33 +850,39 @@
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, 0, n * 4, v.data(), 0, nullptr, nullptr));
     if (FILE* f = fopen(fn.c_str(), "wb")) { fwrite(v.data(), 4, n, f); fclose(f); }
   }
-  // (ARC_INK_ATTN_DEC=1, opt-in, 2026-11-24: ink_attn's decode form in one launch, ops_inkling.cl ink_attn_dec, for up
-  //  to 8 rows (a token, DSpark's 8-row verification): the keys in chunks over many work-groups, one a KV head serving
-  //  its query heads, each with the bias of its own distances, the last of a (row, KV head) merging the chunks (a counter
-  //  in ink_acnt_, back to 0 after each launch). skipzx-lab's B60 (#45): ink_attn 37.6 % of generation's GPU time, 24
+  // (ARC_INK_ATTN_DEC, 2026-11-24: ink_attn's decode form in one launch, ops_inkling.cl ink_attn_dec, for up to 8 rows
+  //  (a token, DSpark's 8-row verification): the keys in chunks over many work-groups, one a KV head serving its query
+  //  heads, each with the bias of its own distances, the last of a (row, KV head) merging the chunks (a counter in
+  //  ink_acnt_, back to 0 after each launch). skipzx-lab's B60 (#45): ink_attn 37.6 % of generation's GPU time, 24
   //  work-groups a token. Another order of sums than ink_attn: KL-checked, not bit for bit. One launch a layer visit, as
-  //  ink_attn (the user's goal: under 600 launches a token). A start line says it is on. UNTESTED HERE)
+  //  ink_attn (the user's goal: under 600 launches a token). A start line says it is on)
   //  (128 registers, the default, the user's: one sub-group a query head, ~34 live floats a lane; built -DIAD_G = H /
   //   HKV. Its buffers made once at load, ink_attn_dec_alloc: no allocation in the forward, so no mem_gen change)
+  // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, generation after a
+  //  4,096-token prompt 7.0 / 7.8 -> 9.2 / 9.6 tok/s, after 16,384 5.2 -> 8.1; against f32 token by token over 480
+  //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
+  //  =0 off; =1 on discrete cards too, where the B60's gain waits for its owners' runs)
   cl_mem ink_apart_ = nullptr, ink_acnt_ = nullptr;
   cl_kernel ink_adk_ = nullptr;
-  static bool ink_attn_dec_env() {
-    static const bool on = getenv("ARC_INK_ATTN_DEC") && atoi(getenv("ARC_INK_ATTN_DEC")) != 0;
-    return on;
+  static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)
+    static const int v = getenv("ARC_INK_ATTN_DEC") ? (atoi(getenv("ARC_INK_ATTN_DEC")) != 0 ? 1 : 0) : -1;
+    return v;
   }
+  bool ink_attn_dec_want() const { return ink_attn_dec_env() == 1 || (ink_attn_dec_env() < 0 && zrt::integrated()); }
   mutable bool ink_attn_dec_said_ = false;  // (the line once: the flag first, no lock in the per-layer path)
   bool ink_attn_dec_on(int T) const {
-    const bool on = ink_attn_dec_env() && ink_apart_;
+    const bool on = ink_attn_dec_want() && ink_apart_;
     if (on && !ink_attn_dec_said_ && (ink_attn_dec_said_ = true) && first_for_device("ink_attn_dec"))
-      zlog::eprintf("inferzero: Inkling 2: the decode attention (ARC_INK_ATTN_DEC=1) for rows of up to 8: the keys split "
-                    "over many work-groups, a sub-group a query head, 128 registers\n");
+      zlog::eprintf("inferzero: Inkling 2: the decode attention for rows of up to 8: the keys split over many work-groups, "
+                    "a sub-group a query head, 128 registers (%s)\n",
+                    ink_attn_dec_env() == 1 ? "ARC_INK_ATTN_DEC=1" : "an integrated GPU; ARC_INK_ATTN_DEC=0 off");
     return on && T <= 8;
   }
   // (at alloc_inkling: the chunks' parts, 8 rows x H x 64 chunks x (D + 2) floats, 6.4 MB on Inkling 2 Mini, and the
-  //  counters, 8 x HKV, zero; only with ARC_INK_ATTN_DEC=1 and the shapes it is written for)
+  //  counters, 8 x HKV, zero; only where it is on and the shapes it is written for)
   void ink_attn_dec_alloc() {
     const int H = hp.n_head, HKV = hp.n_head_kv, D = hp.head_dim;
-    if (!ink_attn_dec_env() || D != 128 || H % HKV || H / HKV > 4) return;
+    if (!ink_attn_dec_want() || D != 128 || H % HKV || H / HKV > 4) return;
     const size_t pb = (size_t)8 * H * 64 * (D + 2) * 4;
     ink_apart_ = buf(pb * (ink_attn_pp() ? 2 : 1));
     if (ink_attn_pp())  // (the two halves, used by turns)

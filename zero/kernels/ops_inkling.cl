@@ -400,8 +400,8 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
 // KL-checked, not bit for bit.
 // Registers, 128 GRF (the user: "I want it to fit GRF 128"): per lane q 8, acc 8, the K and V words 8 + 8, m and z:
 // ~34 live floats, ~68 registers on Xe-HPG's 32-byte ones (a SIMD16 float is 2), ~34 on Xe2's; nothing private
-// indexed at run time. Local: the bias, IAD_G x 1,025 floats (12.3 KB for 3 heads). UNTESTED HERE: no build or run on
-// the laptop, the user's rule of 2026-11-24
+// indexed at run time. Local: the bias, IAD_G x 1,025 floats (12.3 KB for 3 heads). Run and KL-checked on the laptop's
+// 125H, 2026-12-01 (engine_inkling.h ink_attn_dec_env)
 #if INK_D == 128
 #ifndef IAD_G
 #define IAD_G 3  // (query heads a KV head: H / HKV, -DIAD_G from engine_inkling.h; Inkling 2 Mini's 24 / 8)
