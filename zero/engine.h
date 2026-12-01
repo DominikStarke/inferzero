@@ -1445,6 +1445,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                          lb_bytes_, lb_ops_, lb_xmx_});
     if (plan_on()) plan_note(name, k, dims, gws, lws, loc);  // (after the launch: the group size clrt chose is set)
     if (gc_log_) gc_note(k);  // (tools/gemm_check.cpp: the kernels a check launched, zero/gemm_check.h)
+    // (the hang marker's bytes=: this launch's, 0 when unknown, so a later launch never shows an earlier one's;
+    //  one relaxed store, src/gpu_fail.h)
+    gpufail::last_bytes.store(lb_bytes_, std::memory_order_relaxed);
     lb_bytes_ = lb_ops_ = 0;  // (this launch's: the next one's are set by its own code, or unknown)
     lb_xmx_ = false;
   }
