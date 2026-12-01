@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2 on Alchemist
+
+- **Inkling 2 runs 2.8-3.3x faster on prompts and 1.7-2.0x faster in generation on Arc A-series cards (A770 / A750 /
+  A580)**, with six of its switches now on by default there: on two owners' A770s, a 4,096-token prompt 252 -> 836 and
+  313 -> 868 tok/s, generation 10.7 -> 18.5 and 11.8 -> 23.6 tok/s. The first prompt after the expert GEMM's kernels
+  are new is slow while they compile; they are cached for later starts. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM` each turn off with `=0`. B-series
+  cards keep their defaults until they are measured.
+
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
 - **Inkling 2's controllers run as a tiled product in prompts on integrated GPUs**, with the same results bit for bit:
