@@ -235,8 +235,9 @@
     }
     if (ink_g && !ink_gemm_said_ && (ink_gemm_said_ = true))
       zlog::eprintf("inferzero: Inkling 2: the prompt's experts (gate / up and down) through decode + the int8 GEMM in the layers "
-                    "whose types take it, chunks of more than %d rows (ARC_INK_MOE_GEMM=1; W8 area of %d experts)\n",
-                    ink_gemm_min, moe_group_);
+                    "whose types take it, chunks of more than %d rows (%s; W8 area of %d experts)\n",
+                    ink_gemm_min, ink_moe_gemm_env() == 1 ? "ARC_INK_MOE_GEMM=1" : "Alchemist; ARC_INK_MOE_GEMM=0 off",
+                    moe_group_);
     const bool use_rg = !ink_g && rg_ok && (rgx || q2g || (gemm_ok && T < rg_max) || (g4 && !gemm_ok && g4_rg_gu) ||
                                             (tp_moe() && tp_rg_gu));
     // (ARC_INK_DOWN_TILE, 2026-11-29: Inkling 2's down projection of prompt chunks per tile (moe_down_q) instead of
@@ -255,10 +256,12 @@
     static const bool rg_min_set = getenv("ARC_MOE_RG_MIN") != nullptr;
     const bool down_tile = !rg_min_set && hp.inkling && !q2g && T > 8 &&
                            ((ink_down_env < 0 && zrt::integrated()) ||
-                            (ink_down_env == 1 && (zrt::integrated() || !xmx_ || L.ex_type[2] == GGML_NVFP4)));
+                            ((ink_down_env == 1 || (ink_down_env < 0 && ink_alch())) &&
+                             (zrt::integrated() || !xmx_ || L.ex_type[2] == GGML_NVFP4)));
     if (down_tile && !ink_down_tile_said_ && (ink_down_tile_said_ = true))
       zlog::eprintf("inferzero: Inkling 2: the prompt's expert down projection per tile, not moe_rg (%s)\n",
                     ink_down_env == 1 ? "ARC_INK_DOWN_TILE=1: an integrated GPU, XMX off or NVFP4 experts"
+                    : ink_alch()      ? "Alchemist, as =1: NVFP4 experts; ARC_INK_DOWN_TILE=0 off"
                                       : "an integrated GPU; ARC_INK_DOWN_TILE=0 off");
     // (ARC_INK_MOE_GEMM: the down projection too, K = Fp = 1,280: the expert records' down rows are padded to whole
     //  superblocks with zero bytes, which decode to zero codes and zero scales, and moe_quant (-DFV) writes h's tail as
@@ -279,7 +282,8 @@
     //  the spilling kernel forms 9 -> 5 (35B) and 14 -> 5 (Inkling), the TM 1 generation form among them. Kept on by
     //  default for the spill gate; the other iGPUs' speed with it is not measured yet)
     static const int gu2_env = getenv("ARC_MOE_GU2") ? (atoi(getenv("ARC_MOE_GU2")) != 0 ? 1 : 0) : -1;
-    const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && zrt::integrated() && T <= 8);
+    // (Alchemist running Inkling: every chunk, as =1, engine_xe2.h ink_alch)
+    const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && ((zrt::integrated() && T <= 8) || ink_alch()));
     static const int gu_mc_env = getenv("ARC_MOE_GU_MC") ? gu_mc_pow2(atoi(getenv("ARC_MOE_GU_MC"))) : 0;
     std::string gu2_def;
     if (gu2_on) {
@@ -288,7 +292,9 @@
     }
     if (gu2_on && !gu2_said_ && (gu2_said_ = true))
       zlog::eprintf("inferzero: MoE experts per tile in passes over K, gate then up (%s:%s)\n",
-                    gu2_env == 1 ? "ARC_MOE_GU2=1, every chunk" : "up to 8 rows on an integrated GPU; ARC_MOE_GU2=0 off",
+                    gu2_env == 1  ? "ARC_MOE_GU2=1, every chunk"
+                    : ink_alch()  ? "Alchemist, Inkling: every chunk; ARC_MOE_GU2=0 off"
+                                  : "up to 8 rows on an integrated GPU; ARC_MOE_GU2=0 off",
                     gu2_def.c_str());
     std::string xdef = xc_ ? std::string(" -DXCACHE") : std::string();
     xdef += gu2_def;
@@ -676,10 +682,12 @@
     return moe_gemm_part_ok(L, i) || (is_w8_type(L.ex_type[i]) && w8_variant(L.ex_type[i]) == 4);
   }
   static int moe_gemm_qtype(uint32_t t) { return w8_variant(t) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(t); }
-  static bool ink_moe_gemm_on() {
-    static const bool on = getenv("ARC_INK_MOE_GEMM") && atoi(getenv("ARC_INK_MOE_GEMM")) != 0;
-    return on;
+  // (on by default on Alchemist since 2026-12-02, engine_xe2.h ink_alch; =0 off there)
+  static int ink_moe_gemm_env() {  // (-1 unset, 0 off, 1 on)
+    static const int v = getenv("ARC_INK_MOE_GEMM") ? (atoi(getenv("ARC_INK_MOE_GEMM")) != 0 ? 1 : 0) : -1;
+    return v;
   }
+  bool ink_moe_gemm_on() const { return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && ink_alch()); }
   // moe_rg's types: no per-block mins, not requantized by decode_w8 (IQ1_M: its own scale layout)
   static bool moe_rg_type(uint32_t t) {
     return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||
