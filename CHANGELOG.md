@@ -8,6 +8,11 @@
   are new is slow while they compile; they are cached for later starts. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
   `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM` each turn off with `=0`. B-series
   cards keep their defaults until they are measured.
+- **On B-series cards, Inkling 2's expert GEMM (`ARC_INK_MOE_GEMM=1`) now checks its XMX tiles before using them.**
+  The expert types it decodes to plain int8 per 32 (Q8_0, Q5_0, IQ4_NL, and NVFP4 with `ARC_NVFP4_FOLD=1`) ran on
+  an XMX tile the start-up check did not cover; it now compares that tile with DP4a bit for bit, and a difference
+  keeps DP4a for those tiles alone, with a line saying so. NVFP4 read exactly per 16 never runs on XMX (it has no
+  XMX form). Alchemist cards are unaffected: these tiles run on DP4a there.
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
