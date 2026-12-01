@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-01, Inkling 2's decode attention with the keys split over many work-groups, on by default on integrated
+  GPUs (`ARC_INK_ATTN_DEC`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_dec`: up to 8 rows,
+  generation and DSpark's verification; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2
+  Mini UD-IQ4_XS, `runz --bench-pp N --n 128` with one prompt pass, generation after the prompt:
+  - after 4,096 tokens, off / on / on / off: 6.99 / 9.22 / 9.56 / 7.79 tok/s (+27 %; median step 142 / 108 / 104 / 128
+    ms);
+  - after 16,384 tokens, off / on: 5.17 / 8.13 tok/s (+57 %; median step 194 / 123 ms).
+  - Answers: KL against f32 token by token (480 tokens of USAGE.md, `--kl-decode`): mean 0.00346 -> 0.00397, max 0.051
+    (pos 116) -> 0.084 (pos 49), the same top token without the reference's near-ties 455 / 463 (98.3 %) -> 456 / 463
+    (98.5 %). Off: bit for bit (golden base / short on Inkling and the 35B). Golden's Inkling hashes on an iGPU change
+    with it: base DE5E8415DE35CD96 -> 31C1A57CB066A453, short 3501F8CDC91475A1 -> BBF74B17EED343AA (`=0` the old ones).
+  - Spills: `ink_attn_dec` spills 0.
+  - Memory: 6.4 MB (its chunk parts and counters, made at load where it is on).
+
 - **2026-12-01, Inkling 2's prompt experts through decode + the int8 GEMM, opt-in (`ARC_INK_MOE_GEMM=1`)**
   (`zero/engine_moe.h`: per layer, chunks of more than `ARC_INK_MOE_GEMM_MIN` rows (256), gate / up and the down
   projection; NVFP4 in the GEMM's Q8_16 form, exact per 16; the other per-32 types as Q8_0, the rest W8). Laptop,

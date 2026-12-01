@@ -496,6 +496,7 @@
             if (L.so[i] >= 0) L.sv[i] = ink_sub(ink_stk_out_, (size_t)L.so[i] * 4, (size_t)pn[i] * 4);
       }
     }
+    ink_attn_dec_alloc();  // (ARC_INK_ATTN_DEC=1: its parts and counters, once)
     ink_kd_ = f((size_t)k.nc * hp.n_head_kv); ink_vd_ = f((size_t)k.nc * hp.n_head_kv);
     ink_ao_ = f(E); ink_tmp_ = f(std::max(E, KG)); ink_xm_ = f(E); ink_mo_ = f(E);
     ink_mix_ = f(3 * (size_t)E);
@@ -849,6 +850,89 @@
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, 0, n * 4, v.data(), 0, nullptr, nullptr));
     if (FILE* f = fopen(fn.c_str(), "wb")) { fwrite(v.data(), 4, n, f); fclose(f); }
   }
+  // (ARC_INK_ATTN_DEC, 2026-11-24: ink_attn's decode form in one launch, ops_inkling.cl ink_attn_dec, for up to 8 rows
+  //  (a token, DSpark's 8-row verification): the keys in chunks over many work-groups, one a KV head serving its query
+  //  heads, each with the bias of its own distances, the last of a (row, KV head) merging the chunks (a counter in
+  //  ink_acnt_, back to 0 after each launch). skipzx-lab's B60 (#45): ink_attn 37.6 % of generation's GPU time, 24
+  //  work-groups a token. Another order of sums than ink_attn: KL-checked, not bit for bit. One launch a layer visit, as
+  //  ink_attn (the user's goal: under 600 launches a token). A start line says it is on)
+  //  (128 registers, the default, the user's: one sub-group a query head, ~34 live floats a lane; built -DIAD_G = H /
+  //   HKV. Its buffers made once at load, ink_attn_dec_alloc: no allocation in the forward, so no mem_gen change)
+  // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, generation after a
+  //  4,096-token prompt 7.0 / 7.8 -> 9.2 / 9.6 tok/s, after 16,384 5.2 -> 8.1; against f32 token by token over 480
+  //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
+  //  =0 off; =1 on discrete cards too, where the B60's gain waits for its owners' runs)
+  cl_mem ink_apart_ = nullptr, ink_acnt_ = nullptr;
+  cl_kernel ink_adk_ = nullptr;
+  static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)
+    static const int v = getenv("ARC_INK_ATTN_DEC") ? (atoi(getenv("ARC_INK_ATTN_DEC")) != 0 ? 1 : 0) : -1;
+    return v;
+  }
+  bool ink_attn_dec_want() const { return ink_attn_dec_env() == 1 || (ink_attn_dec_env() < 0 && zrt::integrated()); }
+  mutable bool ink_attn_dec_said_ = false;  // (the line once: the flag first, no lock in the per-layer path)
+  bool ink_attn_dec_on(int T) const {
+    const bool on = ink_attn_dec_want() && ink_apart_;
+    if (on && !ink_attn_dec_said_ && (ink_attn_dec_said_ = true) && first_for_device("ink_attn_dec"))
+      zlog::eprintf("inferzero: Inkling 2: the decode attention for rows of up to 8: the keys split over many work-groups, "
+                    "a sub-group a query head, 128 registers (%s)\n",
+                    ink_attn_dec_env() == 1 ? "ARC_INK_ATTN_DEC=1" : "an integrated GPU; ARC_INK_ATTN_DEC=0 off");
+    return on && T <= 8;
+  }
+  // (at alloc_inkling: the chunks' parts, 8 rows x H x 64 chunks x (D + 2) floats, 6.4 MB on Inkling 2 Mini, and the
+  //  counters, 8 x HKV, zero; only where it is on and the shapes it is written for)
+  void ink_attn_dec_alloc() {
+    const int H = hp.n_head, HKV = hp.n_head_kv, D = hp.head_dim;
+    if (!ink_attn_dec_want() || D != 128 || H % HKV || H / HKV > 4) return;
+    const size_t pb = (size_t)8 * H * 64 * (D + 2) * 4;
+    ink_apart_ = buf(pb * (ink_attn_pp() ? 2 : 1));
+    if (ink_attn_pp())  // (the two halves, used by turns)
+      for (int i = 0; i < 2; ++i) ink_apart_h_[i] = ink_sub(ink_apart_, pb * (size_t)i, pb);
+    ink_acnt_ = buf((size_t)8 * HKV * 4);
+    fill(ink_acnt_, (size_t)8 * HKV * 4);
+  }
+  // (ARC_INK_ATTN_DEC_PP=1, a test, 2026-11-24, after skipzx-lab's KL max (#45): the parts in two halves used by turns,
+  //  so a launch never writes the lines the previous visit's merge read (a stale L1 line, if that is the bug; the
+  //  Researcher's suggestion). The same values; 12.8 MB for Inkling 2 Mini instead of 6.4)
+  static bool ink_attn_pp() {
+    static const bool on = getenv("ARC_INK_ATTN_DEC_PP") && atoi(getenv("ARC_INK_ATTN_DEC_PP")) != 0;
+    return on;
+  }
+  cl_mem ink_apart_h_[2] = {nullptr, nullptr};
+  int ink_apart_turn_ = 0;
+  void ink_attn_dec(const InkLayer& L, const InkSlot& S, int T, int p0, int win, int cap) {
+    const int H = hp.n_head, HKV = hp.n_head_kv, G = H / HKV, ext = L.ext, nrel = ink_.nrel;
+    // (the chunk: at most 64 a (row, KV head), at least 64 keys, a multiple of 16; the longest row's keys decide)
+    const int len = win > 0 ? std::min(win, p0 + T) : p0 + T;
+    // (ARC_INK_ATTN_DEC_CK=N, a test, 2026-11-24, after skipzx-lab's KL max over the limit (#45): N keys a chunk
+    //  instead (at least 16; the chunks still at most 64, so a short N grows back), 0 one chunk a row: then no merge
+    //  across work-groups, so a KL run tells the chunks' merge from the attention inside a chunk)
+    static const int ck_env = getenv("ARC_INK_ATTN_DEC_CK") ? std::max(0, atoi(getenv("ARC_INK_ATTN_DEC_CK"))) : -1;
+    int ck = std::max(64, ((len + 63) / 64 + 15) / 16 * 16);
+    if (ck_env == 0) ck = std::max(len, 1);
+    else if (ck_env > 0) ck = std::max(ck, std::max(16, ck_env));
+    const int nch = std::max(1, (len + ck - 1) / ck);
+    // (built once a model (a member: kernel() keeps it until the engine goes): ink_k's options with the query heads a KV
+    //  head)
+    if (!ink_adk_)
+      ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
+                             std::to_string(G), "ink_attn_dec");
+    int EX = ext, NR = nrel, HH = H, HK = HKV, P0 = p0, W = win, CP = cap, CK = ck, NCH = nch;
+    cl_kernel kk = ink_adk_;
+    cl_mem parts = ink_apart_;
+    if (ink_apart_h_[0]) parts = ink_apart_h_[ink_apart_turn_], ink_apart_turn_ ^= 1;  // (ARC_INK_ATTN_DEC_PP=1)
+    set_args(kk, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, EX, NR, ink_att_, HH, HK, P0, W, CP, CK, NCH,
+             parts, ink_acnt_);
+    size_t g[2] = {(size_t)16 * G * nch, (size_t)T * HKV}, l[2] = {(size_t)16 * G, 1};
+    {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
+       //  rows' q / r / sink / gate floats read, the output written) and the chunks' parts, written once and read once
+       //  by the merge: T x H x nch x (D + 2) floats each way)
+      const int KG = HKV * hp.head_dim, D = hp.head_dim;
+      const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+      launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4 +
+                   2ull * T * H * nch * (D + 2) * 4);
+    }
+    run("ink_attn_dec", kk, 2, g, l);
+  }
   void ink_layer(int slot, int T, int Mp, bool msgs, int& nb) {
     const InkSlot& S = inks_[slot];
     const int ip = S.ip;
@@ -972,15 +1056,19 @@
         set_args(ks, 0, ink_kc_, ink_vc_, S.kc, S.vc, kg, TT, p0, cap);
         ink_run1("ink_kv_store", ks, (size_t)KG * T);
       }
-      cl_kernel ka = ink_k("ink_attn");
       int ext = L.ext, nrel = k.nrel, HH = H, HK = HKV, win = L.glob ? 0 : k.swa;
-      set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
-      {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
-         //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written)
-        const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
-        launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
+      if (ink_attn_dec_on(T)) {
+        ink_attn_dec(L, S, T, p0, win, cap);
+      } else {
+        cl_kernel ka = ink_k("ink_attn");
+        set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
+        {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
+           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written)
+          const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+          launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
+        }
+        ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
       }
-      ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
     }
     ink_dump("att", ip, ink_att_, (size_t)T * H * D, T);
     ink_mm("ink_o", L.o, ink_att_, ink_ao_, T, Mp);
