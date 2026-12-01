@@ -85,7 +85,8 @@ the iGPU path unchanged by discrete-only work.
    example while it misses most rows). Every refusal says what works instead.
 2. Float experts as Q8_0 records for every MoE model (Inkling's `float_to_q8` path, shared).
 3. Copy drafting in front of DSpark (Inkling).
-4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry.
+4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry; Inkling 2's entry
+   in the Linux launcher's catalog (Windows has one; on Linux it is reachable only with `--model FILE`, found 12-02).
 
 **B. The contract, built on the shared GEMM layer's pilot:** after Phase 2 (the 27B) the dense and DeltaNet blocks
 already call the layer; they get the contract first (state description, split rules), and the existing Qwen features
