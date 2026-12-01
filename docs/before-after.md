@@ -91,6 +91,8 @@ That property is what every speed change is held to:
   - Answers: bit for bit (golden base / short on Inkling at the default, with it on and off; the 35B unchanged): the
     same sums in the same order.
   - Spills: `ink_ctrl_fused_t` spills 0.
+  - Memory: none.
+
 - **2026-12-01, two more forms of Inkling 2's prompt attention, both opt-in: keys in slices (`ARC_INK_ATTN_PS=S`) and
   query blocks (`ARC_INK_ATTN_QB=1`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_ps` /
   `ink_attn_qb`; ahead of the default form, `ink_attn_pp`, when set). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
