@@ -157,6 +157,7 @@ $overrides = @{
 $item7 = "decide in item 7: an opt-in form, kept or deleted with its check"
 foreach ($k in @("MOE_GU2", "MOE_GU_MC")) { $overrides[$k] = $item7 }  # (fix/moe-gateup-q-spill-r)
 foreach ($k in @("INK_DOWN_TILE")) { $overrides[$k] = $item7 }  # (fix/igpu-moe-down-tile-r)
+foreach ($k in @("INK_MOE_GEMM", "INK_MOE_GEMM_MIN")) { $overrides[$k] = $item7 }  # (fix/ink-moe-gemm-r)
 $rows = New-Object System.Collections.ArrayList
 $none = 0
 $guard = @()  # (a switch users set whose fate would drop it)
