@@ -8,7 +8,7 @@ Status: ✅ done · 🔄 in progress · ⏳ queued · ⏸️ parked · 💡 idea
 
 **Since 2026-11-30 the working queue is [docs/plan-2026-11-30.md](docs/plan-2026-11-30.md)**, its numbered items in
 order (the shared GEMM layer's phases, then Spark-X, then item 7: Inkling 2 Mini and the 35B, with the NVFP4
-conversion on load and Inkling on tensor parallel and the layer split). The rows below are from before it; where
+conversion on load and Inkling on tensor parallel and the layer split; item 9: every model gets every feature from shared code, docs/design-model-parity.md). The rows below are from before it; where
 they differ, the plan holds.
 
 Finished, dropped and superseded rows, and the history sections (F1-F34, the Whisper plan), are in [QUEUE-archive.md](QUEUE-archive.md) (moved 2026-11-20); a row not listed here is done, dropped
