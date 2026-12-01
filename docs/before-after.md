@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-01, two more forms of Inkling 2's prompt attention, both opt-in: keys in slices (`ARC_INK_ATTN_PS=S`) and
+  query blocks (`ARC_INK_ATTN_QB=1`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_ps` /
+  `ink_attn_qb`; ahead of the default form, `ink_attn_pp`, when set). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, the default / PS / QB / QB / PS / the default:
+  - pp512: 127.6 / 124.1 / 121.1 / 121.1 / 124.3 / 128.2 tok/s; pp4096: 108.9 / 94.6 / 93.4 / 93.5 / 94.6 / 109.0. Both
+    slower than the default form (PS -3 % / -13 %, QB -6 % / -14 %).
+  - Answers, KL against f32 (480 tokens of USAGE.md, one chunk): PS mean 0.00394, max 0.051, the same top token without
+    near-ties 98.1 %; QB 0.00361, 0.077, 97.6 % (under the 98 %). At 2,048 tokens in one chunk: PS 0.00562, max 0.292
+    (pos 1139), 97.9 % (under the 98 %). Neither passes at every length, and the default form is faster: both stay
+    opt-in. Unset: the default's hashes (Inkling base 17960EF0B12E160B).
+  - Spills: `ink_attn_ps` and `ink_attn_qb` spill 0.
+  - Memory: none.
+
 - **2026-12-01, Inkling 2's prompt attention one sub-group a row and query head, on by default on integrated GPUs
   (`ARC_INK_ATTN_PP`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_pp`: chunks of more than 8
   rows; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz

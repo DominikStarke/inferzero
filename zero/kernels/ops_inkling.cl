@@ -451,7 +451,7 @@ __kernel void ink_attn_pp(__global const float* q, __global const float* r, __gl
 // slice 0 merges the S slices in order from the zero sink logit (m 0, z 1) and writes out with the sigmoid gate. All
 // in one work-group: no counters, no global partials (the decode kernel's cross-group merge is not used). Another order
 // of sums: KL-checked. Registers as ink_attn_pp's (~36 floats a lane); local G S (INK_D + 2) floats (7.8 KB at 3 x 5).
-// grid (16 G S x HKV T), local (16 G S). UNTESTED HERE: built, not run.
+// grid (16 G S x HKV T), local (16 G S). Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h).
 #ifndef IAS_MAX
 #define IAS_MAX 16  // (sub-groups a work-group: G S)
 #endif
@@ -533,7 +533,7 @@ __kernel void ink_attn_ps(__global const float* q, __global const float* r, __gl
 // sigmoid gate. Another order of sums: KL-checked. Registers (128 GRF): per query 8 sums + m + z, the block's 3
 // scores: ~34 floats a lane at QPS 3, the V sums after the scores (each V row loaded once). Local: q IQB_Q x D f32, r IQB_Q x 32, K 16 x (D + 2) f16, V 16 x D f16
 // (31 KB at 48 queries). grid (16 NSG x HKV ceil(T / BQ)), local (16 NSG): NSG = IQB_Q / IQB_QPS <= 16, BQ = IQB_Q / G.
-// The tile helpers (iqb_load_kv, iqb_score) take plain pointers, for a shared include later. UNTESTED HERE.
+// The tile helpers (iqb_load_kv, iqb_score) take plain pointers, for a shared include later. Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h).
 #ifndef IQB_Q
 #define IQB_Q 48  // (query vectors a work-group: BQ rows x G heads; Inkling 2 Mini 16 x 3)
 #endif

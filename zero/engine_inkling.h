@@ -1079,13 +1079,13 @@
         static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
         const int pp_tt = std::clamp(pp_tt_env, 1, std::max(1, 16 / G));
         // (ARC_INK_ATTN_PS=S, opt-in, 2026-11-24: ink_attn_ps, each row's keys in S slices of one work-group merged in it,
-        //  for long prompts (pp4096: ink_attn 23 % with ink_attn_pp); S from 2 to 16 / G, 4 if given as 1. UNTESTED HERE)
+        //  for long prompts (pp4096: ink_attn 23 % with ink_attn_pp); S from 2 to 16 / G, 4 if given as 1. The laptop, 2026-12-01: pp512 124 / pp4096 94.6 against attn-pp's 128 / 109; KL against f32 0.00394 / max 0.051 / 98.1 % at 480 tokens, 0.00562 / 0.292 / 97.9 % at 2,048 (under the 98 %): opt-in)
         static const int ps_env = getenv("ARC_INK_ATTN_PS") ? atoi(getenv("ARC_INK_ATTN_PS")) : 0;
         const int ps = ps_env <= 0 ? 0 : std::clamp(ps_env == 1 ? 4 : ps_env, 2, std::max(2, 16 / G));
         // (ARC_INK_ATTN_QB=1, opt-in, 2026-11-24: ink_attn_qb, query blocks of ARC_INK_ATTN_QB_ROWS rows (default 16) x G
         //  heads a work-group, the keys staged in local memory 16 at a time and read once for the block (the Researcher:
         //  the cost at pp4096 is K / V traffic, T^2, not parallelism); ARC_INK_ATTN_QB_QPS query vectors a sub-group
-        //  (default 3: no spills at 128 on mtl; 4 spilled 57 messages). Ahead of ARC_INK_ATTN_PS / _PP. UNTESTED HERE)
+        //  (default 3: no spills at 128 on mtl; 4 spilled 57 messages). Ahead of ARC_INK_ATTN_PS / _PP. The laptop, 2026-12-01: pp512 121 / pp4096 93.5 against attn-pp's 128 / 109; KL against f32 at 480 tokens 0.00361 / max 0.077, the same top token without near-ties 97.6 % (under the 98 %): opt-in)
         static const bool qb_on = getenv("ARC_INK_ATTN_QB") && atoi(getenv("ARC_INK_ATTN_QB")) != 0;
         static const int qb_rows = getenv("ARC_INK_ATTN_QB_ROWS") ? std::max(1, atoi(getenv("ARC_INK_ATTN_QB_ROWS"))) : 16;
         static const int qb_qps = getenv("ARC_INK_ATTN_QB_QPS") ? std::clamp(atoi(getenv("ARC_INK_ATTN_QB_QPS")), 1, 8) : 3;
