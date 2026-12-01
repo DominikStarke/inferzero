@@ -267,6 +267,12 @@ proof() {  # MODEL
       add "$(grep -v '^#' "$tsv" | head -1)"
       while IFS= read -r l; do add "$l"; done <<< "$bad"
     fi
+    # (why cases were skipped, counted by reason, a case's own MiB as N: #117's discrete cards skipped 936 of 1,006 and
+    #  the file could not say why)
+    while IFS= read -r l; do add "$l"; done < <(grep -v '^#' "$tsv" | awk -F'\t' '
+      NR > 1 && $8 == "skipped" { r = $20; gsub(/[0-9]+ MiB/, "N MiB", r); n[r]++ }
+      END { for (r in n) printf "%d\t%s\n", n[r], r }' | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 | head -8 |
+      awk -F'\t' '{ print "skipped " $1 ": " $2 }')
   fi
   if [ $code -ne 0 ]; then
     add "(gemm_check exit code $code)"

@@ -257,6 +257,12 @@ function Invoke-Proof([string]$m) {
       $lines = @(Get-Content -Encoding UTF8 $tsv | Where-Object { $_ -notmatch '^#' })
       $bad = @($lines | Select-Object -Skip 1 | Where-Object { $c = $_ -split "`t"; $c.Count -gt 7 -and $c[7] -match '^(FAIL|ERROR|differs)$' })
       if ($bad.Count) { Add-Line $lines[0]; foreach ($l in ($bad | Select-Object -First 40)) { Add-Line $l } }
+      # (why cases were skipped, counted by reason, a case's own MiB as N: #117's discrete cards skipped 936 of 1,006 and
+      #  the file could not say why)
+      $why = @($lines | Select-Object -Skip 1 | ForEach-Object { $c = $_ -split "`t"; if ($c.Count -gt 19 -and $c[7] -eq 'skipped') { $c[19] -replace '[0-9]+ MiB', 'N MiB' } })
+      foreach ($g in ($why | Group-Object -CaseSensitive | Sort-Object @{ Expression = { $_.Count }; Descending = $true }, @{ Expression = { $_.Name }; Descending = $false } | Select-Object -First 8)) {
+        Add-Line "skipped $($g.Count): $($g.Name)"
+      }
     }
     if ($code -ne 0) { Add-Line "(gemm_check exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() } }
   }
