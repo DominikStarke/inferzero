@@ -19,6 +19,11 @@
   none of the lines the step keeps, so the step was empty. The kit's file now ends with "# end: the kit finished", or
   with a line saying it ended early (Ctrl+C, a closed terminal or SSH session, an error), so a file cut short is told
   from a finished one.
+- **`gemm_check` runs its cases on discrete cards** (the kit's proof step). On a B60 and an A770 it skipped 936 of 1,006
+  cases: the engine fills what the model's 4K context leaves on a discrete card with a resident W8 copy of the model's
+  matrices (`ARC_W8_PARTIAL_GB=auto`), so no room was left for the cases' own buffers. gemm_check never reads the
+  model's matrices, so it now loads the model without that copy (unless `ARC_W8_PARTIAL_GB` is set). iGPUs take no such
+  copy, so their runs are as before. The kit also counts the skipped cases by reason.
 
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 
