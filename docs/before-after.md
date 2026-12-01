@@ -93,6 +93,10 @@ That property is what every speed change is held to:
     at its default and at `=1` all equal main's baseline (2026-12-01, 347b454); the log lines show `-DGU_TWO` built (TM
     4 and, with `=1`, 16).
   - Memory: none.
+  - Not measured: the other integrated GPUs (Arc 140T, 140V, B390, Iris Xe, the Xe-LPG desktops). The default changes
+    their generation build too, bit-identically, at a speed their next kit files will show.
+  - Also in this change: `ARC_MOE_GRF=256` gives the down projection's prompt tiles (TM 8 / 16) 256 registers too, as
+    gate / up had them; not measured here (the default is 128).
 
 - **2026-11-30, the Arc 140T preset: `ARC_140T_BIG` on by default** (`zero/xe2/engine_xw.h` `p140_big_env`; the user,
   "make ARC_140T_BIG the default"; `ARC_140T_BIG=0` turns it off). The preset's prompt GEMMs take the big tile with

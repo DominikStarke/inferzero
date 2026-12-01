@@ -250,7 +250,8 @@
     //  GPU since it began (zrt device_bytes: buffers made outside buf() too; not those of an engine loaded before it, a
     //  Whisper engine, which stream_reserve keeps room for already). A B60's 27B at a 262K context lost the card at
     //  depth with the room computed from gpu_bytes alone, #117; where the two agree nothing changes)
-    const double mine = (double)zrt::D().device_bytes.load() - dev_bytes0_, used = std::max((double)gpu_bytes, mine);
+    // (plan_dev_, the GPU the constructor read dev_bytes0_ from: the same device whatever thread runs this; review)
+    const double mine = (double)plan_dev_->device_bytes.load() - dev_bytes0_, used = std::max((double)gpu_bytes, mine);
     if (mine > (double)gpu_bytes + 64.0 * 1048576)  // (said once a load: what the engine's own count misses)
       zlog::eprintf("inferzero: resident W8: %.2f GiB allocated on the GPU, %.2f GiB in the engine's count: the room "
                     "is taken from the first\n", mine / GiB, (double)gpu_bytes / GiB);
