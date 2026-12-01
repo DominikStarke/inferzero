@@ -2,6 +2,18 @@
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
+- **`gemm_check` runs most of its cases on a 16 GB card with a MoE model** (the kit's proof step). It loads the model
+  with a 1 GiB expert cache (unless `ARC_XCACHE_GB` is set): the automatic size filled the card, and an A770 with the
+  35B-A3B skipped 832 of 1,005 cases for lack of room. The expert checks run through the smaller cache with the same
+  values.
+- **The Linux kit gives a linked model's size** (`stat -L`): a model reached through a symbolic link said "0.00 GB".
+- **Inkling 2's prompt experts through one GEMM a layer, opt-in: `ARC_INK_MOE_GEMM=1`.** Each prompt chunk decodes a
+  layer's experts once and runs one int8 GEMM over them, NVFP4 experts read exactly. On a Core Ultra 5 125H it is
+  closer to an f32 reference than the default (the top token agrees 98.7 % of the time against 98.1 %, the worst
+  position's KL 0.05 against 0.15) but not faster (512-token prompts about 10 % slower, 4,096 the same): it is meant for
+  GPUs with XMX, not measured there yet. Takes room for 64 experts' decoded weights.
+- **The NVFP4 start line says which paths read NVFP4 experts exactly per 16 and which fold them per 32.**
+
 - **Inkling 2 prompts faster on integrated GPUs.** The experts' down projection of prompt chunks runs per tile instead
   of `moe_rg`: on a Core Ultra 5 125H, Inkling 2 Mini UD-IQ4_XS's 512-token prompt 67 -> 95 tok/s, 4,096 tokens 45 ->
   56. Its NVFP4 experts are now read exactly per 16 there too, so the numbers change a little: against an f32
