@@ -216,8 +216,11 @@
     // (ARC_INK_DOWN_TILE=1, opt-in, 2026-11-29: Inkling 2's down projection of prompt chunks per tile (moe_down_q)
     //  instead of moe_rg on an integrated GPU or where XMX is off. The laptop's 125H, UD-IQ4_XS, --bench-pp 512: moe_rg
     //  46 % of the prompt, 73.8 ms a visit; per tile (ARC_MOE_RG_MIN=100000) moe_down 3,540 -> 1,021 ms, 65.5 -> 98-100
-    //  tok/s. NVFP4 experts then read exactly per 16 in the down projection too (moe_rg folds per 32): another rounding,
-    //  so opt-in until a KL run makes it the default. ARC_MOE_RG_MIN set: that decides, as before. UNTESTED HERE)
+    //  tok/s. NVFP4 experts then read exactly per 16 in the down projection too (moe_rg folds per 32): another rounding.
+    //  ARC_MOE_RG_MIN set: that decides, as before. Checked on the laptop, 2026-12-01 (UD-IQ4_XS, no NVFP4 experts):
+    //  pp512 67.5 -> 96.4, pp4096 44.5 -> 54.5 / 57.2; against f32 over 480 prompt tokens, KL mean 0.0035 -> 0.0037,
+    //  the same top token without near-ties 97.6 -> 98.1 %, max 0.040 -> 0.149 (one position, the per-tile kernels'
+    //  own). Opt-in until it is decided as the default (item 7); NVFP4 files not checked)
     // (also NVFP4 expert layers on every GPU: hibagus's B70 (#92), Inkling 2K prompt, UD-Q4_K_XL (NVFP4 in 20 of 24
     //  layers) moe_down 2,275 ms against 238 with ggml-org's IQ4_NL. Chunks of more than 8 rows only, so generation's
     //  kernels are as before. The down kernel is the prompt tiles' single pass (no -DGU_TWO since 2026-11-24: the
