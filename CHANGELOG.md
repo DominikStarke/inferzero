@@ -2,11 +2,12 @@
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
-- **Inkling 2 prompts faster on integrated GPUs, opt-in: `ARC_INK_DOWN_TILE=1`.** The experts' down projection of
-  prompt chunks runs per tile instead of `moe_rg`: on a Core Ultra 5 125H, Inkling 2 Mini's 512-token prompt 67 -> 95
-  tok/s. Not bit-identical: against an f32 reference the KL mean is 0.0037 (0.0035 without it) and the top token
-  agrees as often or more, with one position's KL at 0.15 (the per-tile kernels' own, which generation already uses).
-  Off by default until it is decided.
+- **Inkling 2 prompts faster on integrated GPUs.** The experts' down projection of prompt chunks runs per tile instead
+  of `moe_rg`: on a Core Ultra 5 125H, Inkling 2 Mini UD-IQ4_XS's 512-token prompt 67 -> 95 tok/s, 4,096 tokens 45 ->
+  56. Its NVFP4 experts are now read exactly per 16 there too, so the numbers change a little: against an f32
+  reference the KL mean is 0.0037 (0.0035 before) and the top token agrees as often or more, with one position's KL at
+  0.15 (the per-tile kernels' own, which generation already uses). `ARC_INK_DOWN_TILE=0` turns it off; on a discrete
+  card `ARC_INK_DOWN_TILE=1` turns it on (not measured there yet).
 
 - **The MoE expert tiles of small batches no longer spill on integrated GPUs** (the 35B-A3B, Inkling 2 Mini): for up
   to 8 rows they work through K in two passes, the gate's sums then the up's. On the laptop the spilling kernel forms
