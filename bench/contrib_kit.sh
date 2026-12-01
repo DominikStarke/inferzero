@@ -4,12 +4,17 @@
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
 #   P  the proof: the hashes of the golden prompts' logits (tests/gemm_golden.ps1's base and short) and gemm_check
 #      --quick (the matrix products against a CPU reference on this card);
+#   S  the spill scan: every kernel form the model takes on this GPU with the driver's spill bytes (runz --spill-scan),
+#      one run a switch set: the defaults, the launcher's options for this PC's kind, best-setups' rows for it;
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
-#   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--self-test]
+#   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
+#       [--self-test]
 # --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. About 10-20 minutes a model.
+# --full: step S also over the tuner's forms (bench/gpu_sweep.sh's lists, one value a run): for fitting kernels, many
+# more runs (an hour or more a model).
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
 # F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
 # per-step times show the slope over depth); ~10-30 more minutes a model. Off with --quick.
@@ -26,7 +31,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 SELFTEST=0
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
@@ -34,8 +39,9 @@ while [ $# -gt 0 ]; do
     --out) OUT=$2; shift 2;;
     --quick) QUICK=1; shift;;
     --depth) DEPTH=1; shift;;
+    --full) FULL=1; shift;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--self-test])" >&2; exit 1;;
+    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--self-test])" >&2; exit 1;;
   esac
 done
 TMP=$(mktemp -d)
@@ -247,6 +253,104 @@ proof() {  # MODEL
   fi
 }
 
+# S: the spill scan (docs/spills.md: the gate is each family's driver count). runz --spill-scan builds every kernel
+# form the model takes on this GPU and prints each with the driver's spill bytes; the switches read once a process are
+# a run each, so one run a switch set: the defaults; each env option of scripts/options.tsv that applies to this PC's
+# kind (zero-launcher.sh's sw_pc_kinds, as the launcher reads it) at its other value (both when the engine picks it);
+# best-setups.tsv's rows for this PC's kind; with --full the tuner's forms too (bench/gpu_sweep.sh's lists, one value a
+# run: for fitting kernels, not a merge gate). The forms that spill, merged over the sets, with the sets that made them
+spill_sets() {  # PC_WORDS: one line a set, NAME<TAB>ENV (k=v ..., or - for the defaults)
+  printf 'defaults\t-\n'
+  awk -F'\t' -v pc=" $1 " '
+    FNR == 1 { for (i = 1; i <= NF; i++) c[FILENAME, $i] = i; next }
+    FILENAME ~ /options\.tsv$/ {
+      kind = $c[FILENAME, "kind"]; name = $c[FILENAME, "name"]; on = $c[FILENAME, "on"]; off = $c[FILENAME, "off"]
+      if (kind != "env" || name !~ /^ARC_/ || substr(on, 1, 1) == "<") next
+      oname[$c[FILENAME, "id"]] = name; oon[$c[FILENAME, "id"]] = on
+      n = split($c[FILENAME, "applies"], a, ";"); pw = 0; hit = 0
+      for (i = 1; i <= n; i++) {
+        w = a[i]; gsub(/^ +| +$/, "", w)
+        if (w ~ /^(b-series|alchemist|igpu-140t|igpu-xe2|igpu-xe-lpg|igpu-xe-lp|multi-gpu)$/) { pw++; if (index(pc, " " w " ")) hit = 1 }
+      }
+      if (pc != "  " && pw && !hit) next
+      d = $c[FILENAME, "default"]; sub(/^ +/, "", d)
+      if (d ~ /^off([^A-Za-z0-9_]|$)/) v = on
+      else if (d ~ /^on([^A-Za-z0-9_]|$)/ && d !~ /^on *:/) v = off
+      else v = on " " off
+      m = split(v, vv, " ")
+      for (j = 1; j <= m; j++) if (vv[j] != "") printf "%s=%s\t%s=%s\n", name, vv[j], name, vv[j]
+      next
+    }
+    FILENAME ~ /best-setups\.tsv$/ {
+      if ($0 ~ /^#/) next
+      n = split($c[FILENAME, "pc"], a, ";"); ok = 1
+      for (i = 1; i <= n; i++) { w = a[i]; gsub(/^ +| +$/, "", w); if (w != "" && w != "-" && !index(pc, " " w " ")) ok = 0 }
+      if (!ok) next
+      n = split($c[FILENAME, "settings"], s, /[;, ]+/); e = ""
+      for (i = 1; i <= n; i++) {
+        split(s[i], kv, "=")
+        if (kv[1] == "Opt" && (kv[2] in oname)) e = e (e ? " " : "") oname[kv[2]] "=" oon[kv[2]]
+        else if (kv[1] == "Npu" && kv[2] == "on") e = e (e ? " " : "") "ARC_NPU=1"   # (the launcher -Npu: serverz --npu on)
+      }
+      if (e != "") printf "best %s\t%s\n", $c[FILENAME, "id"], e
+    }' "$ROOT/scripts/options.tsv" "$ROOT/scripts/best-setups.tsv" 2>/dev/null
+  if [ "$FULL" = 1 ] && [ -f "$ROOT/bench/gpu_sweep.sh" ]; then
+    grep -oE '"ARC_[A-Z0-9_]+\|[0-9 ]+\|' "$ROOT/bench/gpu_sweep.sh" | tr -d '"' | while IFS='|' read -r n vals _; do
+      for v in $vals; do printf '%s=%s\t%s=%s\n' "$n" "$v" "$n" "$v"; done
+    done
+    grep -oE '"[^"|]*\|(ARC_[A-Z0-9_]+=[^" ]+ ?)+"' "$ROOT/bench/gpu_sweep.sh" | sed -E 's/^"[^|]*\|//; s/ ?"$//' | while IFS= read -r e; do
+      printf '%s\t%s\n' "$e" "$e"
+    done
+  fi
+}
+spill_scan() {  # MODEL
+  local m="$1" pc sets n name envs o code sa sum forms="$TMP/spill-forms.tsv"
+  # (this PC's kind as the launcher reads it: zero-launcher.sh's own function, so the two agree)
+  pc=$(bash -c "source <(sed -n '/^sw_pc_kinds() {/,/^}/p' \"$ROOT/zero-launcher.sh\"); sw_pc_kinds" 2>/dev/null || true)
+  sets=$(spill_sets "$pc" | awk -F'\t' '!seen[$1]++')
+  n=$(printf '%s\n' "$sets" | grep -c .)
+  add ""
+  add "## S. spill scan (runz --spill-scan once a switch set; this PC: ${pc:-kind not known}; $n sets$([ "$FULL" = 1 ] && printf ', --full'))"
+  : > "$forms"
+  while IFS=$'\t' read -r name envs; do
+    [ -n "$name" ] || continue
+    # (the depth pass, the forms past 16K, with the defaults only: a switch set's run is the load and the short passes)
+    if [ "$name" = defaults ]; then sa=(--spill-scan); else sa=(--spill-scan --spill-depth 0); fi
+    if [ "$envs" = - ]; then
+      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
+    else
+      # shellcheck disable=SC2086
+      o=$(env $envs bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
+    fi
+    sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
+    if [ $code -ne 0 ] || [ -z "$sum" ]; then
+      add "set $name : the scan failed (exit code $code)"
+      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -6)
+      continue
+    fi
+    add "set $name : $sum"
+    while IFS= read -r l; do
+      { [ "$name" = defaults ] || [[ "$l" == "depth pass"* ]]; } && add "  $l"
+    done < <(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ((not reached|depth pass): .*)$/\1/p')
+    # (kernel, spill, private, options, set)
+    printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([^ ]+) \| spill ([0-9]+) \| private ([0-9]+) \| [a-z]+ \| (.*)$/\1\t\2\t\3\t\4/p' |
+      awk -F'\t' -v s="$name" '{ sub(/[ \r]+$/, "", $4); print $1 "\t" $2 "\t" $3 "\t" $4 "\t" s }' >> "$forms"
+  done <<< "$sets"
+  # (merged: each kernel and options once, the sets that made it; the spilling ones, worst first)
+  local nf ns
+  nf=$(awk -F'\t' '!seen[$1 FS $4]++' "$forms" | grep -c .)
+  ns=$(awk -F'\t' '$2 > 0 && !seen[$1 FS $4]++' "$forms" | grep -c .)
+  add "forms over every set: $nf, of them spilling: $ns (spill and private bytes a thread; the sets that made each)"
+  while IFS= read -r l; do add "$l"; done < <(awk -F'\t' -v n="$n" '
+    $2 > 0 { k = $1 FS $4; if (!(k in sp)) { sp[k] = $2; pv[k] = $3; kn[k] = $1; op[k] = $4; order[++c] = k }
+             cnt[k]++; if (cnt[k] <= 4) ss[k] = ss[k] (ss[k] ? ", " : "") $5 }
+    END {
+      for (i = 1; i <= c; i++) { k = order[i]
+        s = (cnt[k] == n) ? "every set" : (cnt[k] > 4 ? ss[k] " and " (cnt[k] - 4) " more" : ss[k])
+        printf "%012d\tspill %d | private %d | %s | %s | %s\n", 999999999999 - sp[k], sp[k], pv[k], kn[k], s, op[k] }
+    }' "$forms" | sort | cut -f2-)
+}
+
 echo "The kit starts a server of its own for its memory step and stops only that one."
 REL="(not a package)"
 [ -f "$ROOT/bin/PREBUILT.txt" ] && REL=$(head -1 "$ROOT/bin/PREBUILT.txt")
@@ -273,6 +377,8 @@ for m in "${MODEL_LIST[@]}"; do
   step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|^inferzero:|^loaded:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
   # P: the proof (the logits' hashes, gemm_check --quick)
   proof "$m"
+  # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
+  spill_scan "$m"
   for i in $(seq 1 $RUNS); do
     step "E. speed, prompt 512 + generation 128 (run $i)" '^(pp[0-9]|tg[0-9]|prompt:|generation:)' - "$m" --bench-pp 512 --n 128
     step "E. speed, prompt 4096 (run $i)" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1

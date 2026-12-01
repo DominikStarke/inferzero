@@ -45,10 +45,21 @@ quotes the warning, plus the laptop's own (Phase 0's runs): 178 lines, 49 kernel
 - **Collected, not hunted:** every log the kit gathers carries the start-up warnings, and this table is regenerated
   from the issues before each step that fits kernels.
 
-## Still to build: the spill scan
+## The spill scan
 
-A model run reports only the kernels that run happened to build. The spill scan builds every form the engine may take
-for one model on this GPU, without running a token, and prints each form with its count:
-- every chunk and tile size, slot count, XMX and DP4a choice, and the switches the launcher offers for this GPU kind;
-- `runz MODEL --spill-scan`, and a step in `bench/contrib_kit`, so one contributor run covers a whole family;
-- with the shared GEMM layer, the scan walks the planner's catalog for this GPU kind instead of a hand-made list.
+A model run reports only the kernels that run happened to build. `runz MODEL --spill-scan` (2026-12-01) records every
+kernel form the process creates, with the driver's own spill and private bytes, and prints them worst first:
+- the load, its start checks and self-checks included, then short real passes of every row class the engine tells
+  apart (1, 2, 4, 8, 9, 16, 512 rows and the chunk, then a token); drafting where a drafter is loaded (the warm-up's
+  passes, every draft count); two slots in one batched pass; and the chunk and a token from position 20,000
+  (`--spill-depth N`), the forms past 16K, with every context buffer zeroed first so the values stay finite. Real
+  passes, not a build-only path, so each form is the one the engine picks; what it could not reach is named ("not
+  reached: ...");
+- the switches read once a process are a run each: the kit's step S (`bench/contrib_kit`) runs the scan once for the
+  defaults, each env option of `scripts/options.tsv` that applies to the PC's kind (as the launcher reads it) at its
+  other value, and `scripts/best-setups.tsv`'s rows for that kind (18 runs on a 125H); with `-Full` / `--full` also the
+  tuner's forms (`bench/gpu_sweep`'s lists, ~185 runs: for fitting kernels, not a merge gate);
+- the laptop's own forms are a budget, `tests/spill_budget.txt` with `tests/test_spill_budget.ps1` (in `run_tests`): a
+  new spilling form, or one that spills more, fails; one that spills less or no more is lowered or removed in the same
+  commit. Its rows are this table's laptop rows;
+- with the shared GEMM layer, the scan walks the planner's catalog for this GPU kind instead of the switch sets.

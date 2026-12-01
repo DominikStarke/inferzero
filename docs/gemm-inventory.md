@@ -1031,6 +1031,10 @@ kernel, its file and its host references) in the inventory's data folder.
   them) of `--dump-logits` for the golden prompts' base and short runs, with the tokens generated, and `gemm_check
   --quick`'s summary and its FAIL / ERROR / differs cases. A contributor's hashes before and after a change, or two
   owners' of the same card and driver, compare directly;
+- **S, the spill scan** (2026-12-01, docs/spills.md): `runz --spill-scan` once a switch set (the defaults, the
+  launcher's options for the PC's kind, best-setups' rows for it; `-Full` / `--full` the tuner's forms too), every
+  kernel form that spills on that card's driver, merged over the sets with the sets that made it, and what the scan
+  could not reach: the spill gate's count for that family;
 - E's pp512 / pp4096 / tg128 x 2;
 - **generation at depth** (2026-11-28; in the kit since 2026-11-30): pp and tg128 after 4,096, 32,768 and 131,072 tokens and at the model's limit on that card (F's `--ctx auto` context less 144), each up to the limit, once each, with one prompt pass (`ARC_BENCH_RUNS=1`) and the per-step times (`-Depth` / `--depth`, ~10-30 more minutes a model; off with `-Quick`);
 - G's launch counts;
