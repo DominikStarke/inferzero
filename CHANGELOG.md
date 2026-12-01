@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the server's memory line and --ctx auto's saved sizes
+
+- **The server's memory line shows what the loaded model really takes** (`memory (--ctx auto): ...`). It took its
+  parts from the context-size plan, made at the default prompt chunk, and the resident W8 copy from the real load: on a
+  Pro B60 whose server took chunk 1,024 the line said "left -0.53" where 0.65 GiB were free. It now takes the loaded
+  model's own parts.
+- **--ctx auto never reuses a size worked out under another memory plan.** A saved row carried the plan it was made
+  with, and the laptop's 27B got "kept free 1.17" and "left -0.59" back from a plan of before. The saved key now holds
+  the memory kept free, and a row whose device size or kept-free figure differs from now is worked out again (all rows
+  once, after this update).
+- **Discrete cards: the resident W8 copy is sized from what is really allocated on the GPU**, the model's buffers made
+  outside its own count included, and the log says so when the two differ.
+
 ## 2026-12-01 (unreleased): the contributor kit on Linux
 
 - **`bench/gpu_guard.sh` no longer fails every run where `systemd-inhibit` is refused** (over SSH, polkit asks for
