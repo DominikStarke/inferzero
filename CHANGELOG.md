@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2 on Alchemist
+
+- **On B-series cards, Inkling 2's expert GEMM (`ARC_INK_MOE_GEMM=1`) now checks its XMX tiles before using them.**
+  The expert types it decodes to plain int8 per 32 (Q8_0, Q5_0, IQ4_NL, and NVFP4 with `ARC_NVFP4_FOLD=1`) ran on
+  an XMX tile the start-up check did not cover; it now compares that tile with DP4a bit for bit, and a difference
+  keeps DP4a for those tiles alone, with a line saying so. NVFP4 read exactly per 16 never runs on XMX (it has no
+  XMX form). Alchemist cards are unaffected: these tiles run on DP4a there.
+
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
 - **Inkling 2's controllers run as a tiled product in prompts on integrated GPUs**, with the same results bit for bit:

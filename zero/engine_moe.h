@@ -781,12 +781,17 @@
       //  ARC_MOE_X8) takes W8 and H8 layouts only and stops with an #error for them, and the XMX start check
       //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
       const bool native = gqt < 100;
-      const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && gqt == 9;
+      // (16 lanes, 2026-12-02: the Q8_0 form (8) on XMX only where xmx_check passed its tile, moe_q8_xmx_ok_; Q8_16 (9)
+      //  never, it has no XMX form (moe_gemm_kernel stops if asked))
+      const bool q8_dp4a = gqt == 8 && !moe_q8_xmx_ok_;
+      const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && (gqt == 9 || q8_dp4a);
       static std::atomic<bool> dp4a_said{false};  // (once a process, the Researcher's review)
       if (native && xmx_would && !dp4a_said.exchange(true))
-        LOG_INF("inferzero: Inkling's %s expert tiles: DP4a on this GPU (%s)\n", cl_.sg8 ? "Q8_0 / Q8_16" : "Q8_16",
-                cl_.sg8 ? "8-lane XMX has no native-type tile" : "the XMX start check covers no Q8_16 tile yet");
-      const int gxmx = native && (cl_.sg8 || gqt == 9) ? 0 : -1;
+        LOG_INF("inferzero: Inkling's %s expert tiles: DP4a on this GPU (%s)\n", cl_.sg8 ? "Q8_0 / Q8_16" : gqt == 9 ? "Q8_16" : "Q8_0",
+                cl_.sg8 ? "8-lane XMX has no native-type tile"
+                : gqt == 9 ? "Q8_16 has no XMX tile"
+                           : "the XMX start check did not pass the Q8_0 tile");
+      const int gxmx = native && (cl_.sg8 || gqt == 9 || q8_dp4a) ? 0 : -1;
       cl_kernel k = moe_gemm_kernel(gqt, gxmx, ink_up);
       // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)
       // (ARC_MOE_CG / ARC_MOE_WY: sub-groups per work-group along the columns / the tiles, default 1 x 1; the same
