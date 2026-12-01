@@ -348,16 +348,18 @@ __kernel void ink_rows_kv(__global float* q, __global float* rr, __global float*
   const int t = g / HKV, r = g % HKV;
   const float o = ink_row1((isv ? vc : kc) + (size_t)g * D, r, t, D, qsc, 0, qthr, 0, log_alpha, log_floor, pos0,
                            isv ? 1 : 0, eps, red);
-  if (l < D) vstore_half(o, (size_t)((pos0 + t) % cap) * HKV * D + (size_t)r * D + l, isv ? vcache : kcache);
+  if (l < D) vstore_half(o, ((size_t)r * cap + (pos0 + t) % cap) * D + l, isv ? vcache : kcache);
 }
 
-// K and V of a chunk into the slot's f16 cache (any size): row of position pos0 + t at (pos0 + t) % cap, HKV x D each
+// K and V of a chunk into the slot's f16 cache (any size). The cache is per KV head: kc[kvh][cap][D], so the keys of a
+// head are one contiguous run (a chunk of them one sequential read, as ops_attn_g.cl's caches); position pos0 + t at
+// (pos0 + t) % cap
 __kernel void ink_kv_store(__global const float* k, __global const float* v, __global half* kc, __global half* vc, int KG,
                            int T, int pos0, int cap) {
   const int i = get_global_id(0);
   if (i >= KG * T) return;
   const int t = i / KG, e = i % KG;
-  const size_t dst = (size_t)((pos0 + t) % cap) * KG + e;
+  const size_t dst = ((size_t)(e / INK_D) * cap + (pos0 + t) % cap) * INK_D + e % INK_D;
   vstore_half(k[i], dst, kc);
   vstore_half(v[i], dst, vc);
 }
@@ -367,7 +369,7 @@ __kernel void ink_kv_store(__global const float* k, __global const float* v, __g
 // over keys u = lo .. pos (lo = pos - window + 1 for a sliding layer, else 0), at (u % cap) in the cache. The softmax
 // has a zero sink logit as well (llama: the sink subtracted from the bias, zero sinks in the attention), so it starts
 // from max 0, sum 1. Online over tiles of INK_D keys. out[t][h] = the weighted V sum times sigmoid(gate[t][h]).
-// q, gate: T x H x D; r: T x H x NREL; sink: T x H; kc, vc: cap x HKV x D (f16).
+// q, gate: T x H x D; r: T x H x NREL; sink: T x H; kc, vc: HKV x cap x D (f16, ink_kv_store).
 __kernel void ink_attn(__global const float* q, __global const float* r, __global const float* sink,
                        __global const float* gate, __global const half* kc, __global const half* vc,
                        __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
@@ -394,7 +396,7 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
     const int u = base + d;
     float s = -INFINITY;
     if (u <= pos) {
-      __global const half* kr = kc + ((size_t)(u % cap) * HKV + kvh) * INK_D;
+      __global const half* kr = kc + ((size_t)kvh * cap + u % cap) * INK_D;
       float dot = 0.0f;
       for (int i = 0; i < INK_D; ++i) dot += qs[i] * vload_half(i, kr);
       const int dist = pos - u;
@@ -407,7 +409,7 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
     z = z * corr + ink_wg_sum(e, red);  // (the barriers in it also publish p)
     acc *= corr;
     const int nk = min(INK_D, pos - base + 1);
-    for (int k = 0; k < nk; ++k) acc += p[k] * vload_half(((size_t)((base + k) % cap) * HKV + kvh) * INK_D + d, vc);
+    for (int k = 0; k < nk; ++k) acc += p[k] * vload_half(((size_t)kvh * cap + (base + k) % cap) * INK_D + d, vc);
     m = mn;
     barrier(CLK_LOCAL_MEM_FENCE);  // (p is rewritten by the next tile)
   }
@@ -445,7 +447,7 @@ __kernel void ink_attn_pp(__global const float* q, __global const float* r, __gl
   float m = 0.0f, z = 1.0f;  // (the zero sink logit)
   float8 acc = (float8)0.0f;
   for (int u = lo; u <= pos; ++u) {  // (uniform over the sub-group)
-    const size_t row = ((size_t)(u % cap) * HKV + kvh) * INK_D;
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
     const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
     float pd = q8.s0 * kv.s0;
     pd += q8.s1 * kv.s1;
@@ -507,7 +509,7 @@ __kernel void ink_attn_ps(__global const float* q, __global const float* r, __gl
   float m = -INFINITY, z = 0.0f;  // (an empty slice: z 0, skipped in the merge)
   float8 acc = (float8)0.0f;
   for (int u = u0; u <= u1; ++u) {  // (uniform over the sub-group)
-    const size_t row = ((size_t)(u % cap) * HKV + kvh) * INK_D;
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
     const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
     float pd = q8.s0 * kv.s0;
     pd += q8.s1 * kv.s1;
@@ -577,7 +579,7 @@ inline void iqb_load_kv(__local half* ks, __local half* vs, __global const half*
                         int ue, int kvh, int HKV, int cap) {
   for (int i = get_local_id(0); i < IQB_BK * INK_D; i += get_local_size(0)) {
     const int j = i / INK_D, d = i % INK_D, u = u0 + j;
-    const size_t src = ((size_t)(u % cap) * HKV + kvh) * INK_D + d;
+    const size_t src = ((size_t)kvh * cap + u % cap) * INK_D + d;
     ks[j * IQB_KP + d] = u <= ue ? kc[src] : (half)0.0f;
     vs[j * INK_D + d] = u <= ue ? vc[src] : (half)0.0f;
   }
@@ -728,32 +730,63 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
   qv[0] = q8.s0, qv[1] = q8.s1, qv[2] = q8.s2, qv[3] = q8.s3, qv[4] = q8.s4, qv[5] = q8.s5, qv[6] = q8.s6, qv[7] = q8.s7;
 #pragma unroll
   for (int i = 0; i < IAD_V; ++i) acc[i] = 0.0f;
-  for (int u = u0; u <= u1; ++u) {  // (every key of the chunk in order, the same for a sub-group's lanes: uniform)
-    const size_t row = ((size_t)(u % cap) * HKV + kvh) * INK_D;
-    const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
-    float pd = qv[0] * kv.s0;
-    pd += qv[1] * kv.s1;
-    pd += qv[2] * kv.s2;
-    pd += qv[3] * kv.s3;
-    pd += qv[4] * kv.s4;
-    pd += qv[5] * kv.s5;
-    pd += qv[6] * kv.s6;
-    pd += qv[7] * kv.s7;
-    const int dist = pos - u;
-    // (ink_attn's table: bias[dist] . r - sink inside ext, - sink past it)
-    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk;
-    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);
-    z = z * corr + e;
-    acc[0] = acc[0] * corr + e * vv.s0;
-    acc[1] = acc[1] * corr + e * vv.s1;
-    acc[2] = acc[2] * corr + e * vv.s2;
-    acc[3] = acc[3] * corr + e * vv.s3;
-    acc[4] = acc[4] * corr + e * vv.s4;
-    acc[5] = acc[5] * corr + e * vv.s5;
-    acc[6] = acc[6] * corr + e * vv.s6;
-    acc[7] = acc[7] * corr + e * vv.s7;
-    m = mn;
+  // one key u of the chunk, in order (K row kv, V row vv: this lane's 8 values of D)
+#define IAD_STEP(u, kv, vv)                                                                           \
+  {                                                                                                   \
+    float pd = qv[0] * kv.s0;                                                                         \
+    pd += qv[1] * kv.s1;                                                                              \
+    pd += qv[2] * kv.s2;                                                                              \
+    pd += qv[3] * kv.s3;                                                                              \
+    pd += qv[4] * kv.s4;                                                                              \
+    pd += qv[5] * kv.s5;                                                                              \
+    pd += qv[6] * kv.s6;                                                                              \
+    pd += qv[7] * kv.s7;                                                                              \
+    const int dist = pos - (u);                                                                       \
+    /* (ink_attn's table: bias[dist] . r - sink inside ext, - sink past it) */                        \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
+    z = z * corr + e;                                                                                 \
+    acc[0] = acc[0] * corr + e * vv.s0;                                                               \
+    acc[1] = acc[1] * corr + e * vv.s1;                                                               \
+    acc[2] = acc[2] * corr + e * vv.s2;                                                               \
+    acc[3] = acc[3] * corr + e * vv.s3;                                                               \
+    acc[4] = acc[4] * corr + e * vv.s4;                                                               \
+    acc[5] = acc[5] * corr + e * vv.s5;                                                               \
+    acc[6] = acc[6] * corr + e * vv.s6;                                                               \
+    acc[7] = acc[7] * corr + e * vv.s7;                                                               \
+    m = mn;                                                                                           \
   }
+#ifndef IAD_KB
+#define IAD_KB 1
+#endif
+#if IAD_KB > 1
+  // (keys IAD_KB at a time: their K and V rows loaded together first, so the loads wait once a group, not once a key;
+  //  the steps then in the same order with the same sums: bit for bit. The rows kept as raw words, 16 bytes a lane
+  //  each, converted at their step. A group's tail past u1 loads u1's row again (a valid address) and skips its step)
+  for (int ub = u0; ub <= u1; ub += IAD_KB) {
+    uint4 kr[IAD_KB], vr[IAD_KB];
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      const size_t row = ((size_t)kvh * cap + min(ub + j, u1) % cap) * INK_D;
+      kr[j] = vload4(lane, (__global const uint*)(kc + row));
+      vr[j] = vload4(lane, (__global const uint*)(vc + row));
+    }
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      if (ub + j <= u1) {  // (uniform)
+        const float8 kv = vload_half8(0, (__private const half*)&kr[j]), vv = vload_half8(0, (__private const half*)&vr[j]);
+        IAD_STEP(ub + j, kv, vv)
+      }
+    }
+  }
+#else
+  for (int u = u0; u <= u1; ++u) {  // (every key of the chunk in order, the same for a sub-group's lanes: uniform)
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
+    const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
+    IAD_STEP(u, kv, vv)
+  }
+#endif
+#undef IAD_STEP
   {  // (this sub-group's head: the chunk's partial straight to part)
     __global float* pp = part + (((size_t)t * H + h) * nch + c) * (INK_D + 2);
     if (lane == 0) pp[0] = m, pp[1] = z;
@@ -1058,7 +1091,7 @@ __kernel void dsp_kv_store(__global const float* kk, __global const float* vv, i
   __local float red[INK_D], y[INK_D];
   const int g = get_group_id(0), r = g / nkv, h = g % nkv, d = get_local_id(0);
   const float k = dsp_norm_rope1(kk[(size_t)g * INK_D + d], w, pos0 + r, eps, base, red, y);
-  const size_t o = ((size_t)((pos0 + r) % cap) * nkv + h) * INK_D + d;
+  const size_t o = ((size_t)h * cap + (pos0 + r) % cap) * INK_D + d;
   vstore_half(k, o, kc);
   vstore_half(vv[(size_t)g * INK_D + d], o, vc);
 }
@@ -1081,7 +1114,7 @@ __kernel void dsp_attn(__global const float* q, __global const float* kb, __glob
     if (j < nk) {
       float dot = 0.0f;
       if (j < nctx) {
-        __global const half* kr = kc + ((size_t)((clo + j) % cap) * HKV + kvh) * INK_D;
+        __global const half* kr = kc + ((size_t)kvh * cap + (clo + j) % cap) * INK_D;
         for (int i = 0; i < INK_D; ++i) dot += qs[i] * vload_half(i, kr);
       } else {
         __global const float* kr = kb + ((size_t)(j - nctx) * HKV + kvh) * INK_D;
@@ -1098,7 +1131,7 @@ __kernel void dsp_attn(__global const float* q, __global const float* kb, __glob
     const int n = min(INK_D, nk - base);
     for (int k = 0; k < n; ++k) {
       const int jj = base + k;
-      const float v = jj < nctx ? vload_half(((size_t)((clo + jj) % cap) * HKV + kvh) * INK_D + d, vc)
+      const float v = jj < nctx ? vload_half(((size_t)kvh * cap + (clo + jj) % cap) * INK_D + d, vc)
                                 : vb[((size_t)(jj - nctx) * HKV + kvh) * INK_D + d];
       acc += p[k] * v;
     }

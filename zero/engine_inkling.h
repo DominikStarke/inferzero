@@ -576,17 +576,21 @@
     std::vector<InkSeg> v;
     const int lo = ink_ring_lo(p), n = p - lo;
     if (n <= 0) return v;
-    auto add = [&](cl_mem b, int cap, size_t rb) {
+    // (the caches are per KV head, [nkv][cap][D] (ops_inkling.cl ink_kv_store): a window is one run a head, two
+    //  where it wraps)
+    const size_t rb = (size_t)hp.head_dim * 2;
+    auto add = [&](cl_mem b, int cap, int nkv) {
       const int a = lo % cap, n1 = std::min(n, cap - a);
-      v.push_back({b, (size_t)a * rb, (size_t)n1 * rb});
-      if (n1 < n) v.push_back({b, 0, (size_t)(n - n1) * rb});
+      for (int h = 0; h < nkv; ++h) {
+        const size_t base = (size_t)h * cap * rb;
+        v.push_back({b, base + (size_t)a * rb, (size_t)n1 * rb});
+        if (n1 < n) v.push_back({b, base, (size_t)(n - n1) * rb});
+      }
     };
-    const size_t rb = (size_t)hp.n_head_kv * hp.head_dim * 2;
     for (const auto& S : inks_)
-      if (!inkl_[S.ip].glob) { add(S.kc, S.cap, rb); add(S.vc, S.cap, rb); }
-    const size_t drb = (size_t)dsp_HKV_ * hp.head_dim * 2;
+      if (!inkl_[S.ip].glob) { add(S.kc, S.cap, hp.n_head_kv); add(S.vc, S.cap, hp.n_head_kv); }
     for (const auto& L : dsp_l_)
-      if (L.local) { add(L.kc, L.cap, drb); add(L.vc, L.cap, drb); }
+      if (L.local) { add(L.kc, L.cap, dsp_HKV_); add(L.vc, L.cap, dsp_HKV_); }
     return v;
   }
   void ink_ring_read(int p, std::vector<std::vector<uint8_t>>& out) {
@@ -927,9 +931,12 @@
     const int nch = std::max(1, (len + ck - 1) / ck);
     // (built once a model (a member: kernel() keeps it until the engine goes): ink_k's options with the query heads a KV
     //  head)
+    // (ARC_INK_ATTN_DEC_KB=N, 2026-12-02: the keys' K / V rows loaded N at a time before their steps (ops_inkling.cl
+    //  IAD_KB), the same sums in the same order; 1 a key at a time as before. Being measured: the default follows)
+    static const int kb_env = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 1;
     if (!ink_adk_)
       ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
-                             std::to_string(G), "ink_attn_dec");
+                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env), "ink_attn_dec");
     int EX = ext, NR = nrel, HH = H, HK = HKV, P0 = p0, W = win, CP = cap, CK = ck, NCH = nch;
     cl_kernel kk = ink_adk_;
     cl_mem parts = ink_apart_;
