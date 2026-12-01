@@ -196,6 +196,8 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_HOST_KEEP_GB",
     "ARC_HOST_WEIGHTS_GB",
     "ARC_IGNORE_HANG",
+    "ARC_INK_ATTN_PP",
+    "ARC_INK_ATTN_PP_TT",
     "ARC_INK_DUMP",
     "ARC_INK_F32SG",
     "ARC_INK_FUSE",
