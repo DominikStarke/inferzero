@@ -11,7 +11,8 @@
 #   E at depth (-Depth): generation after long prompts, the prompt's speed at their length.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model <a.gguf>[,<b.gguf>] [-Device N]
 #       [-Out <file>] [-Quick] [-Depth] [-Full] [-SelfTest]
-# -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. About 10-20 minutes a model.
+# -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. Measured on a Core Ultra 5 125H:
+# the 4B with -Quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models (one load a set).
 # -Full: step S also over the tuner's forms (bench\gpu_sweep.ps1's lists, one value a run): for fitting kernels, many
 # more runs (an hour or more a model).
 # -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in F,
@@ -330,8 +331,18 @@ function Invoke-SpillScan([string]$m) {
     $sa = @(if ($s -eq "defaults") { "--spill-scan" } else { "--spill-scan", "--spill-depth", "0" })
     $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m @sa 2>&1 | Out-String
     $code = $LASTEXITCODE
-    foreach ($e in $envs.Keys) { Remove-Item "Env:$e" -ErrorAction SilentlyContinue }
     $sum = [regex]::Match($o, '(?m)^spill-scan: (\d+ kernel forms .*?)\r?$')
+    if ($code -ne 0 -or -not $sum.Success) {
+      # (a scan that did not finish, a load out of memory most likely: once more without the depth pass and the second
+      #  slot, so the card's forms are still had; the Researcher's review)
+      Add-Line "set $s : the scan failed (exit code $code); again without the depth pass and the second slot"
+      foreach ($l in (($o -split "`r?`n") | Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-Object -Last 4)) { Add-Line "  $($l.TrimEnd())" }
+      $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m --spill-scan --spill-depth 0 --spill-no-batch 2>&1 | Out-String
+      $code = $LASTEXITCODE
+      $sum = [regex]::Match($o, '(?m)^spill-scan: (\d+ kernel forms .*?)\r?$')
+      if ($code -eq 0 -and $sum.Success) { Add-Line "set $s : depth pass / batched slots not reached: memory (the first run failed)" }
+    }
+    foreach ($e in $envs.Keys) { Remove-Item "Env:$e" -ErrorAction SilentlyContinue }
     if ($code -ne 0 -or -not $sum.Success) {
       Add-Line "set $s : the scan failed (exit code $code)"
       foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 6)) { Add-Line $l.TrimEnd() }

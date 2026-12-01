@@ -12,7 +12,9 @@
 #   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
 #   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
 #       [--self-test]
-# --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. About 10-20 minutes a model.
+# --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. Measured on a Core Ultra 5
+# 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models
+# (one load a set).
 # --full: step S also over the tuner's forms (bench/gpu_sweep.sh's lists, one value a run): for fitting kernels, many
 # more runs (an hour or more a model).
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
@@ -323,6 +325,20 @@ spill_scan() {  # MODEL
       o=$(env $envs bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
     fi
     sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
+    if [ $code -ne 0 ] || [ -z "$sum" ]; then
+      # (a scan that did not finish, a load out of memory most likely: once more without the depth pass and the second
+      #  slot, so the card's forms are still had; the Researcher's review)
+      add "set $name : the scan failed (exit code $code); again without the depth pass and the second slot"
+      while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | grep -v '^[[:space:]]*$' | tail -4)
+      if [ "$envs" = - ]; then
+        o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+      else
+        # shellcheck disable=SC2086
+        o=$(env $envs bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+      fi
+      sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
+      [ $code -eq 0 ] && [ -n "$sum" ] && add "set $name : depth pass / batched slots not reached: memory (the first run failed)"
+    fi
     if [ $code -ne 0 ] || [ -z "$sum" ]; then
       add "set $name : the scan failed (exit code $code)"
       while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -6)

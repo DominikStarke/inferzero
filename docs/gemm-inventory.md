@@ -1024,7 +1024,8 @@ kernel, its file and its host references) in the inventory's data folder.
 
 ## J. The contributor kit
 
-`bench/contrib_kit.ps1` / `.sh`, through `gpu_guard`, 10-20 minutes, one file to attach:
+`bench/contrib_kit.ps1` / `.sh`, through `gpu_guard` (the 4B with `-Quick` 282 s on the 125H, step S about 1.5
+minutes of it; more for larger models, one load a set of step S), one file to attach:
 - the device, driver and release;
 - A's plan log;
 - **P, the proof** (2026-12-01, design 6.0a): the SHA-256 hashes (16 hex digits, as `tests/gemm_golden.ps1` writes

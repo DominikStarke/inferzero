@@ -670,7 +670,9 @@ static int run_main(int argc, char** argv) {
             "                        chunk, then a token; drafting with --mtp / --dflash / --dspark; 2 slots batched;\n"
             "                        the chunk and a token from --spill-depth N, default 20000, 0 none) create on this\n"
             "                        GPU, each with the driver's spill bytes and its build options, worst first, and\n"
-            "                        what it could not reach; no text made, exit 0 (docs/spills.md)\n"
+            "                        what it could not reach; no text made, exit 0 (docs/spills.md). The memory plan\n"
+            "                        leaves out the depth pass and the second slot where they do not fit (said);\n"
+            "                        --spill-no-batch leaves the second slot out\n"
             "  --slots-check        two conversations (the prompt's halves) alone, then held at once in slots 0 and 1\n"
             "                        with their steps interleaved and batched: every logit must be bit for bit the same\n"
             "  --bench-batch N       time of a batched decoding step over 1..N slots against one slot alone; with --gpus,\n"
@@ -734,6 +736,7 @@ static int run_main(int argc, char** argv) {
   bool snap_test = false;       // (--snap-test: a snapshot restored after other tokens, logits bitwise)
   bool spill_scan = false;      // (--spill-scan: every kernel form a load and short passes create, with its spill bytes)
   int spill_depth = 20000;      // (--spill-depth N: the scan's passes at position N too, the forms past 16K; 0: none)
+  bool spill_batch = true;      // (--spill-no-batch: the scan without its second slot and batched pass)
   std::string dump_logits;  // every generation step's logits (f32), to compare two builds / settings bitwise
   for (int i = 2; i < argc; ++i) {
     std::string a = argv[i];
@@ -793,6 +796,7 @@ static int run_main(int argc, char** argv) {
     else if (a == "--snap-test") snap_test = true;
     else if (a == "--spill-scan") spill_scan = true;
     else if (a == "--spill-depth") spill_depth = std::max(0, atoi(next()));
+    else if (a == "--spill-no-batch") spill_batch = false;  // (the kit's retry after a scan that did not load)
     else if (a == "--kl-decode") kl_decode = true;  // with --kl-ref of every position: feed the prompt token by token
     else if (a == "--perplexity") ppl_file = next();
     else if (a == "--ppl-dump") ppl_dump = next();
@@ -849,9 +853,40 @@ static int run_main(int argc, char** argv) {
   //  it, from position 0 and from --spill-depth; two slots, for the batched forms)
   eo.ctx = std::max(ctx, spill_scan ? std::max(need, spill_depth + 8192 + 64) : need);
   eo.chunk = chunk;
+  std::vector<std::string> scan_dropped;  // (--spill-scan: what the memory plan left out, said as "not reached")
+  bool scan_slots = false;
   if (spill_scan) {
     if (gpus > 1) { zlog::eprintf("--spill-scan: one GPU for now (a split model's own kernels, tp.cl, not scanned yet)\n"); return 1; }
-    eo.slots = std::max(eo.slots, 2);
+    // (the memory plan first, a dry load as --ctx auto's: a 16 GB card with the 27B or Inkling may not hold the depth
+    //  pass's context and a second slot, and a scan that fails to load loses that card's whole scan (the Researcher's
+    //  review). So the depth pass, then the second slot, then both are left out until it fits, each said as "not
+    //  reached: ... (memory)". A model that does not fit even so is scanned as it is: its load says so)
+    const int base_ctx = std::max(ctx, std::max(need, 8192 + 64));
+    EngineOptions e2 = eo;
+    e2.dry = true;
+    Engine probe(model, e2);
+    const double lim = (double)probe.device_mem() - Engine::driver_slack();
+    auto need_at = [&](int c, int s) {
+      return (double)probe.gpu_bytes - (double)probe.ctx_bytes(probe.ctx) + (double)probe.ctx_bytes(c) +
+             (double)(s - 1) * (double)probe.slot_bytes(c);
+    };
+    const double GiB = 1073741824.0;
+    int c = eo.ctx, s = spill_batch ? 2 : 1;
+    if (!spill_batch) scan_dropped.push_back("batched slots (--spill-no-batch)");
+    if (need_at(c, s) > lim) {
+      if (need_at(c, 1) <= lim) s = 1;
+      else if (need_at(base_ctx, 2) <= lim) c = base_ctx;
+      else { c = base_ctx; s = 1; }
+      if (c != eo.ctx)
+        scan_dropped.push_back("position " + std::to_string(spill_depth) + " (memory: " +
+                               std::to_string(need_at(eo.ctx, 1) / GiB).substr(0, 5) + " GiB for its context, " +
+                               std::to_string(lim / GiB).substr(0, 5) + " GiB to hold it)");
+      if (s == 1 && spill_batch) scan_dropped.push_back("batched slots (memory: a second slot does not fit)");
+      if (c != eo.ctx) spill_depth = 0;
+      eo.ctx = c;
+    }
+    scan_slots = s == 2;
+    eo.slots = std::max(eo.slots, s);
     zrt::spill_scan_on = true;  // (from the load on: its start checks' kernels are forms this GPU takes too)
   }
   // (ARC_KL_PACK=OUT [ARC_KL_PACK_K=128] with --kl-ref FULL: the full reference written as the compact one, read_kl_ref,
@@ -962,7 +997,7 @@ static int run_main(int argc, char** argv) {
     std::vector<int> Ts = {1, 2, 4, 8, 9, 16, 512, eng.max_chunk};
     std::sort(Ts.begin(), Ts.end());
     Ts.erase(std::unique(Ts.begin(), Ts.end()), Ts.end());
-    std::vector<std::string> not_reached;
+    std::vector<std::string> not_reached = scan_dropped;  // (what the memory plan left out, first)
     const auto t0 = std::chrono::steady_clock::now();
     int last = 0;
     for (int T : Ts) {
@@ -981,7 +1016,7 @@ static int run_main(int argc, char** argv) {
     eng.reset();
     if (eng.has_mtp) eng.warm_up_once(tok, false, std::string(), true);  // (drafting: every draft count, forced)
     else not_reached.push_back("drafting (no drafter loaded: --mtp, --dflash or --dspark)");
-    try {  // (two slots in one batched pass: the server's batched forms)
+    if (scan_slots) try {  // (two slots in one batched pass: the server's batched forms)
       eng.add_slots(2);
       if (eng.batch_ok()) {
         const std::vector<int> t = ids(16);
@@ -1036,7 +1071,7 @@ static int run_main(int argc, char** argv) {
     for (int T : Ts)
       if (T <= eng.max_chunk && T + 2 <= eng.ctx) printf(" %d", T);
     printf(" rows%s%s%s, %.1f s): %d of them spill\n", eng.has_mtp ? ", drafting" : "",
-           eng.batch_ok() ? ", 2 slots batched" : "", spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx
+           scan_slots && eng.batch_ok() ? ", 2 slots batched" : "", spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx
                ? (", from position " + std::to_string(spill_depth)).c_str() : "", s, nspill);
     for (const std::string& n : not_reached) printf("spill-scan: not reached: %s\n", n.c_str());
     return 0;
