@@ -666,7 +666,7 @@ Show-Advanced $false
 
 # overrides: field name -> value the user set (passed on by Start, saved by Set as default / a preset)
 $script:over = @{}
-# a preset's options the window has no field for (-DFlash, -Drafter): passed on by Start
+# a preset's options the window has no field for (-DFlash, -Drafter, -DSpark): passed on by Start
 $script:extraArgs = [ordered]@{}
 $script:filling = $false
 $fields = [ordered]@{
@@ -2240,7 +2240,7 @@ if ($SelfTest) {
         [Console]::Out.WriteLine("selftest preset: " + ((Get-StartArgs) -join " ") + "  |  fit: " + $fitLbl.Text + "  |  " + $msg.Text)
       }
       # ($env:ARC_SELFTEST_MODEL = an id: that model selected (its row's Drafting and Images); ARC_SELFTEST_DRAFT =
-      #  off / mtp / both / dflash and ARC_SELFTEST_IMAGES = on / off: those set; ARC_SELFTEST_OPTS =
+      #  off / mtp / both / dflash / dspark and ARC_SELFTEST_IMAGES = on / off: those set; ARC_SELFTEST_OPTS =
       #  "copy_draft=on,xcpu=off": those switches set (on / off / auto). Then each switch's state and reason, the
       #  changes and what Start would pass, printed)
       if ($env:ARC_SELFTEST_MODEL -or $env:ARC_SELFTEST_OPTS -or $env:ARC_SELFTEST_DRAFT -or $env:ARC_SELFTEST_IMAGES) {
