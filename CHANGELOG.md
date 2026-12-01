@@ -13,6 +13,14 @@
   an XMX tile the start-up check did not cover; it now compares that tile with DP4a bit for bit, and a difference
   keeps DP4a for those tiles alone, with a line saying so. NVFP4 read exactly per 16 never runs on XMX (it has no
   XMX form). Alchemist cards are unaffected: these tiles run on DP4a there.
+- **The launchers start Inkling 2 with its DSpark drafter** (#119): `zero-server start`, the launcher window and
+  `./zero-launcher.sh --model <file>` find `dspark-*.gguf` next to the model, in any snapshot folder of its Hugging
+  Face repository (unsloth's drafter came in another commit than the model), or a drafter for the same model in
+  another repository, and pass `--dspark` to the server, as `--mtp` is passed for models with an MTP block. Before,
+  only `serverz --dspark FILE` by hand drafted. Off with `-Drafter off` / `-DSpark off` / `-NoMtp` (Linux:
+  `--dspark off`), the window's Drafting: Off; another file with `-DSpark <file>` / `-Drafter <file>` (Linux:
+  `--dspark FILE`); `-Drafter dspark` asks for it and says so when none is found. Presets keep `DSpark`. Never passed
+  for another model, and `--mtp` is no longer passed for an Inkling 2 file outside the model list.
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
