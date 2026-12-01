@@ -212,7 +212,7 @@ SERVER COMMANDS (zero-server)
     UI's Transcripts / Meetings tabs, voice messages and /v1/audio/transcriptions; kept until stop)
     -Port <N> (default 8090)  -MtpDrafts <2..7>  -ThinkBudget <N>  -ImageMinTokens / -ImageMaxTokens <N>
     -BudgetGb <GB>  -AttnF32  -NoPrefixCache  -PrefixCacheGb <N>  -NoSwap  -ListenHost <addr>  -SessionDir <dir>
-    -Preset <name>  -Drafter auto|mtp|dflash|off|<folder>  -DryRun  -Quiet
+    -Preset <name>  -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>  -DSpark <file>|off  -DryRun  -Quiet
     exit codes: 0 ok, 1 wrong option, 2 the server stopped while loading, 3 timeout, 4 port in use
   zero-launcher.cmd (project folder)  a window: every model and variant with its memory and automatic context, a
                                  field for every option (speech to text too) and whether they fit the GPU memory,

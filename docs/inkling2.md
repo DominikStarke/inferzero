@@ -734,8 +734,10 @@ the engine follows that file's structure closely, NOTICE gets an ollama credit.
 7. **The server** (done 2026-11-24): `serverz --dspark FILE`, for greedy requests. A sampled request (temperature
    above 0) decodes without drafts unless `ARC_DSP_SAMPLED=1`: a greedy draft is rarely the sampled token, and each
    verification runs its rows through the experts (the text follows the model's distribution either way, since a
-   draft is kept only when it is the sampled token). A warm-up draft at load pays the one-time ~150-200 ms. The
-   drafter is not found next to the model yet; `--dspark` names it.
+   draft is kept only when it is the sampled token). A warm-up draft at load pays the one-time ~150-200 ms. serverz
+   does not look for the drafter itself; `--dspark` names it. The launchers find it (issue #119, 2026-12-02:
+   `scripts\dspark.ps1` for `zero-server` and the window, `find_dspark` in `zero-launcher.sh`): next to the model,
+   any snapshot of its Hugging Face repository, or a drafter for the same model in another repository.
 
 **On a split model** (once Inkling runs split; it does not yet):
 - The drafter is small (0.36 GB) and runs on the stage that holds the head, the last one: it needs `lm_head`, and the

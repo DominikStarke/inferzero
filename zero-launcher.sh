@@ -11,7 +11,9 @@
 #   ./zero-launcher.sh --options          the speed and accuracy options (scripts/options.tsv) and what is chosen
 #   ./zero-launcher.sh --opt copy_draft --no-opt xcpu --opt budget=12 --model 27b   choose some (kept for later starts)
 # Options: --port N (8090), --host H (127.0.0.1), --ctx N (a context of N tokens; default auto, the largest that fits),
-# --gpus N, --mtp (with --model FILE), --think-budget N (8192; -1 no limit), --session-cache-gb N (8; 0 off),
+# --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model FILE, an Inkling 2 .gguf: its DSpark drafter;
+# auto, the default: the dspark-*.gguf next to it or in its Hugging Face repository; --no-dspark = off),
+# --think-budget N (8192; -1 no limit), --session-cache-gb N (8; 0 off),
 # --chunk N (default: the server's), --no-auto (not scripts/best-setups.tsv's best measured settings for this PC),
 # --no-browser, --no-webui (API only, no web UI: /v1/*, /health, /props; for use from other machines behind a reverse
 # proxy (TLS, a key), see USAGE.md; the browser is not opened), --yes (no questions), --log-dir D (the server's log folder, default ~/.inferzero/logs; also ARC_LOG_DIR), --logs (the log's
@@ -609,6 +611,59 @@ m_dflash() {  # KEY: a DFlash2 drafter's repository for the model in the Hugging
   for d in "$(hub_dir)"/models--*"$pat"*[Dd][Ff]lash*; do [ -d "$d" ] && return 0; done
   return 1
 }
+# Inkling 2's DSpark drafter (serverz --dspark FILE), for a model given with --model FILE (issue #119; not in the catalog).
+# serverz does not look for it itself; unsloth publishes it as dspark-Inkling-2-Mini-Q8_0.gguf in the model's repository,
+# in another commit than the model, so in the Hugging Face cache in another snapshot folder. The same order as
+# scripts/dspark.ps1 on Windows: next to the model and the folder above; every snapshot of the model's repository; the
+# other repositories of the cache, a drafter whose name is the model's (dspark-Inkling-2-Mini-* for Inkling-2-Mini-*)
+is_inkling() {  # FILE: an Inkling 2 GGUF (by its name, or general.architecture inkling2 / inkling2_loop in its header)
+  case "${1##*/}" in [Ii][Nn][Kk][Ll][Ii][Nn][Gg]*) return 0;; esac
+  LC_ALL=C head -c 65536 "$1" 2>/dev/null | LC_ALL=C grep -aqE 'general\.architecture.{12}inkling2'
+}
+dspark_family() {  # NAME: the model a drafter is for (dspark-Inkling-2-Mini-Q8_0.gguf -> Inkling-2-Mini)
+  local s=${1##*/}; s=${s%.[Gg][Gg][Uu][Ff]}; s=${s#[Dd][Ss][Pp][Aa][Rr][Kk]-}
+  printf '%s' "$s" | sed -E 's/-(UD-)?([Ii]?[Qq][0-9].*|[Bb][Ff]16.*|[Ff]16.*|[Ff]32.*|MXFP4.*|NVFP4.*)$//'
+}
+dspark_in() {  # DIR DEPTH: the first dspark-*.gguf in DIR (files or the cache's links), by name
+  [ -d "$1" ] || return 1
+  find "$1" -maxdepth "$2" -iname 'dspark-*.gguf' \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort | head -n 1 | grep .
+}
+dspark_pick() {  # MODEL: DSPARK_FILE for --model FILE from --dspark (auto, off or a file); MTP off for Inkling 2
+  DSPARK_FILE=""
+  if is_inkling "$1"; then
+    # (Inkling 2 has no MTP block, and its engine refuses --mtp: it drafts with its DSpark drafter)
+    [ "$MTP" = 1 ] && { say "note: Inkling 2 has no MTP block: --mtp left out (it drafts with its DSpark drafter)"; MTP=0; }
+    case "$DSPARK" in
+      off) say "DSpark drafter: off (--dspark off)";;
+      auto) if DSPARK_FILE=$(find_dspark "$1"); then say "DSpark drafter: $DSPARK_FILE (drafts for answers at temperature 0)"
+            else DSPARK_FILE=""; say "no DSpark drafter (dspark-*.gguf) next to the model: no drafting (--dspark FILE gives one)"; fi;;
+      *) DSPARK_FILE=$DSPARK;;
+    esac
+  elif [ "$DSPARK" != auto ] && [ "$DSPARK" != off ]; then
+    err "zero-launcher: --dspark: the DSpark drafter is Inkling 2's; $1 is not Inkling 2"; return 1
+  fi
+  return 0
+}
+find_dspark() {  # MODEL: the drafter's path, or nothing (return 1)
+  local m=$1 d f fam name repo="" hub r
+  case "$m" in /*) ;; *) m="$PWD/$m";; esac  # (not readlink -f: a cache's link would lead into blobs/, away from the snapshot)
+  name=${m##*/}; d=${m%/*}
+  for f in "$d" "${d%/*}"; do dspark_in "$f" 1 && return 0; done
+  if [[ "$m" =~ ^(.*/models--[^/]+)/snapshots/ ]]; then
+    repo=${BASH_REMATCH[1]}
+    dspark_in "$repo/snapshots" 3 && return 0
+    hub=${repo%/*}
+  else hub=$(hub_dir); fi
+  [ -d "$hub" ] || return 1
+  for r in "$hub"/models--*; do
+    [ -d "$r/snapshots" ] && [ "$r" != "$repo" ] || continue
+    while IFS= read -r f; do
+      fam=$(dspark_family "$f")
+      [ -n "$fam" ] && [[ "${name,,}" == "${fam,,}"* ]] && { printf '%s\n' "$f"; return 0; }
+    done < <(find "$r/snapshots" -maxdepth 3 -iname 'dspark-*.gguf' \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort)
+  done
+  return 1
+}
 
 # ---- the full-screen menu (docs/launcher-design.md, Linux): the models on the left, the selected one's switches on
 # the right, the tip of the focused switch under them. Plain text, no colour: [x] [ ] [-] and > carry the state. In a
@@ -1011,6 +1066,8 @@ server_cmd() {  # PATH MTP: fills CMD (the menu's Drafting and Images: SEL_DRAFT
     both) CMD+=(--mtp);;
     *) [ "$2" = 1 ] && CMD+=(--mtp);;
   esac
+  # (Inkling 2's DSpark drafter, main's --dspark for a --model FILE: DSPARK_FILE; one after -- wins)
+  [ -n "${DSPARK_FILE:-}" ] && ! extra_has --dspark && CMD+=(--dspark "$DSPARK_FILE")
   [ "${SEL_IMG:-1}" = 0 ] && CMD+=(--no-mmproj)
   [ -n "$HOST" ] && CMD+=(--host "$HOST")
   [ "${API_ONLY:-0}" = 1 ] && ! extra_has --no-webui && CMD+=(--no-webui)
@@ -1253,13 +1310,13 @@ model_dirs() {  # ADD REMOVE
   [ -n "${ARC_MODEL_DIRS:-}" ] && say "  and ARC_MODEL_DIRS: $ARC_MODEL_DIRS"
   return 0
 }
-usage() { sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local mode="" arg_model="" arg_dl="" md_add="" md_rm=""
   PORT=8090; HOST=""; GPUS=0; NO_BROWSER=0; API_ONLY=0; YES=0; MTP=0; INSTALL_SERVICE=0; SERVICE_NAME=inferzero
   THINK=8192; SESS_GB=8; CHUNK=""; CTX=""; NO_AUTO=0  # (as zero-server's defaults on Windows: the launcher spec A2 / A3, 2026-11-22)
-  REPLACE_SERVICE=0; EXTRA=()
+  REPLACE_SERVICE=0; EXTRA=(); DSPARK=auto; DSPARK_FILE=""
   local opt_args=() a no_saved=0
   opt_load
   cat_load; SW_PC=$(sw_pc_kinds)
@@ -1274,6 +1331,8 @@ main() {
       --download) arg_dl=${2:-}; shift; mode=download;;
       --model) arg_model=${2:-}; shift;;
       --mtp) MTP=1;;
+      --dspark) DSPARK=${2:-}; shift;;
+      --no-dspark) DSPARK=off;;
       --port) PORT=${2:-}; shift;;
       --host) HOST=${2:-}; shift;;
       --gpus) GPUS=${2:-0}; shift;;
@@ -1310,6 +1369,12 @@ main() {
   [ -z "$CTX" ] || [ "$CTX" = auto ] || [[ "$CTX" =~ ^[0-9]+$ ]] || { err "zero-launcher: --ctx: a number of tokens, or auto"; return 2; }
   [ -z "$CHUNK" ] || [[ "$CHUNK" =~ ^[0-9]+$ ]] || { err "zero-launcher: --chunk: a number of tokens"; return 2; }
   [ "$REPLACE_SERVICE" = 1 ] && [ "$INSTALL_SERVICE" != 1 ] && { err "zero-launcher: --replace-service needs --install-service"; return 2; }
+  case "$DSPARK" in
+    auto|off) ;;
+    *.gguf|*.GGUF) [ -f "$DSPARK" ] || { err "zero-launcher: --dspark: no file $DSPARK"; return 2; }
+      case "$DSPARK" in /*) ;; *) DSPARK="$PWD/$DSPARK";; esac;;  # (absolute: serverz runs in the package folder)
+    *) err "zero-launcher: --dspark: auto, off or the drafter's .gguf file (got \"$DSPARK\")"; return 2;;
+  esac
   # (--opt id[=value] / --no-opt id / --default-opt id, each a comma list too: kept in options.json for later starts,
   #  as zero-server -Opt / -NoOpt / -DefaultOpt; with --no-saved-options the choices are exactly these, from the
   #  defaults, and nothing is saved: Docker's OPTIONS, docker/entrypoint.sh)
@@ -1351,8 +1416,12 @@ main() {
     [ -x "$SERVERZ" ] || return 1
   fi
   if [ -n "$arg_model" ]; then
-    if m_known "$arg_model"; then start_key "$arg_model"; return $?; fi
+    if m_known "$arg_model"; then
+      case "$DSPARK" in auto|off) ;; *) err "zero-launcher: --dspark: the DSpark drafter is Inkling 2's; $arg_model is not Inkling 2"; return 2;; esac
+      start_key "$arg_model"; return $?
+    fi
     [ -f "$arg_model" ] || { err "zero-launcher: --model: no catalog model or file \"$arg_model\" (--list shows the keys)"; return 2; }
+    dspark_pick "$arg_model" || return 2
     server_cmd "$(readlink -f "$arg_model")" "$MTP"
     if [ "$INSTALL_SERVICE" = 1 ]; then install_service; else run_server; fi
     return $?
