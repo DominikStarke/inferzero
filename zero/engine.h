@@ -1451,6 +1451,8 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
 #include "engine_alloc.h"  // (the activation buffers and the memory plan)
   bool nv16_said_ = false;  // (the NVFP4 per-16 line said: engine_moe.h)
   bool ink_attn_pp_said_ = false;  // (the ARC_INK_ATTN_PP line said: engine_inkling.h)
+  bool ink_gemm_said_ = false;  // (the ARC_INK_MOE_GEMM line said: engine_moe.h)
+  uint64_t ink_gemm_layer_said_ = 0;  // (ARC_INK_MOE_GEMM: the layers whose choice was said, a bit each)
   bool gu2_said_ = false;   // (the ARC_MOE_GU2 line said: engine_moe.h)
   bool ink_down_tile_said_ = false;  // (ARC_INK_DOWN_TILE's line said: engine_moe.h)
   // ARC_MOE_GU_MC rounded down to a power of two in 1..16 (it must divide the tile's slots, TM)
