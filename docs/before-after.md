@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-01, Inkling 2's prompt attention one sub-group a row and query head, on by default on integrated GPUs
+  (`ARC_INK_ATTN_PP`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_pp`: chunks of more than 8
+  rows; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, off / on / on / off:
+  - pp512: 102.4 / 128.7 / 128.7 / 102.6 tok/s (+26 %); pp4096: 60.0 / 109.0 / 108.9 / 60.0 tok/s (+82 %).
+  - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00447,
+    max 0.149 (pos 126) -> 0.268 (pos 126, where the per-tile experts' error is too), the same top token without the
+    reference's near-ties 454 / 463 (98.1 %) both; positions over 0.015: 20 -> 31. Within the rule, closer to its
+    edge than before. Generation untouched (its KL and the short prompt's hash unchanged). Off: bit for bit. Golden's
+    Inkling base on an iGPU changes with it: 31C1A57CB066A453 -> 17960EF0B12E160B (`=0` the old one).
+  - Spills: `ink_attn_pp` spills 0.
+  - Memory: none.
+
 - **2026-12-01, Inkling 2's decode attention with the keys split over many work-groups, on by default on integrated
   GPUs (`ARC_INK_ATTN_DEC`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_dec`: up to 8 rows,
   generation and DSpark's verification; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2
