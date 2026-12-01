@@ -88,7 +88,10 @@ That property is what every speed change is held to:
   - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00447,
     max 0.149 (pos 126) -> 0.268 (pos 126, where the per-tile experts' error is too), the same top token without the
     reference's near-ties 454 / 463 (98.1 %) both; positions over 0.015: 20 -> 31. Within the rule, closer to its
-    edge than before. Generation untouched (its KL and the short prompt's hash unchanged). Off: bit for bit. Golden's
+    edge than before. At length (the same text, 2,048 tokens in one chunk of 2,048 rows, its own f32 reference): mean
+    0.00564 -> 0.00672 (+19 %, as at 480), max 0.262 (pos 1573) -> 0.626 (pos 1139), the same top token without
+    near-ties 1934 / 1970 (98.2 %) -> 1938 / 1970 (98.4 %), positions over 0.015: 169 -> 219. Within the rule at length.
+    (`ARC_INK_ATTN_PS=1`, attn-split's form, at 2,048: mean 0.00562, max 0.292 (pos 1139), 97.9 %: under the 98 %.) Generation untouched (its KL and the short prompt's hash unchanged). Off: bit for bit. Golden's
     Inkling base on an iGPU changes with it: 31C1A57CB066A453 -> 17960EF0B12E160B (`=0` the old one).
   - Spills: `ink_attn_pp` spills 0.
   - Memory: none.
