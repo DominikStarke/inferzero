@@ -1,6 +1,8 @@
 # The contributor kit (docs/gemm-inventory.md table J; the user, 2026-11-27): one command on a contributor's card that
 # writes one file to attach to the GitHub issue, with what the shared GEMM layer's inventory needs from that card:
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
+#   P  the proof: the hashes of the golden prompts' logits (tests\gemm_golden.ps1's base and short) and gemm_check
+#      --quick (the matrix products against a CPU reference on this card);
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
@@ -167,7 +169,7 @@ foreach ($m in $Model) { if (-not (Test-Path $m)) { throw "model not found: $m" 
 if (-not (Test-Path $runz)) { throw "bin\runz.exe not found: run setup, or build it (.\build.ps1 zero\runz.cpp zero\serverz.cpp)" }
 # (no other GPU job, a server of the user's included: gpu_guard would refuse every step, and the memory step must not
 #  stop anything it did not start)
-$busy = @(Get-Process runz, serverz, attn_bench, xw_peak, gpu_bench, ref_forward -ErrorAction SilentlyContinue)
+$busy = @(Get-Process runz, serverz, attn_bench, xw_peak, gpu_bench, ref_forward, gemm_check -ErrorAction SilentlyContinue)
 if ($busy.Count) {
   Write-Host ("Another GPU job runs: " + (($busy | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ", ") +
               ". Close it (a server of yours too) and start the kit again.") -ForegroundColor Red
@@ -205,6 +207,48 @@ $hadMask = Test-Path Env:ZE_AFFINITY_MASK
 $oldMask = $env:ZE_AFFINITY_MASK
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
 
+# P: the proof that this card computes what the engine should. The logits of tests\gemm_golden.ps1's base and short
+# prompts, hashed as it hashes them (SHA-256, the first 16 hex digits of the --dump-logits file): equal hashes across a
+# change, or across owners of the same card and driver, show the same numbers. Then gemm_check --quick: the matrix
+# products against a CPU reference on this card, its summary and every case not ok.
+function Invoke-Proof([string]$m) {
+  Add-Line ""
+  Add-Line "## P. proof: the golden prompts' logits (tests\gemm_golden.ps1's base and short) and gemm_check --quick"
+  $prompt = Join-Path $root "tests\gemm_golden_prompt.txt"
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  foreach ($k in @(@{ id = "base"; a = @("--text-file", $prompt, "--chunk", "512", "--n", "16") },
+                   @{ id = "short"; a = @("--tokens", "1,2,3,4", "--n", "16") })) {
+    $dump = Join-Path $tmp "logits-$($k.id).bin"
+    Remove-Item $dump -ErrorAction SilentlyContinue
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m @($k.a) --dump-logits $dump 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $gen = $(if ($o -match "generation: (\d+) tokens") { $Matches[1] } else { "?" })
+    if ($code -eq 0 -and (Test-Path $dump)) {
+      Add-Line ("logits $($k.id): " + (Get-FileHash -Algorithm SHA256 $dump).Hash.Substring(0, 16) + ", $gen tokens generated")
+    } else {
+      Add-Line "logits $($k.id): not made (exit code $code)"
+      foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() }
+    }
+  }
+  $gc = Join-Path $root "bin\gemm_check.exe"
+  if (-not (Test-Path $gc)) { Add-Line "gemm_check: not in bin\ (a package before 2026-12-01: build it, .\build.ps1 tools\gemm_check.cpp)" }
+  else {
+    $tsv = Join-Path $tmp "gemm_check.tsv"
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $gc --model $m --quick --out $tsv 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    foreach ($l in ($o -split "`r?`n")) { if ($l -match "^(gemm_check:|error:)") { Add-Line $l.TrimEnd() } }
+    if (Test-Path $tsv) {
+      # (the cases FAIL or ERROR, and a pair of forms that "differs" (recorded, not failed), with the header that names
+      #  their columns; at most 40. "ran", "not taken" and "skipped" are notes, not faults)
+      $lines = @(Get-Content -Encoding UTF8 $tsv | Where-Object { $_ -notmatch '^#' })
+      $bad = @($lines | Select-Object -Skip 1 | Where-Object { $c = $_ -split "`t"; $c.Count -gt 7 -and $c[7] -match '^(FAIL|ERROR|differs)$' })
+      if ($bad.Count) { Add-Line $lines[0]; foreach ($l in ($bad | Select-Object -First 40)) { Add-Line $l } }
+    }
+    if ($code -ne 0) { Add-Line "(gemm_check exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() } }
+  }
+  $ErrorActionPreference = $eap
+}
 # one runz run through gpu_guard: its lines matching $keep go into the file under a heading
 function Invoke-Step([string]$title, [string]$m, [string[]]$a, [hashtable]$envs, [string]$keep, [int]$t = 1800) {
   Add-Line ""
@@ -265,6 +309,8 @@ try {
     Add-Line "# model: $([IO.Path]::GetFileName($m)) ($([math]::Round((Get-Item $m).Length / 1GB, 2)) GB)"
     # A: the plan log and the start lines (gemm-plan anywhere in a line: a glued fragment must not hide one)
     Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:)"
+    # P: the proof (the logits' hashes, gemm_check --quick)
+    Invoke-Proof $m
     # E: speed
     for ($i = 1; $i -le $runs; $i++) {
       Invoke-Step "E. speed, prompt 512 + generation 128 (run $i)" $m @("--bench-pp", "512", "--n", "128") @{} "^(pp\d|tg\d|prompt:|generation:)"

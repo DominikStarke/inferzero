@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the contributor kit proves the numbers; gemm_check in the packages
+
+- **`gemm_check` comes built in the Windows and Linux packages** (`bin\gemm_check.exe`, `bin/gemm_check`). It checks
+  the engine's matrix products on your card against a CPU reference.
+- **The contributor kit proves the numbers too** (`bench\contrib_kit.ps1`, `bench/contrib_kit.sh`, a new step P): the
+  hashes of the logits of the golden prompts (the same ones `tests/gemm_golden.ps1` hashes) and `gemm_check --quick`
+  with any case that is not right. A report then shows that the card computes the right numbers as well as how fast.
+  About 2 more minutes for a 4B model on a laptop's Arc iGPU (`gemm_check --quick` 83 s of it; the whole kit took 3.5
+  minutes there); a larger model takes longer to load.
+- **For developers:** `tests/test_route_table.ps1` (in `run_tests`) fails when a kernel in `zero/kernels/*.cl` or an
+  engine header has no row in `docs/routes.md`, when a row has no destination, or when a row names a kernel that is
+  gone. `scripts/gen-routes.ps1` now reads every engine header and writes a kernel defined twice under `#if` once;
+  the int8 peak probe got its row. `scripts/switches.tsv` (`scripts\gen-switch-registry.ps1`,
+  `tests/test_switch_registry.ps1`) lists all 361 `ARC_*` switches with what they touch and what the migration does
+  with each. It is the switch registry's first step.
+
 ## 2026-12-01 (unreleased): the Linux launcher's menu answers keys faster again (#81)
 
 - **The menu no longer starts a stack of small programs on every key.** d-dorok saw the CPU use and the input delay
