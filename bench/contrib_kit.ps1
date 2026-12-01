@@ -278,7 +278,9 @@ function Get-SpillSets([string]$aOut) {
   try {
     . (Join-Path $root "scripts\pc-kinds.ps1")
     $id = [regex]::Match("$aOut", 'PCI id 0x([0-9a-fA-F]{4})')
-    if ($id.Success) { $pc = @(Get-KindsForId $id.Groups[1].Value ("$aOut" -match 'OpenCL Graphics \(integrated\)')) }
+    # (the platform runz chose, the quoted one: the line's "platforms: ..." lists every platform, an iGPU's too when the
+    #  run is on a discrete card)
+    if ($id.Success) { $pc = @(Get-KindsForId $id.Groups[1].Value ("$aOut" -match 'platform "Intel\(R\) OpenCL Graphics \(integrated\)"')) }
     if ($pc.Count) { $src = "the GPU the runs use, PCI id 0x$($id.Groups[1].Value)" }
     else { $pc = @(Get-PcKinds); $src = "the display adapters, every Intel GPU in this PC$(if ($id.Success) { " (PCI id 0x$($id.Groups[1].Value) not in the table)" })" }
   } catch {}
