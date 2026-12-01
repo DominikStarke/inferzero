@@ -52,8 +52,10 @@ request reads like the rest of the engine. When a file does something differentl
   - a kernel whose local memory is laid out per sub-group gets an explicit size.
 - **Barriers in the same control flow for every work-item:** never inside a branch some work-items skip. A hung
   kernel on an iGPU freezes the screen (lessons, section 12).
-- **No register spills on any GPU family.** The build log's "spills" warning is the gate: a spilling kernel doesn't
-  merge.
+- **No register spills on any GPU family, as each family's driver counts them.** The engine's warning ("kernel X
+  spills N bytes per thread") is the driver's own count, and it is the gate: the laptop's driver for Xe-LPG, the kit's
+  spill scan from contributors for the others. ocloc's offline count is only a first filter: its compiler and options
+  differ from what users run, and users' drivers report spills on every family ([spills.md](spills.md)).
 - **Exactness:**
   - a fused kernel claimed bit-identical to its unfused chain must be, checked by `tools/gemm_check`;
   - `-cl-mad-enable` turns a multiply and an add from two kernels into one fma, so a fused add reads its stored operand
