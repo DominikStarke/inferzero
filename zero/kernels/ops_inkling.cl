@@ -396,7 +396,7 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
 // from memory once for them and from L1 after. The same scores and softmax; another order of sums: KL-checked, not
 // bit for bit. Registers (128 GRF): q, acc, the K and V rows 8 each, r 2, m, z: ~36 live floats a lane, ~72
 // registers on 32-byte ones. NREL <= 32. grid (16 G RW x HKV ceil(T / RW)), local (16 G RW): G RW <= 16.
-// UNTESTED HERE: built, not run (the user's rule of 2026-11-24).
+// Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h, ARC_INK_ATTN_PP); spills 0.
 #if INK_D == 128
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void ink_attn_pp(__global const float* q, __global const float* r, __global const float* sink,
