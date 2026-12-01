@@ -86,8 +86,11 @@ That property is what every speed change is held to:
   on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz --bench-pp N --n 1`:
   - pp512, off / on / on / off: 102.4 / 119.9 / 119.9 / 102.6 tok/s (+17 %); `--prof`: `ink_ctrl_fused` 985.9 -> 271.5
     ms of 5,011 -> 4,283 ms (19.7 -> 6.3 %).
-  - pp4096, off / on / on / off: 60.4 / 66.1 / 66.1 / 60.6 tok/s (+9 %; measured before attn-pp's prompt attention
-    was the default, so the controller's share of the prompt was larger then).
+  - pp4096, off / on / on / off: 60.4 / 66.1 / 66.1 / 60.6 tok/s (+9 %). Both measured before attn-pp's prompt
+    attention was the default.
+  - Again on today's defaults (release 2026.12.01.03: attn-pp, attn-dec, down-tile on), `ARC_INK_CTRL_TILE=0` /
+    default / default / `=0`: pp512 128.6 / 157.4 / 157.2 / 128.7 tok/s (+22 %), pp4096 109.0 / 128.8 / 128.6 / 108.9
+    (+18 %). The faster attention leaves the controller a larger share of the prompt.
   - Answers: bit for bit (golden base / short on Inkling at the default, with it on and off; the 35B unchanged): the
     same sums in the same order.
   - Spills: `ink_ctrl_fused_t` spills 0.
