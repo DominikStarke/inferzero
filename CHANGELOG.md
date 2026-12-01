@@ -5,6 +5,20 @@
 - **`bench/gpu_guard.sh` no longer fails every run where `systemd-inhibit` is refused** (over SSH, polkit asks for
   interactive authentication; in an LXC container, "Failed to connect to bus"). It tries it once and, when refused,
   runs without it with one warning line.
+- **The contributor kit runs from any folder** (`bench/contrib_kit.sh` and `.ps1`). Started outside the package
+  folder, every run failed with "cannot open zero/kernels/gemm.cl", because the programs read their kernels under the
+  folder they start in. The kit now runs them from the package folder; relative model paths and `--out` / `-Out` still
+  mean the folder you started in, and the Windows kit returns you there.
+- **The kit's spill scan reads the kind of the GPU its runs use**, from the PCI id runz prints, not from every card in
+  the PC. On Linux a B390 that `lspci` showed only as "Device [8086:b080]" was taken for an older iGPU (15 switch sets
+  instead of Panther Lake's 18), and a B60 picked with `--device` on a B60 + A770 PC got the A770's options too. The
+  launchers read the PCI id first as well (`zero-launcher.sh`, `scripts/pc-kinds.ps1`, one table), so an unnamed card
+  gets its options there too.
+- **The kit's memory step always says how the server's run ended**: listening, ended before listening (with its exit
+  code, a SIGKILL named as one, and its last lines), or not listening in time. A server killed while loading printed
+  none of the lines the step keeps, so the step was empty. The kit's file now ends with "# end: the kit finished", or
+  with a line saying it ended early (Ctrl+C, a closed terminal or SSH session, an error), so a file cut short is told
+  from a finished one.
 
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 
