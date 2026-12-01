@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-01, Inkling 2's prompt experts through decode + the int8 GEMM, opt-in (`ARC_INK_MOE_GEMM=1`)**
+  (`zero/engine_moe.h`: per layer, chunks of more than `ARC_INK_MOE_GEMM_MIN` rows (256), gate / up and the down
+  projection; NVFP4 in the GEMM's Q8_16 form, exact per 16; the other per-32 types as Q8_0, the rest W8). Laptop,
+  Inkling 2 Mini UD-IQ4_XS (NVFP4 experts in layers 0-19; every layer 0-23 took it), against today's default (the down
+  projection per tile), `runz --bench-pp N --n 1`, off / on / on / off:
+  - pp512: 100.0 / 91.8 / 87.0 / 100.9 tok/s (about -10 %); pp4096: 60.0 / 60.0 / 60.0 / 60.4 (no change). On DP4a the
+    per-tile kernels are as fast; it stays opt-in, for the XMX cards to measure (the GEMM on XMX).
+  - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00347,
+    max 0.149 (pos 126) -> 0.053 (pos 126), the same top token without the reference's near-ties 454 / 463 (98.1 %) ->
+    457 / 463 (98.7 %). Off: Inkling's base equals the default's (DE5E8415DE35CD96), short and the 35B their baselines.
+    Generation untouched (the short prompt equal with it on).
+  - Spills: none new (the GEMM tile forms spill 0).
+  - Memory: the W8 area of 64 experts (the start line), with it on.
+
 - **2026-12-01, Inkling 2's prompt expert down projection per tile, on by default on integrated GPUs
   (`ARC_INK_DOWN_TILE`)** (`zero/engine_moe.h`: chunks of more than 8 rows take `moe_down_q` instead of `moe_rg`;
   `ARC_INK_DOWN_TILE=0` off; `=1` also where XMX is off or the down experts are NVFP4 on a discrete card, not measured
