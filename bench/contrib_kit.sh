@@ -2,6 +2,8 @@
 # The contributor kit (docs/gemm-inventory.md table J; the user, 2026-11-27): one command on a contributor's card that
 # writes one file to attach to the GitHub issue, with what the shared GEMM layer's inventory needs from that card:
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
+#   P  the proof: the hashes of the golden prompts' logits (tests/gemm_golden.ps1's base and short) and gemm_check
+#      --quick (the matrix products against a CPU reference on this card);
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
@@ -140,7 +142,7 @@ for m in "${MODEL_LIST[@]}"; do [ -f "$m" ] || { echo "model not found: $m" >&2;
 [ -x "$RUNZ" ] || { echo "bin/runz not found: build it (./build.sh runz serverz)" >&2; exit 1; }
 # (no other GPU job, a server of the user's included: gpu_guard would refuse every step, and the memory step must not
 #  stop anything it did not start)
-BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward' 2>/dev/null | tr '\n' ' ')
+BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward|gemm_check' 2>/dev/null | tr '\n' ' ')
 if [ -n "$BUSY" ]; then echo "Another GPU job runs: $BUSY. Close it (a server of yours too) and start the kit again." >&2; exit 2; fi
 [ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$(date '+%Y%m%d-%H%M').txt"
 : > "$OUT"
@@ -199,6 +201,52 @@ step() {  # TITLE KEEP_REGEX ENV(k=v, or -) ARGS...: one runz run through gpu_gu
   fi
 }
 
+# P: the proof that this card computes what the engine should. The logits of tests/gemm_golden.ps1's base and short
+# prompts, hashed as it hashes them (SHA-256, the first 16 hex digits of the --dump-logits file): equal hashes across a
+# change, or across owners of the same card and driver, show the same numbers. Then gemm_check --quick: the matrix
+# products against a CPU reference on this card, its summary and every case not ok.
+proof() {  # MODEL
+  local m="$1" id o code gen dump tsv gc="$ROOT/bin/gemm_check"
+  add ""
+  add "## P. proof: the golden prompts' logits (tests/gemm_golden.ps1's base and short) and gemm_check --quick"
+  # (the ARC_* / INFERZERO_* switches are cleared for every run, as golden clears them; the driver's own variables
+  #  stay as set, so their names head the proof: a hash unlike the reference may come from one of them)
+  [ -n "$RTVARS" ] && add "(driver variables set, not cleared: ${RTVARS% }; a hash unlike golden's may come from them)"
+  for id in base short; do
+    dump="$TMP/logits-$id.bin"
+    rm -f "$dump"
+    if [ $id = base ]; then
+      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --text-file "$ROOT/tests/gemm_golden_prompt.txt" --chunk 512 --n 16 --dump-logits "$dump" 2>&1); code=$?
+    else
+      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --tokens 1,2,3,4 --n 16 --dump-logits "$dump" 2>&1); code=$?
+    fi
+    gen=$(printf '%s\n' "$o" | sed -n -E 's/.*generation: ([0-9]+) tokens.*/\1/p' | head -1)
+    if [ $code -eq 0 ] && [ -f "$dump" ]; then
+      add "logits $id: $(sha256sum "$dump" | cut -c1-16 | tr 'a-f' 'A-F'), ${gen:-?} tokens generated"
+    else
+      add "logits $id: not made (exit code $code)"
+      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -8)
+    fi
+  done
+  if [ ! -x "$gc" ]; then add "gemm_check: not in bin/ (a package before 2026-12-01: build it, ./build.sh gemm_check)"; return 0; fi
+  tsv="$TMP/gemm_check.tsv"
+  o=$(bash "$GUARD" --timeout 1800 -- "$gc" --model "$m" --quick --out "$tsv" 2>&1); code=$?
+  while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -E '^(gemm_check:|error:)')
+  if [ -f "$tsv" ]; then
+    # (the cases FAIL or ERROR, and a pair of forms that "differs" (recorded, not failed), with the header that names
+    #  their columns; at most 40. "ran", "not taken" and "skipped" are notes, not faults)
+    local bad; bad=$(grep -v '^#' "$tsv" | awk -F'\t' 'NR > 1 && $8 ~ /^(FAIL|ERROR|differs)$/' | head -40)
+    if [ -n "$bad" ]; then
+      add "$(grep -v '^#' "$tsv" | head -1)"
+      while IFS= read -r l; do add "$l"; done <<< "$bad"
+    fi
+  fi
+  if [ $code -ne 0 ]; then
+    add "(gemm_check exit code $code)"
+    while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -8)
+  fi
+}
+
 echo "The kit starts a server of its own for its memory step and stops only that one."
 REL="(not a package)"
 [ -f "$ROOT/bin/PREBUILT.txt" ] && REL=$(head -1 "$ROOT/bin/PREBUILT.txt")
@@ -223,6 +271,8 @@ for m in "${MODEL_LIST[@]}"; do
   add "# model: $(basename "$m") ($(awk -v b="$(stat -c %s "$m")" 'BEGIN {printf "%.2f", b / 1073741824}') GB)"
   # (gemm-plan anywhere in a line: a glued fragment must not hide one)
   step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|^inferzero:|^loaded:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
+  # P: the proof (the logits' hashes, gemm_check --quick)
+  proof "$m"
   for i in $(seq 1 $RUNS); do
     step "E. speed, prompt 512 + generation 128 (run $i)" '^(pp[0-9]|tg[0-9]|prompt:|generation:)' - "$m" --bench-pp 512 --n 128
     step "E. speed, prompt 4096 (run $i)" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1
