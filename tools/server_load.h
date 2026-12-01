@@ -138,11 +138,6 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   Engine::note_ram_available();
   const ServeOpts so_given = so;  // (failsafe: a split that cannot load loads on one GPU with these)
   if (so.gpus > 1) {  // (what a split model does not do yet: see ServeOpts::gpus)
-    // (said, not dropped silently: --mmproj was accepted with --gpus 2 and /props said vision: false with no line
-    //  why; catduckgnaf, issue #59)
-    if (!so.mmproj.empty() && so.mmproj != "-")
-      LOG_WRN("--gpus %d: images are not read with a split model yet; %s is not loaded (text only)\n", so.gpus,
-              so.mmproj.c_str());
     if (!so.eo.dflash.empty())
       LOG_INF("--gpus %d: DFlash2 is off for a split model (its drafter is one GPU's); the model's MTP block drafts\n",
               so.gpus);
@@ -150,7 +145,10 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       LOG_WRN("--tensor-split is for --split layer (each GPU's share of the layers); the tensor split ignores it\n");
     so.eo.dflash.clear();  // (the MTP block drafts on every shard: zero/mgpu/engine_tp_shard.h)
     so.dflash_auto = false;
-    so.mmproj = "-";
+    // (images: the encoder runs on shard 0 (the server's engine) and its rows go to every shard through
+    //  forward_embd / set_media, which are TpMirror calls. A layer split keeps them off: its stages are separate
+    //  engines, and the encoder's rows would have to be handed from stage to stage)
+    if (so.split_layer) so.mmproj = "-";
     // (the caches on disk work on a split model since 2026-11-25, through save_state whose KV caches the restored
     //  position needs. Two things made that possible: every shard writes and reads its part AT THE SAME TIME
     //  (TpEngine::save_parts_run_all / load_parts_run_all -- doing it one shard after the other held the peers at a
