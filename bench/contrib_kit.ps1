@@ -238,7 +238,12 @@ function Invoke-Proof([string]$m) {
     $code = $LASTEXITCODE
     $gen = $(if ($o -match "generation: (\d+) tokens") { $Matches[1] } else { "?" })
     if ($code -eq 0 -and (Test-Path -LiteralPath $dump)) {
-      Add-Line ("logits $($k.id): " + (Get-FileHash -Algorithm SHA256 $dump).Hash.Substring(0, 16) + ", $gen tokens generated")
+      # (SHA-256 by .NET, not Get-FileHash: a Windows PowerShell started from PowerShell 7 can inherit a module path
+      #  under which that cmdlet is missing, and the kit ended at step P, 2026-12-01; GitHub issue #3, hf-get.ps1)
+      $sha = [Security.Cryptography.SHA256]::Create()
+      $fs = [IO.File]::Open($dump, "Open", "Read", "Read")
+      try { $hx = (($sha.ComputeHash($fs) | ForEach-Object { $_.ToString("X2") }) -join "") } finally { $fs.Dispose(); $sha.Dispose() }
+      Add-Line ("logits $($k.id): " + $hx.Substring(0, 16) + ", $gen tokens generated")
     } else {
       Add-Line "logits $($k.id): not made (exit code $code)"
       foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() }
