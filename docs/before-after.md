@@ -91,6 +91,33 @@ That property is what every speed change is held to:
   - Answers: bit for bit (golden base / short on Inkling at the default, with it on and off; the 35B unchanged): the
     same sums in the same order.
   - Spills: `ink_ctrl_fused_t` spills 0.
+- **2026-12-01, two more forms of Inkling 2's prompt attention, both opt-in: keys in slices (`ARC_INK_ATTN_PS=S`) and
+  query blocks (`ARC_INK_ATTN_QB=1`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_ps` /
+  `ink_attn_qb`; ahead of the default form, `ink_attn_pp`, when set). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, the default / PS / QB / QB / PS / the default:
+  - pp512: 127.6 / 124.1 / 121.1 / 121.1 / 124.3 / 128.2 tok/s; pp4096: 108.9 / 94.6 / 93.4 / 93.5 / 94.6 / 109.0. Both
+    slower than the default form (PS -3 % / -13 %, QB -6 % / -14 %).
+  - Answers, KL against f32 (480 tokens of USAGE.md, one chunk): PS mean 0.00394, max 0.051, the same top token without
+    near-ties 98.1 %; QB 0.00361, 0.077, 97.6 % (under the 98 %). At 2,048 tokens in one chunk: PS 0.00562, max 0.292
+    (pos 1139), 97.9 % (under the 98 %). Neither passes at every length, and the default form is faster: both stay
+    opt-in. Unset: the default's hashes (Inkling base 17960EF0B12E160B).
+  - Spills: `ink_attn_ps` and `ink_attn_qb` spill 0.
+  - Memory: none.
+
+- **2026-12-01, Inkling 2's prompt attention one sub-group a row and query head, on by default on integrated GPUs
+  (`ARC_INK_ATTN_PP`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_pp`: chunks of more than 8
+  rows; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, off / on / on / off:
+  - pp512: 102.4 / 128.7 / 128.7 / 102.6 tok/s (+26 %); pp4096: 60.0 / 109.0 / 108.9 / 60.0 tok/s (+82 %).
+  - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00447,
+    max 0.149 (pos 126) -> 0.268 (pos 126, where the per-tile experts' error is too), the same top token without the
+    reference's near-ties 454 / 463 (98.1 %) both; positions over 0.015: 20 -> 31. Within the rule, closer to its
+    edge than before. At length (the same text, 2,048 tokens in one chunk of 2,048 rows, its own f32 reference): mean
+    0.00564 -> 0.00672 (+19 %, as at 480), max 0.262 (pos 1573) -> 0.626 (pos 1139), the same top token without
+    near-ties 1934 / 1970 (98.2 %) -> 1938 / 1970 (98.4 %), positions over 0.015: 169 -> 219. Within the rule at length.
+    (`ARC_INK_ATTN_PS=1`, attn-split's form, at 2,048: mean 0.00562, max 0.292 (pos 1139), 97.9 %: under the 98 %.) Generation untouched (its KL and the short prompt's hash unchanged). Off: bit for bit. Golden's
+    Inkling base on an iGPU changes with it: 31C1A57CB066A453 -> 17960EF0B12E160B (`=0` the old one).
+  - Spills: `ink_attn_pp` spills 0.
   - Memory: none.
 
 - **2026-12-01, Inkling 2's decode attention with the keys split over many work-groups, on by default on integrated
