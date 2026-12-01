@@ -67,10 +67,10 @@
   // (fewer kv-heads than GPUs, ARC_TP_ATT_KVSPLIT=1: the first GPUs hold one kv-head each with its q-heads, as a
   //  split over as many GPUs as kv-heads would; the GPUs after them hold none (tp_att_idle_): they skip the attention
   //  layers, send a part of zeros and take the sum. With ARC_GPU_ORDER the GPUs that work on the attention are the
-  //  well-linked ones. An idle shard keeps one kv-head's shape (hp.n_head_kv = 1, never 0: the attention kernels' build
-  //  and the q-heads per kv-head divide by it), but loads no attention weights and makes no KV caches (load_attn is
-  //  skipped on tp_att_idle_, not on a zero head count). 35B over 3: each of 2 GPUs reads half the K / V where each
-  //  of 3 read all of it, for 10 more sums per token)
+  //  well-linked ones. Idle shards keep one kv-head's shape (hp.n_head_kv = 1, never 0: the attention kernels' build
+  //  and the q-heads per kv-head divide by it), and load that kv-head's attention weights and KV cache, but skip the
+  //  attention compute. 35B over 3: each of 2 GPUs reads half the K / V where each of 3 read all of it, for 10 more
+  //  sums per token)
   bool tp_att_kv_ = false, tp_att_idle_ = false;
   TpRange tpq_{0, 0};  // (this shard's q-heads, global ids; with tp_att_qsplit_ only)
   cl_kernel k_tp_moe_mask_ = nullptr, k_tp_moe_scatter_ = nullptr, k_tp_moe_tiles1_ = nullptr, k_tp_moe_combine_ = nullptr;

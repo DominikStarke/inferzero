@@ -805,8 +805,8 @@
           L.abin = buf(rows * 2 * hp.ssm_nv * 4);
           mem_mtp_ += gpu_bytes - g0;  // (the state of a verification pass, for rejected drafts)
         }
-      } else if (!tp_att_idle_) {
-        // ARC_TP_ATT_KVSPLIT: shards with no kv-heads skip attention weights and KV cache allocation.
+      } else {
+        // ARC_TP_ATT_KVSPLIT: idle shards still load their one kv-head's weights and KV cache; attention compute is skipped.
         load_attn(L, p);
       }
       if (hp.moe) {
