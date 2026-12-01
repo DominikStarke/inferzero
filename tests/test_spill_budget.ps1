@@ -96,6 +96,8 @@ try {
       continue
     }
     foreach ($nr in [regex]::Matches($o, '(?m)^spill-scan: not reached: (.*?)\r?$')) { Write-Host "         $name : not reached: $($nr.Groups[1].Value)" }
+    # (the depth pass's values, the caches zeroed first: a non-finite logit there is said, the scan still counts)
+    foreach ($nf in [regex]::Matches($o, '(?m)^spill-scan: (depth pass: .*?)\r?$')) { Write-Host "         $name : $($nf.Groups[1].Value)" }
     $spilling = @($forms | Where-Object { $_.spill -gt 0 })
     if ($Write) {
       foreach ($f in $spilling) { Write-Host ("{0}`t{1}`t{2}`t{3}`t{4}`t-" -f $name, $card, $f.kernel, $f.opts, $f.spill) }
