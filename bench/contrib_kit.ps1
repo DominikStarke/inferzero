@@ -269,10 +269,19 @@ function Invoke-Proof([string]$m) {
 # best-setups.tsv's rows for this PC's kind; with -Full the tuner's forms too (bench\gpu_sweep.ps1's lists, one value
 # a run: for fitting kernels, not a merge gate). The forms that spill, merged over the sets, with the sets that made
 # them; the forms in all and "not reached" once (the defaults' run)
-function Get-SpillSets {
+function Get-SpillSets([string]$aOut) {
   $sets = [ordered]@{ "defaults" = @{} }
-  $pc = @()
-  try { . (Join-Path $root "scripts\pc-kinds.ps1"); $pc = @(Get-PcKinds) } catch {}
+  $pc = @(); $src = ""
+  # (the kind of the GPU the runs use: from the PCI id runz printed in step A, "PCI id 0xb080", by pc-kinds.ps1's own
+  #  table, so the kit and the launcher agree; ZE_AFFINITY_MASK's card, not every card in the PC. The display adapters'
+  #  names only when the id is missing; #117)
+  try {
+    . (Join-Path $root "scripts\pc-kinds.ps1")
+    $id = [regex]::Match("$aOut", 'PCI id 0x([0-9a-fA-F]{4})')
+    if ($id.Success) { $pc = @(Get-KindsForId $id.Groups[1].Value ("$aOut" -match 'OpenCL Graphics \(integrated\)')) }
+    if ($pc.Count) { $src = "the GPU the runs use, PCI id 0x$($id.Groups[1].Value)" }
+    else { $pc = @(Get-PcKinds); $src = "the display adapters, every Intel GPU in this PC$(if ($id.Success) { " (PCI id 0x$($id.Groups[1].Value) not in the table)" })" }
+  } catch {}
   $pcWords = @("b-series", "alchemist", "igpu-140t", "igpu-xe2", "igpu-xe-lpg", "igpu-xe-lp", "multi-gpu")
   $opts = @()
   $ot = Join-Path $root "scripts\options.tsv"
@@ -315,13 +324,13 @@ function Get-SpillSets {
       }
     }
   }
-  return @{ sets = $sets; pc = $pc }
+  return @{ sets = $sets; pc = $pc; src = $src }
 }
-function Invoke-SpillScan([string]$m) {
+function Invoke-SpillScan([string]$m, [string]$aOut) {
   Add-Line ""
-  $g = Get-SpillSets
+  $g = Get-SpillSets $aOut
   $sets = $g.sets
-  Add-Line "## S. spill scan (runz --spill-scan once a switch set; this PC: $(if ($g.pc.Count) { $g.pc -join ' ' } else { 'kind not known' }); $($sets.Count) sets$(if ($Full) { ', -Full' }))"
+  Add-Line "## S. spill scan (runz --spill-scan once a switch set; this PC: $(if ($g.pc.Count) { $g.pc -join ' ' } else { 'kind not known' })$(if ($g.src) { " (from $($g.src))" }); $($sets.Count) sets$(if ($Full) { ', -Full' }))"
   $forms = @{}  # (kernel|options -> spill, private, the sets)
   $eap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
@@ -391,6 +400,7 @@ function Invoke-Step([string]$title, [string]$m, [string[]]$a, [hashtable]$envs,
   Add-Line ("runz <model> " + ($a -join " ") + $(if ($envs.Count) { "  (" + (($envs.Keys | ForEach-Object { "$_=$($envs[$_])" }) -join " ") + ")" } else { "" }))
   foreach ($l in ($o -split "`r?`n")) { if ($l -match $keep) { Add-Line $l.TrimEnd() } }
   if ($code -ne 0) { Add-Line "(exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 12)) { Add-Line $l.TrimEnd() } }
+  $script:StepOut = $o  # (the run's whole output: step S reads the GPU's PCI id from step A's)
 }
 # the processes started by one process, its children's children too
 function Get-Descendants([int]$ppid) {
@@ -432,11 +442,13 @@ try {
     Add-Line ""
     Add-Line "# model: $([IO.Path]::GetFileName($m)) ($([math]::Round((Get-Item $m).Length / 1GB, 2)) GB)"
     # A: the plan log and the start lines (gemm-plan anywhere in a line: a glued fragment must not hide one)
+    $script:StepOut = ""
     Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:)"
+    $aOut = $script:StepOut
     # P: the proof (the logits' hashes, gemm_check --quick)
     Invoke-Proof $m
     # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
-    Invoke-SpillScan $m
+    Invoke-SpillScan $m $aOut
     # E: speed
     for ($i = 1; $i -le $runs; $i++) {
       Invoke-Step "E. speed, prompt 512 + generation 128 (run $i)" $m @("--bench-pp", "512", "--n", "128") @{} "^(pp\d|tg\d|prompt:|generation:)"

@@ -6,6 +6,11 @@
   folder, every run failed with "cannot open zero/kernels/gemm.cl", because the programs read their kernels under the
   folder they start in. The kit now runs them from the package folder; relative model paths and `--out` / `-Out` still
   mean the folder you started in, and the Windows kit returns you there.
+- **The kit's spill scan reads the kind of the GPU its runs use**, from the PCI id runz prints, not from every card in
+  the PC. On Linux a B390 that `lspci` showed only as "Device [8086:b080]" was taken for an older iGPU (15 switch sets
+  instead of Panther Lake's 18), and a B60 picked with `--device` on a B60 + A770 PC got the A770's options too. The
+  launchers read the PCI id first as well (`zero-launcher.sh`, `scripts/pc-kinds.ps1`, one table), so an unnamed card
+  gets its options there too.
 
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 

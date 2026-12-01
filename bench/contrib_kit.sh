@@ -213,6 +213,7 @@ step() {  # TITLE KEEP_REGEX ENV(k=v, or -) ARGS...: one runz run through gpu_gu
     add "(exit code $code)"
     while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -12)
   fi
+  STEP_OUT="$o"  # (the run's whole output: step S reads the GPU's PCI id from step A's)
 }
 
 # P: the proof that this card computes what the engine should. The logits of tests/gemm_golden.ps1's base and short
@@ -311,14 +312,28 @@ spill_sets() {  # PC_WORDS: one line a set, NAME<TAB>ENV (k=v ..., or - for the 
     done
   fi
 }
+pc_kind() {  # A_OUTPUT: the kind of the GPU the runs use, then after a tab where it came from
+  # (from the PCI id runz printed in step A, "PCI id 0xb080", by zero-launcher.sh's own table, so the two agree: the
+  #  device the runs use, ZE_AFFINITY_MASK included; lspci's whole PC only when the id is missing. #117: a B390 that
+  #  lspci named "Device [8086:b080]" was read as Xe-LP, and a B60 picked from a B60 + A770 box took both cards' words)
+  local id integ=0 w fns
+  fns=$(sed -n '/^sw_kind_for_id() {/,/^}/p; /^sw_pc_kinds() {/,/^}/p' "$ROOT/zero-launcher.sh")
+  id=$(printf '%s\n' "$1" | sed -n -E 's/.*PCI id 0x([0-9a-fA-F]{4}).*/\1/p' | head -1)
+  printf '%s\n' "$1" | grep -q 'OpenCL Graphics (integrated)' && integ=1
+  if [ -n "$id" ]; then
+    w=$(bash -c "$fns"$'\n'"sw_kind_for_id $id $integ" 2>/dev/null || true)
+    if [ -n "$w" ]; then printf '%s\tthe GPU the runs use, PCI id 0x%s' "$w" "$id"; return 0; fi
+  fi
+  w=$(bash -c "$fns"$'\n'"sw_pc_kinds" 2>/dev/null || true)
+  printf '%s\tlspci, every Intel GPU in this PC%s' "$w" "${id:+ (PCI id 0x$id not in the table)}"
+}
 spill_scan() {  # MODEL
-  local m="$1" pc sets n name envs o code sa sum forms="$TMP/spill-forms.tsv"
-  # (this PC's kind as the launcher reads it: zero-launcher.sh's own function, so the two agree)
-  pc=$(bash -c "source <(sed -n '/^sw_pc_kinds() {/,/^}/p' \"$ROOT/zero-launcher.sh\"); sw_pc_kinds" 2>/dev/null || true)
+  local m="$1" pc src sets n name envs o code sa sum forms="$TMP/spill-forms.tsv"
+  IFS=$'\t' read -r pc src <<< "$(pc_kind "${A_OUT:-}")"
   sets=$(spill_sets "$pc" | awk -F'\t' '!seen[$1]++')
   n=$(printf '%s\n' "$sets" | grep -c .)
   add ""
-  add "## S. spill scan (runz --spill-scan once a switch set; this PC: ${pc:-kind not known}; $n sets$([ "$FULL" = 1 ] && printf ', --full'))"
+  add "## S. spill scan (runz --spill-scan once a switch set; this PC: ${pc:-kind not known} (from $src); $n sets$([ "$FULL" = 1 ] && printf ', --full'))"
   : > "$forms"
   while IFS=$'\t' read -r name envs; do
     [ -n "$name" ] || continue
@@ -397,6 +412,7 @@ for m in "${MODEL_LIST[@]}"; do
   add "# model: $(basename "$m") ($(awk -v b="$(stat -c %s "$m")" 'BEGIN {printf "%.2f", b / 1073741824}') GB)"
   # (gemm-plan anywhere in a line: a glued fragment must not hide one)
   step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|^inferzero:|^loaded:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
+  A_OUT="${STEP_OUT:-}"
   # P: the proof (the logits' hashes, gemm_check --quick)
   proof "$m"
   # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
