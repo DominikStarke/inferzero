@@ -47,10 +47,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 TMP=$(mktemp -d)
-GPID=""
-# (on any exit: the server this kit started, if it still runs, and the temporary folder)
-cleanup() { [ -n "$GPID" ] && stop_server "$GPID"; rm -rf "$TMP"; }
+GPID="" DONE=0 STOPPED_BY=""
+# (on any exit: the server this kit started, if it still runs, and the temporary folder; a file the kit began but did
+#  not finish gets a last line saying so, written to the file alone (over SSH a hang-up leaves no console), so a file
+#  cut short is told from a finished one. #117: an Inkling file ended at "## F." and nothing said why)
+cleanup() {
+  local rc=$?
+  [ -n "$GPID" ] && stop_server "$GPID"
+  rm -rf "$TMP"
+  if [ "$DONE" = 0 ] && [ -n "$OUT" ] && [ -s "$OUT" ]; then
+    printf '\n# the kit ended here, not finished (%s)\n' "${STOPPED_BY:-exit code $rc}" >> "$OUT"
+  fi
+}
 trap cleanup EXIT
+trap 'STOPPED_BY="stopped: SIGINT, Ctrl+C"; exit 130' INT
+trap 'STOPPED_BY="stopped: SIGTERM"; exit 143' TERM
+trap 'STOPPED_BY="stopped: SIGHUP, the terminal or SSH session closed"; exit 129' HUP
 
 # ---- the hiding: one sed script, built from the folders and names (byte-wise, LC_ALL=C, so a letter outside ASCII is
 # matched as 1-4 bytes of anything but a separator: a narrow-string program's "é" may come out as "?" or U+FFFD)
@@ -431,18 +443,34 @@ for m in "${MODEL_LIST[@]}"; do
   add "## F. memory (serverz --ctx auto)"
   LOG="$TMP/serverz.log"
   : > "$LOG"
+  local_t0=$SECONDS
   bash "$GUARD" --timeout 900 -- "$SERVERZ" -m "$m" --port 18999 --ctx auto > "$LOG" 2>&1 &
   GPID=$!
+  FSTATE=wait
   for _ in $(seq 1 1680); do
-    grep -q "listening on" "$LOG" 2>/dev/null && break
-    kill -0 "$GPID" 2>/dev/null || break
+    grep -q "listening on" "$LOG" 2>/dev/null && { FSTATE=listening; break; }
+    kill -0 "$GPID" 2>/dev/null || { FSTATE=ended; break; }
     sleep 0.5
   done
-  stop_server "$GPID"
+  FWAIT=$((SECONDS - local_t0))
+  stop_server "$GPID"; FRC=$?
   GPID=""
   while IFS= read -r l; do add "$(printf '%s' "$l" | sed -E 's/^[^ ]+ [^ ]+ [IWE] //')"; done \
     < <(grep -v 'gpu_guard: ' "$LOG" | grep -E 'memory \(--ctx auto\)|--ctx auto|loaded|context|error|failed' |
         sed -E 's/^[^ ]+ [^ ]+ [IWE] //' | awk '!seen[$0]++')  # (each line once, as the .ps1)
+  # (how the server's run ended, always a line: #117's Inkling F printed nothing, and a server that is killed (the
+  #  kernel's out-of-memory killer: exit code 137) or crashes prints none of the lines above)
+  case "$FSTATE" in
+    listening) add "(the server was listening after $FWAIT s; the kit stopped it)";;
+    ended)
+      # (killed: exit code 137, or under systemd-inhibit its "terminated by signal KILL" line and exit code 1)
+      FKILL=""; { [ "$FRC" = 137 ] || grep -q 'terminated by signal KILL' "$LOG"; } && FKILL=", killed (SIGKILL): on Linux often the out-of-memory killer, see dmesg"
+      add "(the server ended before listening, after $FWAIT s: exit code $FRC$FKILL$([ "$FRC" = 124 ] && printf ', gpu_guard timeout'); its last lines:)"
+      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail -12);;
+    *)
+      add "(no \"listening on\" from the server after $FWAIT s: the kit stopped it; its last lines:)"
+      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail -12);;
+  esac
   # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
   if [ $DEPTH = 1 ] && [ $QUICK = 0 ]; then
     # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model list's
@@ -461,5 +489,8 @@ for m in "${MODEL_LIST[@]}"; do
     fi
   fi
 done
+add ""
+add "# end: the kit finished, $(date '+%Y-%m-%d %H:%M')"
+DONE=1
 echo
 echo "Done. Please attach this file to the GitHub issue: $OUT"

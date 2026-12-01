@@ -419,6 +419,7 @@ Write-Host "The kit starts a server of its own for its memory step and stops onl
 # (runz, serverz and gemm_check read their kernels from zero\kernels under the folder they start in: started from
 #  elsewhere, every run failed with "cannot open zero/kernels/gemm.cl"; the caller's folder comes back at the end)
 Push-Location $root
+$kitDone = $false
 try {
   $rel = "(not a package)"
   $pb = Join-Path $root "bin\PREBUILT.txt"
@@ -469,13 +470,16 @@ try {
                                                   $serverz, "-m", $m, "--port", "18999", "--ctx", "auto") -PassThru -WindowStyle Hidden `
                                 -RedirectStandardOutput "$log.out" -RedirectStandardError $log
     $t0 = Get-Date
+    $fState = "wait"
     while (((Get-Date) - $t0).TotalSeconds -lt 840) {
       Start-Sleep -Milliseconds 500
-      if ((Test-Path $log) -and (Select-String -Path $log, "$log.out" -Pattern "listening on" -Quiet -ErrorAction SilentlyContinue)) { break }
-      if ($p.HasExited) { break }
+      if ((Test-Path $log) -and (Select-String -Path $log, "$log.out" -Pattern "listening on" -Quiet -ErrorAction SilentlyContinue)) { $fState = "listening"; break }
+      if ($p.HasExited) { $fState = "ended"; break }
     }
+    $fWait = [int]((Get-Date) - $t0).TotalSeconds
     foreach ($c in (Get-Descendants $p.Id)) { if ($c.Name -eq "serverz.exe") { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue } }
     $p.WaitForExit(30000) | Out-Null
+    $fRc = $(if ($p.HasExited) { $p.ExitCode } else { "?" })
     # (each line once: gpu_guard copies the server's lines to both of its outputs)
     $seenF = New-Object 'System.Collections.Generic.HashSet[string]'
     $autoCtx = 0
@@ -493,6 +497,16 @@ try {
         }
       }
     }
+    # (how the server's run ended, always a line: #117's Inkling F printed nothing, and a server that is killed or
+    #  crashes prints none of the lines above)
+    $fLast = @(foreach ($f in @($log, "$log.out")) { if (Test-Path $f) { Get-Content -Encoding UTF8 $f } }) |
+      Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-Object -Last 12
+    if ($fState -eq "listening") { Add-Line "(the server was listening after $fWait s; the kit stopped it)" }
+    else {
+      if ($fState -eq "ended") { Add-Line "(the server ended before listening, after $fWait s: exit code $fRc$(if ("$fRc" -eq '124') { ', gpu_guard timeout' }); its last lines:)" }
+      else { Add-Line "(no ""listening on"" from the server after $fWait s: the kit stopped it; its last lines:)" }
+      foreach ($l in $fLast) { Add-Line "  $($l.TrimEnd())" }
+    }
     # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
     if ($Depth -and -not $Quick) {
       $lim = $(if ($autoCtx -gt 0) { $autoCtx - 128 - 16 } else { 0 })
@@ -503,7 +517,13 @@ try {
       }
     }
   }
+  Add-Line ""
+  Add-Line "# end: the kit finished, $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+  $kitDone = $true
 } finally {
+  # (a file the kit began but did not finish (Ctrl+C, an error) says so in its last line, so it is told from a finished
+  #  one; #117)
+  if (-not $kitDone -and $sb.Length) { Add-Line ""; Add-Line "# the kit ended here, not finished (stopped or an error)" }
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }
   if ($hadMask) { $env:ZE_AFFINITY_MASK = $oldMask } elseif ($Device) { Remove-Item Env:ZE_AFFINITY_MASK -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText($Out, $sb.ToString().Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))

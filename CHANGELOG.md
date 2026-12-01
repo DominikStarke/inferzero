@@ -11,6 +11,11 @@
   instead of Panther Lake's 18), and a B60 picked with `--device` on a B60 + A770 PC got the A770's options too. The
   launchers read the PCI id first as well (`zero-launcher.sh`, `scripts/pc-kinds.ps1`, one table), so an unnamed card
   gets its options there too.
+- **The kit's memory step always says how the server's run ended**: listening, ended before listening (with its exit
+  code, a SIGKILL named as one, and its last lines), or not listening in time. A server killed while loading printed
+  none of the lines the step keeps, so the step was empty. The kit's file now ends with "# end: the kit finished", or
+  with a line saying it ended early (Ctrl+C, a closed terminal or SSH session, an error), so a file cut short is told
+  from a finished one.
 
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 
