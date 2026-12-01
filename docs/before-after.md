@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-01, Inkling 2's controllers in prompt chunks as a tiled product, on by default on integrated GPUs
+  (`ARC_INK_CTRL_TILE`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_ctrl_fused_t`: chunks of more
+  than 8 rows, 16 rows x 16 outputs a work-group, the weights and low-rank rows staged in local memory; `=0` off; `=1`
+  on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz --bench-pp N --n 1`:
+  - pp512, off / on / on / off: 102.4 / 119.9 / 119.9 / 102.6 tok/s (+17 %); `--prof`: `ink_ctrl_fused` 985.9 -> 271.5
+    ms of 5,011 -> 4,283 ms (19.7 -> 6.3 %).
+  - pp4096, off / on / on / off: 60.4 / 66.1 / 66.1 / 60.6 tok/s (+9 %; measured before attn-pp's prompt attention
+    was the default, so the controller's share of the prompt was larger then).
+  - Answers: bit for bit (golden base / short on Inkling at the default, with it on and off; the 35B unchanged): the
+    same sums in the same order.
+  - Spills: `ink_ctrl_fused_t` spills 0.
+  - Memory: none.
+
 - **2026-12-01, two more forms of Inkling 2's prompt attention, both opt-in: keys in slices (`ARC_INK_ATTN_PS=S`) and
   query blocks (`ARC_INK_ATTN_QB=1`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_ps` /
   `ink_attn_qb`; ahead of the default form, `ink_attn_pp`, when set). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
