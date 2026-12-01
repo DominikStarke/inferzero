@@ -296,28 +296,24 @@
     // of a split token (ARC_XSPLIT_TAB below)
     cl_mem xtab_l = xc_ ? xc_->xtab[L.il] : nullptr;
     // (NVFP4 experts in the per-tile kernels: exact per 16 since 2026-11-24 (decode.cl NV16, #45); ARC_NVFP4_FOLD=1 folds
-    //  the two halves per 32 there too, as the prompt's decode_w8 / moe_rg do, for A/B. UNTESTED HERE: no build or run
-    //  on the laptop, the user's rule of 2026-11-24)
+    //  the two halves per 32 there too, as the prompt's decode_w8 / moe_rg do, for A/B; the fold not measured on the
+    //  laptop)
     static const bool nv_fold = getenv("ARC_NVFP4_FOLD") && atoi(getenv("ARC_NVFP4_FOLD")) != 0;
     auto nvd = [&](int t) { return t == GGML_NVFP4 && nv_fold ? std::string(" -DNV_FOLD") : std::string(); };
     // (the line once: a member flag checked first, so the per-token path takes no lock and builds no string; the
     //  Researcher's review of f1d38f9)
-    // (what takes which path, said as it is (the Researcher's question after skipzx-lab's run): the per-tile kernels run
-    //  generation and chunks under rg_min tokens; where decode + GEMM is off for the model (moe_group_ 0: some layer's
-    //  experts are not a W8 type, as Inkling 2's BF16 / Q8_0 layers 20-23), they also run every chunk's gate / up, and
-    //  only longer chunks' down projection folds, on moe_rg; with decode + GEMM, longer chunks fold in gate / up too)
+    // (what takes which path, said as it is (the Researcher's question after skipzx-lab's run; the paths of 2026-12-01):
+    //  exact per 16 wherever the per-tile kernels run (generation, short chunks, Inkling's down projection per tile on
+    //  an integrated GPU, ARC_INK_DOWN_TILE) and through ARC_INK_MOE_GEMM's GEMM (its Q8_16 form); folded per 32 where a
+    //  chunk takes moe_rg or the standard decode + GEMM (decode_w8 PER32))
     if (!nv16_said_ && (L.ex_type[0] == GGML_NVFP4 || L.ex_type[2] == GGML_NVFP4) && (nv16_said_ = true) &&
         first_for_device("nvfp4_per16")) {
       if (nv_fold)
         zlog::eprintf("inferzero: NVFP4 experts: the two scales folded per 32 everywhere (ARC_NVFP4_FOLD=1)\n");
-      else if (moe_group_ == 0)
-        zlog::eprintf("inferzero: NVFP4 experts: exact per 16 in generation and every prompt chunk's gate / up; the down "
-                      "projection of chunks of %d tokens or more (moe_rg) folds the two scales per 32 "
-                      "(ARC_NVFP4_FOLD=1: folded everywhere)\n", rg_min);
       else
-        zlog::eprintf("inferzero: NVFP4 experts: exact per 16 in generation and prompt chunks under %d tokens; longer "
-                      "chunks (moe_rg, decode + GEMM) fold the two scales per 32 (ARC_NVFP4_FOLD=1: folded everywhere)\n",
-                      rg_min);
+        zlog::eprintf("inferzero: NVFP4 experts: exact per 16 in the per-tile kernels (generation, chunks under %d tokens, "
+                      "Inkling's prompt down projection per tile) and through ARC_INK_MOE_GEMM's GEMM; folded per 32 where "
+                      "a chunk takes moe_rg or the standard decode + GEMM (ARC_NVFP4_FOLD=1: folded everywhere)\n", rg_min);
     }
     // standard expert types, per tile (zero/kernels/decode.cl moe_gateup_q / moe_down_q): the tiles in `tiles`
     auto gateup_q = [&](cl_mem tiles) {
@@ -646,8 +642,9 @@
   }
   bool moe_gemm_ok() const {
     if (!hp.moe_std) return false;
-    // (ARC_INK_MOE_GEMM=1: Inkling 2 decided per layer, so the buffers once any layer takes decode + GEMM; layers 20-23's
-    //  BF16 / Q8_0 experts, which blocked it for the whole model, keep their per-tile kernels)
+    // (ARC_INK_MOE_GEMM=1: Inkling 2 decided per layer, so the buffers once any layer takes decode + GEMM; a layer whose
+    //  expert types the GEMM does not take (BF16 / Q8_0 in some files) keeps its per-tile kernels instead of blocking the
+    //  whole model)
     if (ink_moe_gemm_on() && hp.inkling) {  // (gate / up only: K = n_embd; the down's K = 1152 is no whole superblocks)
       for (const Layer& L : layers_)
         if (ink_gemm_part_ok(L, 0) && ink_gemm_part_ok(L, 1)) return true;
@@ -661,11 +658,15 @@
   // chunks of more than ARC_INK_MOE_GEMM_MIN rows (default 256). The laptop's 125H: the prompt >55 % moe_gateup +
   // moe_down on the per-tile DP4a kernels; oneDNN's batched expert GEMM of the 35B 1.7x ours. Each chunk decodes the
   // layer's experts to W8 once (moe_group_ at a time) and runs one GEMM over their tiles, instead of decoding a block for
-  // every 16 slots. Gate / up only, in the padded experts' form (ARC_MOE_GEMM_PAD's: N = F rows of K = n_embd, h at the
-  // row stride Fp); the down projection (K = F = 1152, no whole superblocks) stays per tile or on moe_rg as before
-  // (ARC_INK_DOWN_TILE=1: per tile). Layers whose experts the GEMM does not take (Q8_0 / BF16, layers 20-23) as before.
-  // Another order of sums than the per-tile kernels, and NVFP4 folded per 32 in decode_w8: KL-checked. Extra memory:
-  // the W8 area of moe_group_ experts (the start line). UNTESTED HERE: built, not run.
+  // every 16 slots. Gate / up in the padded experts' form (ARC_MOE_GEMM_PAD's: N = F rows of K = n_embd, h at the row
+  // stride Fp) and the down projection at K = Fp (padded rows, below), each layer whose types it takes; the others as
+  // before. NVFP4 in the Q8_16 form (exact per 16, from the expert cache), the other per-32 types as Q8_0, the rest W8.
+  // Another order of sums than the per-tile kernels: KL-checked. Extra memory: the W8 area of moe_group_ experts (the
+  // start line). Checked on the laptop's 125H, 2026-12-01, Inkling 2 Mini UD-IQ4_XS (NVFP4 experts in layers 0-19, every
+  // layer 0-23 through the GEMM): against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00347, max 0.149 -> 0.053
+  // (pos 126), the same top token without near-ties 98.1 -> 98.7 %; speed against the default (the down per tile):
+  // pp512 ~100 -> 87-96 (slower), pp4096 ~60 -> ~60. On DP4a the per-tile kernels are as fast; opt-in, for XMX cards to
+  // measure (the GEMM on XMX).
   // (a part ARC_INK_MOE_GEMM takes: moe_gemm_part_ok's types, and the per-32 ones (NVFP4, IQ4_NL, Q5_0, Q8_0: W8
   //  variant 4), which decode_w8 writes in the GEMM's native Q8_0 layout (decode.cl PER32) and the tiles then run as
   //  QTYPE 8 (moe_gemm_qtype). ocloc 26.40, gemm.cl -DMOE_TILES -DQTYPE=8 at 256 registers, with and without situ: 0
