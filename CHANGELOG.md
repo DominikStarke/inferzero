@@ -2,6 +2,9 @@
 
 ## 2026-12-01 (unreleased): the contributor kit on Linux
 
+- **`bench/gpu_guard.sh` no longer fails every run where `systemd-inhibit` is refused** (over SSH, polkit asks for
+  interactive authentication; in an LXC container, "Failed to connect to bus"). It tries it once and, when refused,
+  runs without it with one warning line.
 - **The contributor kit runs from any folder** (`bench/contrib_kit.sh` and `.ps1`). Started outside the package
   folder, every run failed with "cannot open zero/kernels/gemm.cl", because the programs read their kernels under the
   folder they start in. The kit now runs them from the package folder; relative model paths and `--out` / `-Out` still
