@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the contributor kit on Linux
+
+- **`bench/gpu_guard.sh` no longer fails every run where `systemd-inhibit` is refused** (over SSH, polkit asks for
+  interactive authentication; in an LXC container, "Failed to connect to bus"). It tries it once and, when refused,
+  runs without it with one warning line.
+
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 
 - **`runz MODEL --spill-scan`** lists every kernel form the engine builds for that model on your GPU, with the bytes
