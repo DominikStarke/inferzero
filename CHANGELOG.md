@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
+
+- **The MoE expert tiles of small batches no longer spill on integrated GPUs** (the 35B-A3B, Inkling 2 Mini): for up
+  to 8 rows they work through K in two passes, the gate's sums then the up's. On the laptop the spilling kernel forms
+  fall from 9 to 5 (35B) and 14 to 5 (Inkling); speed and answers are unchanged (bit for bit). `ARC_MOE_GU2=0` turns
+  it off, `ARC_MOE_GU2=1` uses it for every chunk (prompts too).
+
 ## 2026-12-01 (unreleased): the server's memory line and --ctx auto's saved sizes
 
 - **The server's memory line shows what the loaded model really takes** (`memory (--ctx auto): ...`). It took its
