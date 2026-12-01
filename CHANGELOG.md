@@ -2,6 +2,12 @@
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
+- **Inkling 2 generates faster on integrated GPUs, more so in long conversations.** Its attention for new tokens
+  splits the keys over many work-groups: on a Core Ultra 5 125H, Inkling 2 Mini after a 4,096-token prompt 7.0-7.8 ->
+  9.2-9.6 tok/s, after 16,384 tokens 5.2 -> 8.1. Not bit-identical (another order of sums): against an f32 reference,
+  token by token, the KL mean is 0.0040 (0.0035 before) and the top token agrees as often or more.
+  `ARC_INK_ATTN_DEC=0` turns it off; on a discrete card `ARC_INK_ATTN_DEC=1` turns it on (not measured there yet).
+
 - **`gemm_check` runs most of its cases on a 16 GB card with a MoE model** (the kit's proof step). It loads the model
   with a 1 GiB expert cache (unless `ARC_XCACHE_GB` is set): the automatic size filled the card, and an A770 with the
   35B-A3B skipped 832 of 1,005 cases for lack of room. The expert checks run through the smaller cache with the same
