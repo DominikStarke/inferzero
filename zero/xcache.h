@@ -511,6 +511,7 @@ struct XCache {
   std::chrono::steady_clock::time_point saved_at = std::chrono::steady_clock::now();
   uint64_t warm_bytes = 0;
   double warm_ms = 0;
+  int fill_copies_ = 0;  // (ARC_XFILL_OOM_TEST's count)
   void save_state() {
     if (state_path.empty()) return;
     FILE* f = fopen((state_path + ".tmp").c_str(), "wb");
@@ -600,10 +601,30 @@ struct XCache {
         //  35B's 14.09 GB of experts, a 6.31 GiB cache and an 8 GiB tier, 4-5 GB of SSD reads a reply on)
         const bool fill_tier = fill_env >= 0 ? fill_env == 1 : st.ram_capacity() >= share;
         st.read(reqs, 0, false, fill_tier);
-        for (size_t j = b0; j < std::min(order.size(), b0 + S); ++j)
-          // A pinned source holds the layer's record, not its pool's padded slot.
-          ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), P.addr[order[j]], reqs[j - b0].src,
-                                                st.layers[reqs[j - b0].layer].rec, nullptr, 0, nullptr));
+        for (size_t j = b0; j < std::min(order.size(), b0 + S); ++j) {
+          // (2026-12-02, issue #118: catduckgnaf's 3 x Pro B50, Flash Next --gpus 3, GPU 2 out of memory at this copy at
+          //  14.01 of 15.13 GiB, the cache sized to leave the 0.5 GiB driver margin: memory the engine does not count.
+          //  Out of memory here gives back the cache's last piece (shrink(), as a launch that runs out does: one line
+          //  says so) and goes on; a slot given back is skipped, its expert stays uncached. Slot = keep index: the pool
+          //  was empty, P.used counted from 0)
+          const int s = order[j];
+          ze_result_t r = ZE_RESULT_SUCCESS;
+          for (;;) {
+            if (s >= P.n) break;  // (its piece given back)
+            // A pinned source holds the layer's record, not its pool's padded slot.
+            // (ARC_XFILL_OOM_TEST=N, a test: each cache's Nth copy here reports out of device memory once, as the B50's
+            //  did; the laptop's shared memory never refuses one)
+            static const int oom_test = getenv("ARC_XFILL_OOM_TEST") ? atoi(getenv("ARC_XFILL_OOM_TEST")) : 0;
+            if (oom_test > 0 && ++fill_copies_ == oom_test)
+              r = 0x70000003u;
+            else
+              r = zeCommandListAppendMemoryCopy(zrt::imm(), P.addr[s], reqs[j - b0].src, st.layers[reqs[j - b0].layer].rec,
+                                                nullptr, 0, nullptr);
+            if (r != 0x70000002u && r != 0x70000003u) break;  // (out of host / device memory: shrink and retry)
+            if (!shrink()) break;
+          }
+          if (s < P.n) ZE_CHECK(r);
+        }
         warm_bytes += reqs.size() * P.rec;
         loadp::step(what, (double)warm_bytes, fill);
       }
