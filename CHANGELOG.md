@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the contributor kit on Linux
+
+- **The contributor kit runs from any folder** (`bench/contrib_kit.sh` and `.ps1`). Started outside the package
+  folder, every run failed with "cannot open zero/kernels/gemm.cl", because the programs read their kernels under the
+  folder they start in. The kit now runs them from the package folder; relative model paths and `--out` / `-Out` still
+  mean the folder you started in, and the Windows kit returns you there.
+
 ## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
 
 - **`runz MODEL --spill-scan`** lists every kernel form the engine builds for that model on your GPU, with the bytes

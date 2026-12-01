@@ -147,12 +147,15 @@ fi
 [ -n "$MODELS" ] || { echo "give --model <a.gguf>[,<b.gguf>]: the models you run (the 27B, the 35B-A3B, Inkling 2 ...)" >&2; exit 1; }
 IFS=',' read -r -a MODEL_LIST <<< "$MODELS"
 for m in "${MODEL_LIST[@]}"; do [ -f "$m" ] || { echo "model not found: $m" >&2; exit 1; }; done
+# (each model's path made absolute: the runs start in the package folder, below)
+for i in "${!MODEL_LIST[@]}"; do m="${MODEL_LIST[$i]}"; MODEL_LIST[$i]="$(cd "$(dirname "$m")" && pwd)/$(basename "$m")"; done
 [ -x "$RUNZ" ] || { echo "bin/runz not found: build it (./build.sh runz serverz)" >&2; exit 1; }
 # (no other GPU job, a server of the user's included: gpu_guard would refuse every step, and the memory step must not
 #  stop anything it did not start)
 BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward|gemm_check' 2>/dev/null | tr '\n' ' ')
 if [ -n "$BUSY" ]; then echo "Another GPU job runs: $BUSY. Close it (a server of yours too) and start the kit again." >&2; exit 2; fi
 [ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$(date '+%Y%m%d-%H%M').txt"
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac  # (where it was started, before the cd below)
 : > "$OUT"
 HIDE_SED="$TMP/hide.sed"
 MDIRS="" MFILES=""
@@ -160,6 +163,9 @@ for m in "${MODEL_LIST[@]}"; do MDIRS="$MDIRS;$(cd "$(dirname "$m")" && pwd)"; M
 TEMPS="${TMPDIR:-}"; [ -d /tmp ] && TEMPS="$TEMPS;/tmp"; [ -d /var/tmp ] && TEMPS="$TEMPS;/var/tmp"
 HOSTS="$(hostname 2>/dev/null || uname -n);$(hostname -f 2>/dev/null)"
 build_hide "$HIDE_SED" "$MDIRS" "$ROOT" "$TEMPS" "${HOME:-}" "${USER:-$(id -un 2>/dev/null)}" "$HOSTS" "$MFILES"
+# (runz, serverz and gemm_check read their kernels from zero/kernels under the folder they start in: started from
+#  elsewhere, every run failed with "cannot open zero/kernels/gemm.cl")
+cd "$ROOT" || { echo "cannot enter $ROOT" >&2; exit 1; }
 add() {  # LINE: into the file and to the console, the names hidden; gpu_guard's lines left out
   dropped "$1" && return 0
   printf '%s\n' "$1" | hide | tee -a "$OUT"

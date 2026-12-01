@@ -182,6 +182,10 @@ if ($busy.Count) {
   exit 2
 }
 if (-not $Out) { $Out = Join-Path (Get-Location) ("inferzero-kit-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt") }
+# (the file and the models as full paths from where the kit was started: the runs start in the package folder, below,
+#  and .NET's file calls do not follow PowerShell's location)
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Model = @($Model | ForEach-Object { (Resolve-Path $_).Path })
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("inferzero-kit-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $sb = New-Object System.Text.StringBuilder
@@ -402,6 +406,9 @@ function Get-Descendants([int]$ppid) {
 }
 
 Write-Host "The kit starts a server of its own for its memory step and stops only that one."
+# (runz, serverz and gemm_check read their kernels from zero\kernels under the folder they start in: started from
+#  elsewhere, every run failed with "cannot open zero/kernels/gemm.cl"; the caller's folder comes back at the end)
+Push-Location $root
 try {
   $rel = "(not a package)"
   $pb = Join-Path $root "bin\PREBUILT.txt"
@@ -489,6 +496,7 @@ try {
   if ($hadMask) { $env:ZE_AFFINITY_MASK = $oldMask } elseif ($Device) { Remove-Item Env:ZE_AFFINITY_MASK -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText($Out, $sb.ToString().Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  Pop-Location
 }
 Write-Host ""
 Write-Host "Done. Please attach this file to the GitHub issue: $Out"
