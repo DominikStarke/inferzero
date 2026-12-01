@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
+
+- **`runz MODEL --spill-scan`** lists every kernel form the engine builds for that model on your GPU, with the bytes
+  each one spills to memory (the driver's own count; 0 is the goal), worst first, and exits without writing text. It
+  runs short passes of each kind the engine tells apart, drafting when a drafter is loaded, two conversations at once,
+  and a pass deep in the context (`--spill-depth N`, default 20,000), and names what it could not reach.
+- **The contributor kit has a step S:** the scan once with the defaults and once for each option the launcher offers
+  on your kind of PC and each best-setup row for it (18 runs on a Core Ultra 5 125H). The report lists the forms that
+  spill and which settings made them. `-Full` / `--full` adds the tuner's settings (many more runs).
+- **For developers:** `tests/test_spill_budget.ps1` (in `run_tests`) fails when a model's kernel forms on the laptop
+  spill where `tests/spill_budget.txt` says they do not, or spill more.
+
 ## 2026-12-01 (unreleased): the contributor kit proves the numbers; gemm_check in the packages
 
 - **`gemm_check` comes built in the Windows and Linux packages** (`bin\gemm_check.exe`, `bin/gemm_check`). It checks
