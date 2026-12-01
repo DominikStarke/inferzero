@@ -33,7 +33,8 @@
 #            -DepthLengths 32768,limit: only those lengths (a second look at a -Long run, with -Baseline: the other
 #            depth rows are then not GONE)
 #   dflash   base with a DFlash2 drafter (--dflash: z-lab's for the 27B, incoai's for the 35B-A3B, from the HF cache):
-#            its own hash (the verification passes' logits); "taken" when the drafter loaded
+#            must equal the mtp kind's row of the same run (verification's logits do not depend on the drafter);
+#            "taken" when the drafter loaded and drafts were made
 #   dspark   base with Inkling 2's DSpark drafter (--dspark dspark-Inkling-2-Mini-*.gguf from the HF cache): its own hash;
 #            "taken" when drafts were made
 #   npu      2,304 of the fixed prompt's ids in one chunk (the NPU takes chunks of 2,048 rows and more), 16 generated,
@@ -163,7 +164,10 @@ function Get-Runs([hashtable]$mk, [string]$kind) {
     $long = @("--tokens", ((0..99 | ForEach-Object { 3 + ($_ * 37) % 491 }) -join ","), "--chunk", "32", "--n", "16")
   }
   switch ($kind) {
-    "dflash" { if ($mk.dflash) { return , @(@{ id = "dflash"; args = $long + @("--dflash", $mk.dflash); env = @{}; expect = "-"; taken = 'DFlash2 drafter: ' }) } }
+    # (DFlash2's output must equal the MTP block's, the mtp row's of this run: verification's logits do not depend on
+    #  the drafter (2026-12-01: the 27B and the 35B-A3B equal, with 11 and 12 drafts); taken when DFlash2 loaded and
+    #  drafts were made, not on its load line alone; the Researcher's review)
+    "dflash" { if ($mk.dflash) { return , @(@{ id = "dflash"; args = $long + @("--dflash", $mk.dflash); env = @{}; expect = "mtp"; taken = '(?s)DFlash2 drafter: .*MTP: [1-9][0-9]* drafts' }) } }
     "dspark" { if ($mk.dspark) { return , @(@{ id = "dspark"; args = $long + @("--dspark", $mk.dspark); env = @{}; expect = "-"; taken = 'MTP: [1-9][0-9]* drafts' }) } }
     # (the NPU takes chunks of 2,048 rows and more only: the fixed prompt's ~1,100 tokens in chunks of 512 set it up
     #  and never ran it, a row equal to base that proved nothing (2026-12-01). So 2,304 of the prompt's ids, made as a
@@ -383,11 +387,13 @@ try {
 foreach ($m in $Models) {
   $mk = Get-ModelKind $m
   $baseHash = ""
+  $mtpHash = ""
   $baseLog = ""
   $depthHash = @{}
   $depthGib = @{}  # (each one-GPU depth run's GPU buffers, GiB)
   # (base first: the kinds that must equal it compare with this run's)
-  $order = @("base") + @($Kinds | Where-Object { $_ -ne "base" })
+  # (in the kinds' own order whatever -Kinds says: mtp before dflash, which must equal it)
+  $order = @("base") + @($allKinds | Where-Object { $_ -ne "base" -and $Kinds -contains $_ })
   foreach ($k in $order) {
     if ($k -eq "base" -and $Kinds -notcontains "base" -and -not ($Kinds | Where-Object { @("host", "layer", "fusion") -contains $_ })) { continue }
     foreach ($r in (Get-Runs $mk $k)) {
@@ -481,12 +487,17 @@ foreach ($m in $Models) {
         if (-not $hash -or $code -ne 0 -or $gen -lt 0) { $status = "ERROR" }
         elseif ($gen -lt $want) { $status = "SHORT" }
         elseif ($r.expect -eq "base") { $status = $(if ($hash -eq $baseHash) { "ok" } else { "DIFFERS" }) }
+        elseif ($r.expect -eq "mtp") {
+          # (the mtp row of this run, when it ran: else recorded, compared with the baseline only)
+          if ($mtpHash) { $status = $(if ($hash -eq $mtpHash) { "ok" } else { "DIFFERS" }) } else { $note = "no mtp row in this run to equal" }
+        }
         elseif ($r.expect -like "depth *") {
           # (a split at depth that must equal the same length on one GPU)
           $status = $(if ($depthHash.ContainsKey($r.expect) -and $hash -eq $depthHash[$r.expect]) { "ok" } else { "DIFFERS" })
         }
       }
       if ($r.id -eq "base" -and $status -ne "ERROR") { $baseHash = $hash }
+      if ($r.id -eq "mtp" -and $status -ne "ERROR") { $mtpHash = $hash }
       if ($r.id -like "depth *" -and $r.expect -eq "-" -and $status -ne "ERROR") { $depthHash[$r.id] = $hash }
       if ($r.id -match '^depth \d+$' -and $o -match 'GPU buffers ([\d.]+) GiB') { $depthGib[$r.id] = [double]$Matches[1] }
       $key = $mk.name + "|" + $r.id

@@ -214,6 +214,9 @@ if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
 function Invoke-Proof([string]$m) {
   Add-Line ""
   Add-Line "## P. proof: the golden prompts' logits (tests\gemm_golden.ps1's base and short) and gemm_check --quick"
+  # (the ARC_* / INFERZERO_* switches are cleared for every run, as golden clears them; the driver's own variables
+  #  stay as set, so their names head the proof: a hash unlike the reference may come from one of them)
+  if ($rtVars.Count) { Add-Line "(driver variables set, not cleared: $($rtVars -join ' '); a hash unlike golden's may come from them)" }
   $prompt = Join-Path $root "tests\gemm_golden_prompt.txt"
   $eap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"

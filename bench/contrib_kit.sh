@@ -209,6 +209,9 @@ proof() {  # MODEL
   local m="$1" id o code gen dump tsv gc="$ROOT/bin/gemm_check"
   add ""
   add "## P. proof: the golden prompts' logits (tests/gemm_golden.ps1's base and short) and gemm_check --quick"
+  # (the ARC_* / INFERZERO_* switches are cleared for every run, as golden clears them; the driver's own variables
+  #  stay as set, so their names head the proof: a hash unlike the reference may come from one of them)
+  [ -n "$RTVARS" ] && add "(driver variables set, not cleared: ${RTVARS% }; a hash unlike golden's may come from them)"
   for id in base short; do
     dump="$TMP/logits-$id.bin"
     rm -f "$dump"
