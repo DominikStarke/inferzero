@@ -337,7 +337,9 @@ pc_kind() {  # A_OUTPUT: the kind of the GPU the runs use, then after a tab wher
   local id integ=0 w fns
   fns=$(sed -n '/^sw_kind_for_id() {/,/^}/p; /^sw_pc_kinds() {/,/^}/p' "$ROOT/zero-launcher.sh")
   id=$(printf '%s\n' "$1" | sed -n -E 's/.*PCI id 0x([0-9a-fA-F]{4}).*/\1/p' | head -1)
-  printf '%s\n' "$1" | grep -q 'OpenCL Graphics (integrated)' && integ=1
+  # (the platform runz chose, the quoted one: the line's "platforms: ..." lists every platform, an iGPU's too when the
+  #  run is on a discrete card)
+  printf '%s\n' "$1" | grep -q 'platform "Intel(R) OpenCL Graphics (integrated)"' && integ=1
   if [ -n "$id" ]; then
     w=$(bash -c "$fns"$'\n'"sw_kind_for_id $id $integ" 2>/dev/null || true)
     if [ -n "$w" ]; then printf '%s\tthe GPU the runs use, PCI id 0x%s' "$w" "$id"; return 0; fi
