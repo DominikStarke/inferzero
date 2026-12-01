@@ -185,7 +185,8 @@ __kernel void ink_ctrl_fused(__global float* x, __global const float* Wf, __glob
 // rows' lo values and the outputs' Wf / Wg rows staged in local memory once and reused by the 16 x 16 work-items. Each
 // output's two sums over k = 0 .. K - 1 in the same order with the same operands (wf[k] * lo[k]), then the same update:
 // the same values as ink_ctrl_fused, bit for bit. K <= 64 (the controllers' rank). grid (E rounded up to 16, T rounded up
-// to 16), local (16, 16). Registers: a few floats; local 3 x 16 x 65 floats (12.5 KB). UNTESTED HERE: built only
+// to 16), local (16, 16). Registers: a few floats; local 3 x 16 x 65 floats (12.5 KB). Run on the laptop's 125H,
+// 2026-12-01: bit for bit (engine_inkling.h ARC_INK_CTRL_TILE)
 __kernel void ink_ctrl_fused_t(__global float* x, __global const float* Wf, __global const float* Wg,
                                __global const float* lo, __global const float* m, int moff, int mstride, int E, int K,
                                int T) {

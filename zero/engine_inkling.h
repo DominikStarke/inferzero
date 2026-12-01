@@ -821,8 +821,12 @@
       // (I2 step 1: gain, forget and apply in one launch where both are f32, the rank-64 matrices)
       int KR = L.ctrl_gain[c].K;
       // (2026-11-29: prompt chunks (more than 8 rows) through the tiled form, ink_ctrl_fused_t: the same values bit for
-      //  bit, the weights and lo rows staged in local memory; opt-in, ARC_INK_CTRL_TILE=1, until a hash check. UNTESTED HERE)
-      static const bool tile = getenv("ARC_INK_CTRL_TILE") && atoi(getenv("ARC_INK_CTRL_TILE")) != 0;
+      //  bit, the weights and lo rows staged in local memory. ARC_INK_CTRL_TILE: on by default on an integrated GPU,
+      //  2026-12-01 (the laptop's 125H, Inkling 2 Mini UD-IQ4_XS: golden base / short bit for bit; the controller 986 ->
+      //  272 ms of a 512-token prompt's GPU time, pp512 102 -> 120 tok/s); =0 off; =1 on discrete cards too, not
+      //  measured there yet)
+      static const int tile_env = getenv("ARC_INK_CTRL_TILE") ? (atoi(getenv("ARC_INK_CTRL_TILE")) != 0 ? 1 : 0) : -1;
+      const bool tile = tile_env == 1 || (tile_env < 0 && zrt::integrated());
       if (tile && T > 8 && KR <= 64) {
         cl_kernel kt = ink_k("ink_ctrl_fused_t");
         set_args(kt, 0, x, L.ctrl_forget[c].f, L.ctrl_gain[c].f, ink_lo_, ink_msgs_, moff, mst, EE, KR, TT);
