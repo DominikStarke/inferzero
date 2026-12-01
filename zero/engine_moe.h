@@ -218,18 +218,16 @@
     // (ARC_MOE_GEMM_PAD: gate / up alone through decode + GEMM, padded experts; their down stays on moe_rg, rg_down)
     const bool use_gemm_gu = use_gemm || (!use_rg && moe_group_ > 0 && Fp != F && moe_gemm_gu_layer_ok(L) && !tp_moe() &&
                                           !hp.ds41 && tm == 16 && T >= gemm_min);
-    // (ARC_MOE_GU2=1, opt-in, 2026-11-29: the per-tile kernels' tiles in passes over K, the gate's sums then the up's,
-    //  GU_MC slots a pass (ARC_MOE_GU_MC, default 4): spill-free in 128 registers on mtl / arl-h / dg2 / bmg, ocloc
-    //  26.40, where one pass spilled up to 166 scratch messages on Xe-LPG; meant bit-identical. UNTESTED HERE: built,
-    //  not run. The kernel ignores it for Q2F and the TM 1 vector-decoder form)
-    // (the user, 2026-11-24, "Yes, generation only": by default on an integrated GPU for T <= 8, generation and small
-    //  chunks, where the laptop measured Inkling UD-IQ4_XS's tg16 8.77 -> 9.87 tok/s; the prompt tiles stay the single
-    //  pass, which spills but measured fastest there (pp512 88.5 against 72.2 with GU2, 79.0 at 256 registers).
-    //  ARC_MOE_GU2=0 off, =1 everywhere. Meant bit-identical: the --dump-logits check before main)
+    // (ARC_MOE_GU2, 2026-11-29: the per-tile kernels' tiles in passes over K, the gate's sums then the up's, GU_MC slots
+    //  a pass (ARC_MOE_GU_MC, default 4); ocloc 26.40 builds it spill-free in 128 registers on mtl / arl-h / dg2 / bmg,
+    //  where one pass spilled up to 166 scratch messages on Xe-LPG. Q2F ignores it)
+    // (by default on an integrated GPU for T <= 8 (the user, 2026-11-24, "generation only"); =0 off, =1 every chunk.
+    //  Measured on the laptop's 125H, 2026-12-01: bit-identical (golden base / short on the 4B, 35B-A3B and Inkling,
+    //  off / default / =1), no speed change (Inkling tg128 9.00 / 9.05 off and on, the 35B 22.0 / 21.9, pp512 alike),
+    //  the spilling kernel forms 9 -> 5 (35B) and 14 -> 5 (Inkling), the TM 1 generation form among them. Kept on by
+    //  default for the spill gate; the other iGPUs' speed with it is not measured yet)
     static const int gu2_env = getenv("ARC_MOE_GU2") ? (atoi(getenv("ARC_MOE_GU2")) != 0 ? 1 : 0) : -1;
     const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && zrt::integrated() && T <= 8);
-    // (built per call, not a static string: the laptop's run of 2026-11-24 22:02 said the line below, yet every
-    //  moe_gateup_q / moe_down_q it built had no -DGU_TWO in its options; the cause not found by reading)
     static const int gu_mc_env = getenv("ARC_MOE_GU_MC") ? gu_mc_pow2(atoi(getenv("ARC_MOE_GU_MC"))) : 0;
     std::string gu2_def;
     if (gu2_on) {
@@ -283,8 +281,10 @@
                                 "-DMOE_Q -DQT=" + std::to_string(L.ex_type[0]) + " -DGROWS=" + std::to_string(grows) +
                                 " -DTM=" + std::to_string(tm) + xdef + hld + q2fd + (asct ? " -DASCT" : "") + ds_swi_defs() +
                                 nvd(L.ex_type[0]);
-      static bool gopts_said = false;  // (ARC_MOE_GU2: the first tile build's options, to see -DGU_TWO in them)
-      if (gu2_on && tm > 1 && !gopts_said && (gopts_said = true))
+      // (the first tile build's options with ARC_GEMM_PLAN=1 only: -DGU_TWO in them)
+      static const bool plan_on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;
+      static bool gopts_said = false;
+      if (plan_on && gu2_on && tm > 1 && !gopts_said && (gopts_said = true))
         zlog::eprintf("inferzero: ARC_MOE_GU2: moe_gateup_q built with %s\n", gopts.c_str());
       cl_kernel k = kernel("decode", gopts, "moe_gateup_q");
       int M = Mp, K = E, FF = F;
@@ -324,8 +324,9 @@
       static const int gr_dn_s = getenv("ARC_MOE_GR_DN_S") ? std::clamp(atoi(getenv("ARC_MOE_GR_DN_S")), 1, 8) : 4;
       const int grows = T == 1 ? gr_dn : T <= 8 ? gr_dn_s : 1;
       // (two passes fused: the 256-register file, as gate / up; with 128 the sums spilled, ocloc: 28-61 scratch messages)
-      // (ARC_MOE_GRF=256, 2026-11-29: the prompt tiles (TM 8 / 16) at 256 too, as gate / up already take it; ocloc 26.40:
-      //  the single-pass form spills nothing at 256 on mtl / arl-h / dg2 / bmg-g21 / bmg-g31; generation's forms stay 128)
+      // (ARC_MOE_GRF=256, 2026-11-29: the down projection's prompt tiles (TM 8 / 16) at 256 too, as gate / up already take
+      //  it; ocloc 26.40: the single-pass form spills nothing at 256 on mtl / arl-h / dg2 / bmg-g21 / bmg-g31;
+      //  generation's forms stay 128. Before, ARC_MOE_GRF=256 changed gate / up alone: CHANGELOG 2026-12-01)
       static const std::string dn_grf_env = grf_env("ARC_MOE_GRF");
       cl_kernel k = kernel("decode", (q2f ? std::string("-cl-intel-256-GRF-per-thread ") : tm >= 8 ? dn_grf_env : std::string()) + "-DMOE_Q -DQT=" +
                                          std::to_string(L.ex_type[2]) + " -DGROWS=" + std::to_string(grows) +
