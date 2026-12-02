@@ -91,7 +91,8 @@ bool gemm_run(const gemm::GemmOp& op) {
       return op.fused ? xw_gu_matmul(*op.w, *op.w2, op.Mp, op.C, op.ldc, op.act32)
                       : gemv_gu(*op.w, *op.w2, op.Mp, op.C, *op.from);
     case gemm::OpKind::Experts:
-    case gemm::OpKind::F32: {
+    case gemm::OpKind::F32:
+    case gemm::OpKind::F16: {
       // (a route this GPU kind's catalog does not list: the catalog is missing a branch of today's code; said once
       //  per route, the product runs as it is)
       const int ri = (int)op.route;
