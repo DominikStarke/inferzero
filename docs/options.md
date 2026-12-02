@@ -158,7 +158,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Output:** the same, bit for bit.
 - **Measured:** bit for bit against one GPU (ARC_TP_SIM, the 4B and 27B, 2 and 3 GPUs); an A770 pair not measured yet.
 - **Note:** needs --gpus 2 or more; Qwen dense only; no --mtp, images, saved prompts or sessions yet.
-- **Works with:** needs `--gpus 2` or more; not with Multi-GPU sums; not with Attention: sparse (on) or full (off).
+- **Works with:** needs `--gpus 2` or more; not with Multi-GPU sums; not with Attention: sparse (on) or full (off); not with Attention by kv-head (3+ GPUs).
 - **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.
 
 ## Attention: sparse (on) or full (off) (`ARC_QSA=1`)
@@ -202,4 +202,15 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Cost:** RAM the OS file cache uses (pageable).
 - **Output:** the same, bit for bit.
 - **Measured:** 4 Pro B60s, DeepSeek-V4.1-Flash Q8_K_XL: an 8K prompt 63-64 -> 96 tok/s, generation 16.3-16.5 -> 15.8-15.9 (manoreken2, PR #100); 2 A770s with the 35B, whose experts fit the cards and the RAM tier: no gain (hansong80).
+- **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.
+
+## Attention by kv-head (3+ GPUs) (`ARC_TP_ATT_KVSPLIT=1`)
+
+- **What it does:** A MoE model split by tensors over more GPUs than it has kv-heads (the 35B-A3B over 3): the attention on the first GPUs, one kv-head each; the others skip it.
+- **Default:** off.
+- **Best for:** multi-gpu.
+- **Cost:** none (about 0.57 GiB less on each GPU).
+- **Output:** slightly different, checked against f32 (KL).
+- **Measured:** 3 Pro B50s, the 35B-A3B: 64K prompt +11 %, 4K prompt -3.5 %; the same top token 97.8 % (catduckgnaf, #112).
+- **Works with:** needs `--gpus 2` or more; not with Multi-GPU by layers.
 - **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.

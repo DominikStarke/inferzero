@@ -100,6 +100,7 @@ model_path() { return 1; }
 OPTC=(); GPUS=1; SW_PC="igpu-xe-lpg"; bad=0
 TUI_KEYS=(); for e in "${CATALOG[@]}"; do TUI_KEYS+=("${e%%|*}"); done
 for ((s = 0; s < ${#TUI_KEYS[@]}; s++)); do
+  for TUI_ADV in 0 1; do  # (the summary with Advanced closed, every option with it open)
   for na in 0 1; do
     for h in 20 24; do  # (and within the terminal's height, the focus on the last option: the list scrolls)
       TUI_SEL=$s TUI_FOC=99 TUI_PANE=opts TUI_SHOWNA=$na TUI_H=$h TUI_OFF=0; n=0
@@ -108,10 +109,12 @@ for ((s = 0; s < ${#TUI_KEYS[@]}; s++)); do
         n=$((n + 1))
         [ ${#l} -le 80 ] || { bad=1; echo "  ${TUI_KEYS[$s]}: a line of ${#l} columns: $l"; }
       done < <(tui_draw)
-      [ $n -le $h ] || { bad=1; echo "  ${TUI_KEYS[$s]}: $n lines for a $h-row terminal (all shown: $na)"; }
+      [ $n -le $h ] || { bad=1; echo "  ${TUI_KEYS[$s]}: $n lines for a $h-row terminal (all shown: $na, advanced $TUI_ADV)"; }
     done
   done
+  done
 done
+TUI_ADV=0
 unset -f model_path; source "$root/zero-launcher.sh"
 [ $bad = 0 ]; ok $? "menu within 80 columns and the terminal's height"
 # 16b. a greyed option is not passed: Copy drafting chosen, the 27B started with Drafting off; on with Drafting on
@@ -125,11 +128,33 @@ ok $? "greyed option left out ($a | $b)"
 cat_load; OPTC=(); GPUS=1; SW_PC=""; TUI_SHOWNA=0; TUI_NA_SET=1
 TUI_KEYS=(); for e in "${CATALOG[@]}"; do TUI_KEYS+=("${e%%|*}"); done
 for ((s = 0; s < ${#TUI_KEYS[@]}; s++)); do [ "${TUI_KEYS[$s]}" = 27b ] && TUI_SEL=$s; done
-k=27b; unset 'TUI_DRAFT[27b]'; tui_state $k; tui_items $k; before=("${TUI_ITEMS[@]}"); last=${TUI_ITEMS[$((${#TUI_ITEMS[@]} - 2))]}
-TUI_FOC=$((${#TUI_ITEMS[@]} - 2)); TUI_DRAFT[$k]=off; tui_keep_focus "$last"; after=("${TUI_ITEMS[@]}")
+TUI_ADV=1  # (the options are under Advanced since the two levels, 2026-12-03)
+k=27b; unset 'TUI_DRAFT[27b]'; tui_state $k; tui_items $k; before=("${TUI_ITEMS[@]}"); last=${TUI_ITEMS[$((${#TUI_ITEMS[@]} - 6))]}
+TUI_FOC=$((${#TUI_ITEMS[@]} - 6)); TUI_DRAFT[$k]=off; tui_keep_focus "$last"; after=("${TUI_ITEMS[@]}")
 [ "${TUI_ITEMS[$TUI_FOC]}" = "$last" ] && [ ${#after[@]} -le ${#before[@]} ]
 ok $? "the focus follows the option after a toggle (${#before[@]} -> ${#after[@]} items, on $last)"
-unset 'TUI_DRAFT[27b]'; TUI_NA_SET=0
+unset 'TUI_DRAFT[27b]'; TUI_NA_SET=0; TUI_ADV=0
+# 16b3. the two levels (the user, 2026-12-03): Advanced closed, the summary and Advanced alone, the focus on Advanced;
+#       Space there opens every option (Advanced first, the start's values last); Space again closes it
+k=27b; tui_state $k; tui_items $k; a="${TUI_ITEMS[*]}"
+TUI_PANE=opts; TUI_FOC=0; tui_draw > /dev/null; f1=${TUI_ITEMS[$TUI_FOC]}
+tui_toggle; tui_keep_focus adv; b="${TUI_ITEMS[*]}"; f2=${TUI_ITEMS[$TUI_FOC]}
+tui_toggle; tui_keep_focus adv; c="${TUI_ITEMS[*]}"
+[ "$a" = "s_gpu s_ctx s_mem s_pick adv" ] && [ "$f1" = adv ] && [[ "$b" == "adv draft img"* ]] && [[ "$b" == *"ctx budget api gpus"* ]] &&
+  [ "$f2" = adv ] && [ "$c" = "$a" ] && [ "$TUI_ADV" = 0 ]
+ok $? "two levels: summary, then Advanced ($a | $b)"
+# 16b4. the start's values from the menu: Decoded weights kept off -> --budget 0 in place of options.json's budget;
+#       Context steps; API only; --gpu-order -> ARC_GPU_ORDER
+cat_load; OPTC=(); OPTC[budget]=12; GPUS=1; SW_PC=""; PORT=8090; HOST=""; EXTRA=(); SEL_DRAFT=off; TUI_ADV=1
+TUI_FOC=0; tui_items 27b; for i in "${!TUI_ITEMS[@]}"; do [ "${TUI_ITEMS[$i]}" = budget ] && TUI_FOC=$i; done; BUDGET=""; tui_toggle
+for i in "${!TUI_ITEMS[@]}"; do [ "${TUI_ITEMS[$i]}" = ctx ] && TUI_FOC=$i; done; CTX=""; tui_toggle
+for i in "${!TUI_ITEMS[@]}"; do [ "${TUI_ITEMS[$i]}" = api ] && TUI_FOC=$i; done; API_ONLY=0; tui_toggle
+GPU_ORDER=1,0; server_cmd /m.gguf 0; a="${CMD[*]}"; e="${OPT_ENV[*]}"
+BUDGET=""; server_cmd /m.gguf 0; b="${CMD[*]}"
+[[ "$a" == *"--budget 0"* ]] && [[ "$a" != *"--budget 12"* ]] && [[ "$a" == *"--ctx 32768"* ]] && [[ "$a" == *"--no-webui"* ]] &&
+  [[ "$e" == *"ARC_GPU_ORDER=1,0"* ]] && [[ "$b" == *"--budget 12"* ]] && [[ "$b" != *"--budget 0"* ]]
+ok $? "the menu's values reach the server ($a | $e)"
+OPTC=(); BUDGET=""; CTX=""; API_ONLY=0; GPU_ORDER=""; SEL_DRAFT=""; TUI_ADV=0; TUI_PANE=models
 # 16c. #39: arguments after -- that give --ctx / --think-budget / --session-cache-gb replace the launcher's own;
 #      without them the launcher's defaults stay
 cat_load; OPTC=(); GPUS=1; SW_PC=""; PORT=8090; HOST=""; SEL_DRAFT=off

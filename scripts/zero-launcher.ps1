@@ -346,7 +346,10 @@ $draftBox = New-Combo @("1", "2", "3", "4", "5", "6", "7") 60
 $thinkBox = New-Num -1 262144 8192 0 80  # (-1: no limit, serverz's own default)
 $imgMinBox = New-Num 0 16384 0 0 70
 $imgMaxBox = New-Num 0 16384 0 0 70
-$budgetBox = New-Num 0 64 0 1 70
+# (the decoded weights kept: automatic (the memory plan's choice, no flag), off (-BudgetGb 0: decoded just in time,
+#  no RAM / VRAM kept for them, slower prompts), or a number of GiB; the launcher pass, 2026-12-03: 0 used to mean
+#  automatic here, so the copy could not be turned off from the window)
+$budgetBox = New-EditCombo @("automatic", "off", "4", "8", "12", "16", "24") 100
 $sessBox = New-Num 0 512 0 0 70
 $sessDirBox = New-Text 170
 $prefixBox = New-Num 0 512 8 0 70
@@ -359,6 +362,8 @@ $noMtpChk = New-Check "no speculative decoding"
 $visionBox = New-Combo @("on", "off") 60
 $slotsBox = New-Num 1 8 1 0 60
 $gpusBox = New-Num 1 8 1 0 60
+$gpuOrderBox = New-Text 90  # (-GpuOrder: ARC_GPU_ORDER, #120; empty: measured from the links)
+$tsplitBox = New-Text 90    # (-TensorSplit: each GPU's share of the layers, with Split by layers)
 $npuBox = New-Combo @("off", "on") 60
 $noStreamChk = New-Check "every expert on the GPU (no SSD reads, smaller context)"
 $preciseChk = New-Check "precise mode (Flash Next, on by default; off: the fast mode, prompts ~1.7x as fast, less exact; AutoRound: always)"
@@ -445,6 +450,20 @@ $script:swFilling = $false
 $modelHead = New-Label "Select a model" $true
 $modelHead.Font = Font 11 "Regular" $uiHead; $modelHead.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 4), (S 3), (S 6))
 Add-Span $modelHead
+# ---- two levels (the user, 2026-12-03, plan item 3): the main path asks only for the model and picks the rest; this
+# plain summary says what Start will do (the GPU, the context, the memory and the RAM kept for faster prompts), and
+# once the server runs, where to open the chat and the API's address. Every other choice is under Advanced, closed
+$sumLbl = New-Label ""; $sumLbl.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 2), (S 3), (S 4))
+$sumLbl.AccessibleName = "What Start will do"
+Add-Span $sumLbl
+$runLbl = New-Label ""; $runLbl.ForeColor = $Pal.ok; $runLbl.Visible = $false
+$runLbl.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 2), (S 3), (S 4))
+Add-Span $runLbl
+$script:gpuNames = @(); try { $script:gpuNames = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "Intel" } | ForEach-Object { ("$($_.Name)" -replace '\((R|TM)\)', '').Trim() }) } catch {}
+$advChk = New-Check "Advanced: every other option"
+$tips.SetToolTip($advChk, "Drafting, images, speed and accuracy, the context and memory, decoded weights kept, port, network, API only, GPUs and split, presets, speech to text, logging")
+$advChk.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 10), (S 3), (S 4))
+Add-Span $advChk
 # the tip of the switch under the mouse or with the keyboard focus, under the switches (the tooltip has it too)
 # (a fixed three lines, cut with an ellipsis: a long tip pushed the rest of the panel down; the tooltip has it all)
 $tipLbl = New-Label ""; $tipLbl.ForeColor = $Pal.sub; $tipLbl.AutoSize = $false; $tipLbl.AutoEllipsis = $true
@@ -498,17 +517,17 @@ function Set-Choices($panel, $items, [string]$sel, [bool]$enabled, [string]$tip)
 }
 function New-Reason { $r = New-Label ""; $r.ForeColor = $Pal.sub; $r }
 $draftPanel = New-Choice "Drafting"; $draftWhy = New-Reason
-$draftRow = Add-Opt "Drafting" $draftPanel; [void]$draftRow.Controls.Add($draftWhy)
+$draftRow = Add-Opt "Drafting" $draftPanel -Advanced; [void]$draftRow.Controls.Add($draftWhy)
 [void]$draftRow.Controls.Add((New-InfoMark "Drafting: small, fast guesses of the next tokens, each checked by the model itself, so the text stays the same and comes faster. MTP: the model's own draft block (a Gemma drafter on Gemma). DFlash2: a separate drafter, found next to the model. MTP + DFlash2: both, picked per step. DSpark: Inkling 2's drafter (dspark-*.gguf, found next to the model), for answers at temperature 0."))
 $imgChk = New-Check "on"; $imgWhy = New-Reason
-$imgRow = Add-Opt "Images" $imgChk; [void]$imgRow.Controls.Add($imgWhy)
+$imgRow = Add-Opt "Images" $imgChk -Advanced; [void]$imgRow.Controls.Add($imgWhy)
 [void]$imgRow.Controls.Add((New-InfoMark "Images (and audio on Gemma E4B): the model's image encoder is loaded, which takes GPU memory from the context. Off: a longer context."))
 $attnPanel = New-Choice "Attention"; $attnWhy = New-Reason
-$attnRow = Add-Opt "Attention" $attnPanel; [void]$attnRow.Controls.Add($attnWhy)
+$attnRow = Add-Opt "Attention" $attnPanel -Advanced; [void]$attnRow.Controls.Add($attnWhy)
 $mgPanel = New-Choice "Multi-GPU"; $mgWhy = New-Reason
-$mgRow = Add-Opt "Multi-GPU" $mgPanel; [void]$mgRow.Controls.Add($mgWhy)
+$mgRow = Add-Opt "Multi-GPU" $mgPanel -Advanced; [void]$mgRow.Controls.Add($mgWhy)
 [void]$mgRow.Controls.Add((New-InfoMark "Multi-GPU: one model over several cards. Split by tensors: each GPU holds a share of every layer (the default). Split by layers: each GPU holds a range of the layers, for cards of different kinds or slow links."))
-Add-Span (New-Head "Speed and accuracy")
+Add-Span (New-Head "Speed and accuracy") -Advanced
 # one row a switch: its check box (three states when the engine picks the default: the square is "automatic"),
 # the reason when it does not apply, and (i)
 $script:swRows = [ordered]@{}
@@ -527,19 +546,21 @@ function Add-SwRow($o, [switch]$Advanced) {
   [void]$row.Controls.Add($cb); [void]$row.Controls.Add($why); [void]$row.Controls.Add((New-InfoMark $tip))
   $cb.Add_CheckStateChanged({ param($s) if (-not $script:swFilling) { Set-Switch $s.Tag $s.CheckState } })
   Add-Span $row
-  $script:swRows[$o.id] = @{ box = $cb; why = $why; row = $o; auto = $auto; panel = $row; adv = [bool]$Advanced }
+  # (every switch is under Advanced since the two levels, 2026-12-03: shown with it, by Update-Switches' rule)
+  $script:swRows[$o.id] = @{ box = $cb; why = $why; row = $o; auto = $auto; panel = $row; adv = $true }
 }
 foreach ($o in $script:catalog) {
   if ((Test-SwValue $o) -or @(Get-SwChoices $o).Count -or $o.id -eq "split_layer") { continue }  # (fields and groups of their own)
-  if ($script:advSw -contains $o.id) { continue }  # (added under Advanced below)
-  Add-SwRow $o
+  if ($script:advSw -contains $o.id) { continue }  # (added further down)
+  Add-SwRow $o -Advanced
 }
-$naChk = New-Check ""; $naChk.ForeColor = $Pal.sub
+# (not in advRows: shown only with Advanced open and when some switch does not apply, Update-Switches / Show-Advanced)
+$naChk = New-Check ""; $naChk.ForeColor = $Pal.sub; $script:naCount = 0
 $naChk.Add_CheckedChanged({ Update-Switches })
 Add-Span $naChk
-Add-Span $tipLbl
+Add-Span $tipLbl -Advanced
 $opt.Add_Resize({ Fit-Rows })
-[void](Add-Opt "Context (tokens)" $ctxBox "auto: the largest that fits")
+[void](Add-Opt "Context (tokens)" $ctxBox "auto: the largest that fits; a larger number keeps the weights in RAM or decodes them just in time to make room (the start line says which)" -Advanced)
 # the fit bar: weights, context and buffers against this GPU's memory (amber above 90 %, red when it will not fit),
 # with the parts or the reason under it
 $fitBar = New-Object System.Windows.Forms.Panel
@@ -566,15 +587,12 @@ $fitLbl = New-Label ""
 $fitBox = New-Object System.Windows.Forms.FlowLayoutPanel; $fitBox.AutoSize = $true; $fitBox.FlowDirection = "TopDown"; $fitBox.WrapContents = $false
 $fitBox.Margin = New-Object System.Windows.Forms.Padding(0)
 [void]$fitBox.Controls.Add($fitBar); [void]$fitBox.Controls.Add($fitLbl)
-[void](Add-Opt "GPU memory" $fitBox)
+[void](Add-Opt "GPU memory" $fitBox -Advanced)
 # what was changed from the defaults, with Reset
 $chgLbl = New-Label "nothing"; $chgLbl.ForeColor = $Pal.sub; $chgLbl.MaximumSize = New-Object System.Drawing.Size((S 440), 0)
 $resetBtn = New-Button "Reset" 70
 $resetBtn.AccessibleName = "Reset the switches to the defaults"
-$chgRow = Add-Opt "Changed from the defaults" $chgLbl; [void]$chgRow.Controls.Add($resetBtn)
-$advChk = New-Check "Advanced (speed or context, port, network, slots, presets, speech, ...)"
-$advChk.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 12), (S 3), (S 4))
-Add-Span $advChk
+$chgRow = Add-Opt "Changed from the defaults" $chgLbl -Advanced; [void]$chgRow.Controls.Add($resetBtn)
 
 # ---- Advanced: every other server option zero-server.ps1 passes on. Each field shows what the server picks for the
 # selected model; a field you change turns yellow and is passed on (the others are left to the server)
@@ -608,13 +626,15 @@ Update-Api
 [void](Add-Opt "API address" $apiPanel "for other apps; API key: anything; model: the id in the list" -Advanced)
 [void](Add-Opt "Conversations at once" $slotsBox "-Slots: each its own KV cache; the context is shared out (auto)" -Advanced)
 [void](Add-Opt "GPUs (one model split)" $gpusBox "-Gpus: the cards a split model uses (Multi-GPU above sets it)" -Advanced)
+[void](Add-Opt "GPU order" $gpuOrderBox "a split's cards, GPU 0 first, by the driver's numbers (e.g. 1,0); empty = measured: the best-linked card first" -Advanced)
+[void](Add-Opt "Layer shares" $tsplitBox "with Split by layers: each GPU's share of the layers, GPU 0 first (e.g. 3,1); empty = equal" -Advanced)
 foreach ($id in $script:advSw) { $o = Get-SwRow $script:catalog $id; if ($o) { Add-SwRow $o -Advanced } }
-[void](Add-Opt "Decoded weights kept (GB)" $budgetBox "0 = chosen with the context" -Advanced)
+[void](Add-Opt "Decoded weights kept (GB)" $budgetBox "automatic: as much as fits beside the context; off: none kept (less RAM, slower prompts); or a number of GB" -Advanced)
 [void](Add-Opt "MTP drafts per step" $draftBox -Advanced)
 [void](Add-Opt "Thinking budget (tokens)" $thinkBox "-1 = no limit" -Advanced)
 [void](Add-Opt "Session cache (GB on disk)" $sessBox "whole conversations, kept when switching sessions; all models together (default 8); 0 = off" -Advanced)
 [void](Add-Opt "NPU" $npuBox "part of each prompt chunk on the NPU (27B, Gemma 12B); kept on a restart" -Advanced)
-[void](Add-Opt "Prompt chunk" $chunkBox "smaller = more context, slower prompts" -Advanced)
+[void](Add-Opt "Prompt chunk" $chunkBox "auto: the server's choice (Inkling 2 on an integrated GPU: 4,096, the start line says it; 512 = the old per-tile path); smaller = more context, slower prompts" -Advanced)
 [void](Add-Opt "Image tokens min / max" $imgMinBox -Advanced)
 [void](Add-Opt "" $imgMaxBox -Advanced)
 [void](Add-Opt "Session cache folder" $sessDirBox "empty = %USERPROFILE%\.inferzero\zero\sessions" -Advanced)
@@ -646,7 +666,7 @@ Add-Span (New-Head "Speech to text") -Advanced
 foreach ($tp in @(@($noSwapChk, "zero-server -NoSwap (serverz --no-swap)"), @($noStreamChk, "zero-server -NoStream (serverz --no-stream)"),
     @($keepThinkChk, "zero-server -PreserveThinking"), @($netChk, "zero-server -ListenHost 0.0.0.0 (serverz --host 0.0.0.0)"),
     @($whisperBox, "zero-server -Whisper"), @($asrBox, "zero-server -Asr"), @($draftBox, "zero-server -MtpDrafts (serverz --mtp-drafts)"),
-    @($budgetBox, "zero-server -BudgetGb (serverz --budget): decoded W8 weights kept on the GPU"))) {
+    @($budgetBox, "zero-server -BudgetGb (serverz --budget): decoded W8 weights kept in GPU memory (system RAM on an integrated GPU) to make prompts faster; off = -BudgetGb 0"))) {
   $tips.SetToolTip($tp[0], $tp[1])
 }
 # (ticked: the addresses other computers use, and that anyone on the network can use it; the API box and the page keep
@@ -672,7 +692,10 @@ function Show-Advanced([bool]$on) {
   $opt.SuspendLayout(); foreach ($r in $script:advRows) { $r[0].Visible = $on; $r[1].Visible = $on }
   # (the switches under Advanced: shown with it, unless they do not apply here, Update-Switches' rule)
   foreach ($r in $script:swRows.Values) { if ($r.adv) { $r.panel.Visible = $on -and ($r.box.Enabled -or $naChk.Checked) } }
+  $naChk.Visible = $on -and $script:naCount -gt 0
   $opt.ResumeLayout()
+  # (the scroll range again: a TableLayoutPanel kept the open range with Advanced closed, a long empty scroll)
+  $opt.AutoScroll = $false; $opt.AutoScroll = $true
 }
 $advChk.Add_CheckedChanged({ Show-Advanced $advChk.Checked })
 Show-Advanced $false
@@ -690,7 +713,7 @@ $fields = [ordered]@{
   preserve_think = $keepThinkChk; whisper = $whisperBox; asr = $asrBox; whisper_device = $whDevBox; whisper_max = $whMaxBox
   host = $hostBox; expert_ram = $xramBox; expert_cache = $xcacheBox; driver_reserve = $drvBox; asr_slots = $asrSlotsBox
   mtp_model = $mtpModelBox; mmproj = $mmprojBox; alias = $aliasBox; log_file = $logFileBox; log_v = $logVBox
-  no_web = $noWebChk; no_term = $noTermChk; api_only = $apiOnlyChk
+  no_web = $noWebChk; no_term = $noTermChk; api_only = $apiOnlyChk; gpu_order = $gpuOrderBox; tensor_split = $tsplitBox
 }
 function Get-Field($k) {
   $c = $fields[$k]
@@ -867,7 +890,8 @@ function Update-Switches {
       $cb.ForeColor = $(if ($changed -and -not $why) { $Pal.warn } else { $Pal.text })
     }
     $naChk.Text = $(if ($naChk.Checked) { "Hide the $na that don't apply to this model or PC" } else { "Show the $na that don't apply to this model or PC" })
-    $naChk.Visible = $na -gt 0
+    $script:naCount = $na
+    $naChk.Visible = $na -gt 0 -and $advChk.Checked
   } finally { $script:swFilling = $false }
   # Attention: the model's default or the two forms (the qsa option's variants)
   $qo = Get-SwRow $script:catalog "qsa"
@@ -1008,11 +1032,11 @@ function Fill-Defaults {
     port = $Port; ctx = $(if ($m -and $actx) { "$actx" } else { "auto" })
     chunk = "auto"; drafts = $(if ($d -and $d.mtp_drafts) { $d.mtp_drafts } else { 2 })
     think = 8192; img_min = $(if ($d) { $d.image_min } else { 0 }); img_max = $(if ($d) { $d.image_max } else { 0 })
-    budget = 0; prompt_cache = 8; prompt_cache_dir = ""; prefix_cache = 8; no_prefix = $false; no_swap = $false
+    budget = "automatic"; prompt_cache = 8; prompt_cache_dir = ""; prefix_cache = 8; no_prefix = $false; no_swap = $false
     network = $false; attn_f32 = $false; no_mtp = $false; vision = "on"; slots = 1; gpus = 1; npu = "off"; no_stream = $false; precise = $true
     preserve_think = $false; whisper = "off"; asr = "auto"; whisper_device = "gpu"; whisper_max = 180
     host = ""; expert_ram = -1; expert_cache = 0; driver_reserve = 0.5; asr_slots = 1; mtp_model = ""; mmproj = ""; alias = ""
-    log_file = ""; log_v = "info"; no_web = $false; no_term = $false; api_only = $false
+    log_file = ""; log_v = "info"; no_web = $false; no_term = $false; api_only = $false; gpu_order = ""; tensor_split = ""
   }
   foreach ($k in $fields.Keys) {
     Put-Field $k $(if ($script:over.ContainsKey($k)) { $script:over[$k] } else { $v[$k] })
@@ -1027,15 +1051,66 @@ function Fill-Defaults {
 # whether the options fit: the model's fixed parts (weights, MTP block / drafter, buffers at the default chunk,
 # snapshots, encoders) + the KV cache of the context asked (per slot) + speech to text, against the GPU memory less
 # the driver's share. The same estimate as zero-server start -DryRun; with auto the server makes it fit itself.
-# Drawn as the fit bar (weights | context | buffers) with the parts under it.
-function Update-Fit {
+# Drawn as the fit bar (weights | context | buffers) with the parts under it; then the plain summary from it.
+function Update-Fit { Update-FitBar; Update-Summary }
+# the main path's summary (two levels, 2026-12-03): the GPU, the context, the memory with the RAM kept for faster
+# prompts, what was picked, and what was changed by hand, in plain words; every figure is the fit bar's
+function Update-Summary {
+  $m = Sel-Entry; $g = Sel-Group
+  if (-not $m) { $sumLbl.Text = "Select a model in the list, then press Start: everything else is picked for you."; $sumLbl.ForeColor = $Pal.sub; return }
+  $mm = $m.memory
+  $L = New-Object System.Collections.Generic.List[string]
+  $gp = [math]::Max(1, [int](Get-Field "gpus"))
+  $gn = $(if ($script:gpuNames.Count) { $script:gpuNames[0] } else { "Intel GPU" })
+  $L.Add("GPU: " + $(if ($gp -gt 1) { "the model split over $gp GPUs" } else { $gn }) + $(if ($mm -and $mm.integrated) { " (its memory is shared with the system RAM)" } else { "" }))
+  $ctx = Get-Field "ctx"
+  if ($script:over.ContainsKey("ctx") -and $ctx -match '^\d+$') { $L.Add(("Context: {0:N0} tokens (set in Advanced)" -f [int]$ctx)) }
+  else { $ac = Get-AutoCtx $m; $L.Add($(if ($ac) { "Context: {0:N0} tokens, the largest that fits" -f $ac } else { "Context: the largest that fits" })) }
+  $fp = $script:fitParts
+  if ($fp -and $fp.free -gt 0) {
+    $t = "Memory: {0:N1} of {1:N1} GiB" -f ($fp.need / 1GB), ($fp.free / 1GB)
+    if ($script:fitState -eq "jit") { $t += " - the decoded weights made just in time to make room (slower prompts)" }
+    elseif ($script:fitState -eq "tight") { $t += " - more than the GPU holds: the server tries part of the weights in RAM (slower), else refuses; a smaller context or auto is safer" }
+    $L.Add($t)
+  }
+  if ($mm) {
+    $w8Off = "$(Get-Field 'budget')".Trim().ToLower() -in "off", "0"
+    if ($w8Off) { $L.Add("Decoded weights kept: off (less memory, slower prompts; change in Advanced)") }
+    elseif ($mm.w8_resident -and [double]$mm.w8_resident -gt 0 -and $script:fitState -eq "fits") { $L.Add(("Uses {0:N1} GiB of {1} to make prompts faster (change in Advanced)" -f ([double]$mm.w8_resident / 1GB), $(if ($mm.integrated) { "RAM" } else { "GPU memory" }))) }
+    if ($mm.host_weights -and [double]$mm.host_weights -gt 0) { $L.Add(("{0:N1} GiB of the weights stay in RAM (slower answers)" -f ([double]$mm.host_weights / 1GB))) }
+  }
+  if ($g) {
+    $p = @()
+    $p += $(if ($g.draft -eq "off") { "no drafting" } else { (Get-DraftLabel $g.draft $g.entries[0]) + " drafting" })
+    if (@($g.entries | Where-Object { $_.vision }).Count) { $p += $(if ($g.img) { "images on" } else { "images off" }) }
+    if ($script:autoWhy.Count) {
+      $p += "best measured for this PC: " + (@(foreach ($ak in $script:autoWhy.Keys) {
+            switch ($ak) { "npu" { "NPU on" } "gpus" { "the model split over the GPUs" } "draft" { "no drafting" }
+              default { $ao = Get-SwRow $script:catalog $ak; $(if ($ao) { $ao.title } else { $ak }) } }
+          }) -join ", ")
+    }
+    $L.Add("Picked: " + ($p -join ", "))
+  }
+  $mine = @(); if ($chgLbl.Text -and $chgLbl.Text -ne "nothing") { $mine = @($chgLbl.Text -replace '\s*\(Automatic, best measured:.*\)$', '') | Where-Object { $_ } }
+  # (the fields set by hand or by launcher.json, not by the automatic preset: counted, their names are Advanced's)
+  $autoKeys = @($script:autoSet | Where-Object { $_.kind -eq "field" } | ForEach-Object { $_.key })
+  $ov = @($script:over.Keys | Where-Object { $_ -notin "gpus", "precise", "ctx" -and $autoKeys -notcontains $_ })
+  if ($ov.Count) { $mine += $(if ($ov.Count -eq 1) { "1 more option" } else { "$($ov.Count) more options" }) }
+  if ($mine.Count) { $L.Add("Changed by you: " + ($mine -join "; ") + " (see Advanced; Reset there)") }
+  $sumLbl.Text = $L -join "`r`n"
+  $sumLbl.ForeColor = $(if ($script:fitState -eq "tight") { $Pal.bad } else { $Pal.text })
+}
+function Update-FitBar {
   $m = Sel-Entry
   $mm = if ($m) { $m.memory } else { $null }
-  $script:fitParts = $null; $fitBar.Invalidate()
+  $script:fitParts = $null; $script:fitState = "fits"; $fitBar.Invalidate()
   if (-not $mm -or -not $mm.device) { $fitLbl.Text = $(if ($m) { "no estimate yet (Refresh list)" } else { "" }); $fitLbl.ForeColor = $Pal.sub; return }
   $free = [double]$mm.device - $mm.keep_free
   $gp = [math]::Max(1, [int](Get-Field "gpus"))  # (split: about 1 / N of the weights, snapshots and context per GPU)
   $w = [double]$mm.weights / $gp
+  # (Decoded weights kept: off: the W8 copies the plan counted in the weights are not kept, 2026-12-03)
+  $w8Off = "$(Get-Field 'budget')".Trim().ToLower() -in "off", "0"
+  if ($w8Off -and $mm.w8_resident) { $w = [math]::Max([double]0, $w - [double]$mm.w8_resident / $gp) }
   $g = Sel-Group; $enc = $(if ($g -and -not $g.img) { 0 } else { [double]$mm.encoders })  # (Images off: no encoder)
   $buf = [double]$mm.buffers + $mm.snapshots / $gp + $(if ($gp -gt 1) { 0 } else { [double]$mm.mtp + $enc })  # (a split runs without MTP and images)
   if ($g -and $g.draft -eq "dspark" -and $m.dspark -and (Test-Path -LiteralPath $m.dspark)) { $buf += [double](Get-Item -LiteralPath $m.dspark).Length }  # (Inkling 2's DSpark drafter, as zero-server's estimate)
@@ -1046,7 +1121,8 @@ function Update-Fit {
   # (weights kept in RAM, serverz --list-models memory.host_weights: a model larger than a discrete card's memory, or a
   #  tight iGPU share; generation reads them over PCIe on a card, so it is slower)
   $hostTxt = if ($mm.host_weights -and [double]$mm.host_weights -gt 0) { "; {0:N1} GiB of the weights in RAM (slower generation)" -f ([double]$mm.host_weights / 1GB) } else { "" }
-  if ($mm.w8_resident -and [double]$mm.w8_resident -gt 0) { $hostTxt += "; uses {0:N1} GiB of {1} to make prompts faster (change in Advanced)" -f ([double]$mm.w8_resident / 1GB), $(if ($mm.integrated) { "RAM" } else { "GPU memory" }) }
+  if ($w8Off) { $hostTxt += "; decoded weights kept: off (slower prompts)" }
+  elseif ($mm.w8_resident -and [double]$mm.w8_resident -gt 0) { $hostTxt += "; uses {0:N1} GiB of {1} to make prompts faster (change in Advanced)" -f ([double]$mm.w8_resident / 1GB), $(if ($mm.integrated) { "RAM" } else { "GPU memory" }) }
   $auto = $ctx -eq "auto" -or -not $script:over.ContainsKey("ctx")
   if (-not $auto -and $ctx -notmatch '^\d+$') { $fitLbl.Text = "context: a number of tokens, or auto"; $fitLbl.ForeColor = $Pal.bad; return }
   if ($auto) {
@@ -1066,8 +1142,19 @@ function Update-Fit {
     $fitLbl.Text = "fits: {0:N1} / {1:N1} GiB: {2}{3}{4}" -f ($need / 1GB), ($free / 1GB), $parts, $(if ($speech) { ", speech {0:N1}" -f ($speech / 1GB) } else { "" }), $hostTxt
     $fitLbl.ForeColor = $(if ($need -gt 0.9 * $free) { $Pal.warn } else { $Pal.ok })
   } else {
-    $fitLbl.Text = "won't fit: {0:N1} / {1:N1} GiB ({2}). A smaller context, Images off, or auto" -f ($need / 1GB), ($free / 1GB), $parts
-    $fitLbl.ForeColor = $Pal.bad
+    # (a context larger than the memory: the server makes room through the memory tiers (item 3 C, 2026-12-02): the
+    #  decoded weights made just in time first, then smaller buffers, then part of the weights in RAM (an integrated
+    #  GPU, or -Opt fit=weights), and refuses only when even that is short; the start line says which it took)
+    $w8 = $(if (-not $w8Off -and $mm.w8_resident) { [double]$mm.w8_resident / $gp } else { 0 })
+    if ($w8 -gt 0 -and $need - $w8 -le $free) {
+      $script:fitState = "jit"
+      $fitLbl.Text = "fits with the decoded weights made just in time (slower prompts): {0:N1} / {1:N1} GiB without them: {2}" -f (($need - $w8) / 1GB), ($free / 1GB), $parts
+      $fitLbl.ForeColor = $Pal.warn
+    } else {
+      $script:fitState = "tight"
+      $fitLbl.Text = "more than the GPU memory: {0:N1} / {1:N1} GiB ({2}). The server tries smaller buffers and part of the weights in RAM, slower, and refuses if even that is short; a smaller context, Images off, or auto" -f ($need / 1GB), ($free / 1GB), $parts
+      $fitLbl.ForeColor = $Pal.bad
+    }
   }
 }
 $portBox.Add_ValueChanged({ Update-Api; $script:sync.base = Base; $script:sync.poke = $true })
@@ -1268,6 +1355,13 @@ function Update-Status {
     $status.Text = "Off"
     $status.ForeColor = $Pal.sub
   }
+  # (after Start, under the summary: where to open the chat and the API's address, the two levels, 2026-12-03; API
+  #  only (#102): no chat page, the API alone)
+  $apiOnlyRun = $st -and "$($st.extra)" -match '--no-webui'
+  $runTxt = $(if ($id) { "Running $id." + $(if ($apiOnlyRun) { " API only (no chat page)." } else { " Chat: open $(Base)/ in a browser (Open web UI, top right)." }) +
+      "`r`nAPI for other apps: $(Base)/v1 (OpenAI), $(Base)/v1/messages (Anthropic), $(Base) (Ollama); any API key; model: $id" } else { "" })
+  if ($runLbl.Text -ne $runTxt) { $runLbl.Text = $runTxt; $runLbl.Visible = [bool]$id; Fit-Rows }
+  $webBtn.Enabled = -not $apiOnlyRun
   $stopBtn.Enabled = [bool]$id -and -not $busyAct
   $startBtn.Enabled = -not $busyAct -and $grid.SelectedRows.Count -gt 0
   $script:speechItem.Enabled = -not $busyAct
@@ -1281,7 +1375,9 @@ function Update-Status {
       $L.Add("")
     }
     $L.Add("model    $id")
-    $L.Add(("context  {0:N0} tokens, {1:N0} filled   chunk {2}" -f $p.n_ctx, $p.stats.position, $p.chunk))
+    $L.Add($(if ($apiOnlyRun) { "chat     none: API only (-NoWebui)" } else { "chat     $(Base)/  (Open web UI)" }))
+    $L.Add("API      $(Base)/v1 (OpenAI)   $(Base)/v1/messages (Anthropic)   $(Base) (Ollama)")
+    $L.Add(("context {0:N0} tokens, {1:N0} filled   chunk {2}" -f $p.n_ctx, $p.stats.position, $p.chunk))
     $L.Add(("MTP      {0}   images {1}   audio {2}" -f $(if ($p.mtp) { "yes ($($p.mtp_drafts) drafts)" } else { "no" }), $(if ($p.vision) { "yes" } else { "no" }), $(if ($p.audio) { "yes" } else { "no" })))
     if ($mem) {
       $pct = [math]::Min([double]100, [math]::Round(100 * [double]$mem.total / [math]::Max([double]1, [double]$mem.device)))  # (doubles: bytes past 2^31 failed the Int32 overload, issue #31)
@@ -1455,7 +1551,7 @@ function Show-List {
   } finally { $script:listing = $false }
   $n = @($script:groups.Values | Where-Object { $_.entries[0].supported }).Count
   $msg.Text = if ($n -eq 0) { "No models found: add your model folder (More > Model folders...), or download one." }
-              else { "$n models can run. Select one, choose its switches on the right, and Start (or double-click it). The server keeps running when this window is closed." }
+              else { "$n models can run. Select one and press Start (or double-click it): the rest is picked for you, every option is under Advanced. The server keeps running when this window is closed." }
   Refresh-Model
   Show-Detail
   Fill-Defaults
@@ -1623,7 +1719,13 @@ function Get-StartArgs([switch]$Speech) {
       "think" { $a += @("-ThinkBudget", [int]$v) }
       "img_min" { if ($m.vision) { $a += @("-ImageMinTokens", [int]$v) } }
       "img_max" { if ($m.vision) { $a += @("-ImageMaxTokens", [int]$v) } }
-      "budget" { if ($v -gt 0) { $a += @("-BudgetGb", [string]$v) } }
+      "budget" {
+        # (automatic: no flag; off: -BudgetGb 0, nothing kept; a number of GB: that budget)
+        $bv = "$v".Trim().ToLower()
+        if ($bv -in "off", "0") { $a += @("-BudgetGb", "0") }
+        elseif ($bv -match '^\d+([.,]\d+)?$' -and [double]($bv -replace ',', '.') -gt 0) { $a += @("-BudgetGb", ($bv -replace ',', '.')) }
+        elseif ($bv -notin "", "auto", "automatic") { Show-Bar "Decoded weights kept: automatic, off, or a number of GB." "warn"; return $null }
+      }
       "prompt_cache" { $a += @("-SessionCacheGb", [int]$v) }  # (0 = off)
       "prompt_cache_dir" { if ($v) { $a += @("-SessionDir", "`"$v`"") } }
       "prefix_cache" { $a += @("-PrefixCacheGb", [int]$v) }
@@ -1647,6 +1749,18 @@ function Get-StartArgs([switch]$Speech) {
       # (no_mtp and vision: the Drafting and Images switches above; a preset's NoMtp / Vision set them)
       "slots" { $a += @("-Slots", [int]$v) }
       "gpus" { $a += @("-Gpus", [int]$v) }  # (1 too: a running split server goes back to one GPU)
+      "gpu_order" {
+        if ("$v".Trim()) {
+          if ("$v".Trim() -notmatch '^\d+(,\d+)*$') { Show-Bar "GPU order: the cards by number, GPU 0 first (e.g. 1,0), or empty." "warn"; return $null }
+          $a += @("-GpuOrder", "$v".Trim())
+        }
+      }
+      "tensor_split" {
+        if ("$v".Trim() -and $script:optChoice["split_layer"] -eq "on") {
+          if ("$v".Trim() -notmatch '^[0-9.]+(,[0-9.]+)+$') { Show-Bar "Layer shares: one number per GPU, GPU 0 first (e.g. 3,1), or empty." "warn"; return $null }
+          $a += @("-TensorSplit", "$v".Trim())
+        }
+      }
       "npu" { $a += @("-Npu", $v) }  # (off too: a running server's on is kept otherwise)
       "precise" { if ($m.opts.flashnext -and -not $m.precise_only) { $a += $(if ($v) { "-Precise" } else { "-Fast" }) } }  # (on too, as -Npu: a running server keeps -Fast otherwise; Flash Next only)
       "no_stream" { if ($v -and $m.moe) { $a += "-NoStream" } }
@@ -1722,7 +1836,7 @@ $paramToField = [ordered]@{ Ctx = "ctx"; Chunk = "chunk"; MtpDrafts = "drafts"; 
   Whisper = "whisper"; Asr = "asr"; WhisperDevice = "whisper_device"; WhisperMaxMinutes = "whisper_max"; Port = "port"
   ExpertRamGb = "expert_ram"; ExpertCacheGb = "expert_cache"; DriverReserveGb = "driver_reserve"; AsrSlots = "asr_slots"
   MtpModel = "mtp_model"; Mmproj = "mmproj"; Alias = "alias"; LogFile = "log_file"; LogVerbosity = "log_v"; NoWebTools = "no_web"
-  NoTerminal = "no_term"; NoWebui = "api_only" }
+  NoTerminal = "no_term"; NoWebui = "api_only"; GpuOrder = "gpu_order"; TensorSplit = "tensor_split" }
 $script:presetName = ""
 $script:presetFilling = $false
 function Load-PresetList([string]$select = "") {
@@ -1866,6 +1980,8 @@ if (Test-Path $settingsFile) {
     $o = Get-Content -Encoding UTF8 $settingsFile -Raw | ConvertFrom-Json
     foreach ($p in $o.PSObject.Properties) { if ($fields.Contains($p.Name)) { $script:over[$p.Name] = $p.Value } }
   } catch {}
+  # (a budget of 0 saved by an older launcher meant automatic; "off" is the word for none kept now, 2026-12-03)
+  if ($script:over.ContainsKey("budget") -and "$($script:over['budget'])" -match '^0+([.,]0*)?$') { $script:over.Remove("budget") }
 }
 # (Advanced stays collapsed, the user's choice of 2026-11-22 for docs/launcher-design.md; the old No MTP and Images
 #  fields are the Drafting and Images switches now, per model)
@@ -2215,6 +2331,7 @@ $timer.Add_Tick({
           if ($code -ne 0) { Show-ActionFailed $code }
           elseif ($what -eq "start") {
             if ($form.Visible -eq $false -and $tray.Visible) { $tray.ShowBalloonTip(3000, "inferzero", "Ready: $last", "Info") }
+            $msg.Text = "Ready. " + $(if ($apiOnlyChk.Checked) { "API only: " } else { "Chat: $(Base)/ (Open web UI).  API: " }) + "$(Base)/v1"
             # (API only: the server has no web UI to open)
             if (($openWebChk.Checked -or $script:openWeb) -and -not $apiOnlyChk.Checked) {
               $script:openWeb = $false
@@ -2267,8 +2384,17 @@ if ($SelfTest) {
       #  off / mtp / both / dflash / dspark and ARC_SELFTEST_IMAGES = on / off: those set; ARC_SELFTEST_OPTS =
       #  "copy_draft=on,xcpu=off": those switches set (on / off / auto). Then each switch's state and reason, the
       #  changes and what Start would pass, printed)
-      if ($env:ARC_SELFTEST_MODEL -or $env:ARC_SELFTEST_OPTS -or $env:ARC_SELFTEST_DRAFT -or $env:ARC_SELFTEST_IMAGES) {
+      if ($env:ARC_SELFTEST_MODEL -or $env:ARC_SELFTEST_OPTS -or $env:ARC_SELFTEST_DRAFT -or $env:ARC_SELFTEST_IMAGES -or $env:ARC_SELFTEST_FIELDS) {
         if ($env:ARC_SELFTEST_MODEL) { $r = Find-Row $env:ARC_SELFTEST_MODEL; if ($r) { $grid.ClearSelection(); $r.Selected = $true } }
+        # ($env:ARC_SELFTEST_FIELDS = "budget=off;ctx=65536;api_only=true": Advanced's fields typed in, as by hand)
+        foreach ($kv in @("$env:ARC_SELFTEST_FIELDS" -split ';' | Where-Object { $_ })) {
+          $k, $v = $kv -split '=', 2
+          if (-not $fields.Contains($k)) { [Console]::Out.WriteLine("selftest: no field $k"); continue }
+          $c = $fields[$k]
+          $val = switch ($c.GetType().Name) { "CheckBox" { $v -in "true", "1", "on" } "NumericUpDown" { [double]$v } default { "$v" } }
+          Put-Field $k $val; $script:over[$k] = Get-Field $k; Show-Mark $k
+        }
+        if ($env:ARC_SELFTEST_FIELDS) { Update-Fit }
         if ($env:ARC_SELFTEST_DRAFT) { Set-GroupChoice "Drafting" $env:ARC_SELFTEST_DRAFT }
         if ($env:ARC_SELFTEST_IMAGES) { $imgChk.Checked = $env:ARC_SELFTEST_IMAGES -eq "on" }
         foreach ($kv in @("$env:ARC_SELFTEST_OPTS" -split ',' | Where-Object { $_ })) {
@@ -2282,13 +2408,52 @@ if ($SelfTest) {
         [Console]::Out.WriteLine("selftest changed: " + $chgLbl.Text + "  |  fit: " + $fitLbl.Text)
         [Console]::Out.WriteLine("selftest start: " + ((Get-StartArgs) -join " "))
       }
+      # ($env:ARC_SELFTEST_ADVANCED = 1: Advanced opened for the picture; the summary of the main path printed either way)
+      if ($env:ARC_SELFTEST_ADVANCED -eq "1") { $advChk.Checked = $true }
+      [Console]::Out.WriteLine("selftest summary: " + ($modelHead.Text) + " | " + ($sumLbl.Text -replace "`r`n", " | ") + " | advanced " + $advChk.Checked + ", rows shown " + @($opt.Controls | Where-Object { $_.Visible }).Count + ", scroll max " + $opt.VerticalScroll.Maximum + " of " + $opt.ClientSize.Height + ", rows " + $opt.RowCount + " styles " + $opt.RowStyles.Count)
       $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
       $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
       $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
       $bmp.Save($SelfTest, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
       # (the -f in its own parentheses: inside a method call its commas split the arguments, GitHub #5)
       [Console]::Out.WriteLine(("selftest: rows {0}, status '{1}', message '{2}', bar '{3}', errors: {4}" -f $grid.Rows.Count, $status.Text, $msg.Text, $(if ($bar.Visible) { $barText.Text } else { "" }), ($script:selfErrors -join " | ")))
-      $form.Close()
+      # ($env:ARC_SELFTEST_START = 1: then Start as the button does, and once it is up: the server log's start lines,
+      #  /health, one chat answer, the running panel's addresses; then the server stopped. The launcher pass's check
+      #  from the menu to a running server, 2026-12-03; run it under bench\gpu_guard.ps1)
+      if ($env:ARC_SELFTEST_START -ne "1") { $form.Close(); return }
+      $script:selfPhase = "start"; $script:selfT1 = Get-Date; $openWebChk.Checked = $false  # (no browser from a test)
+      Start-Selected
+      $selfRun = New-Object System.Windows.Forms.Timer; $selfRun.Interval = 1000
+      $selfRun.Add_Tick({
+          param($s)
+          if ($script:actProc -and -not $script:actProc.HasExited -and ((Get-Date) - $script:selfT1).TotalSeconds -lt 900) { return }
+          if ($script:selfPhase -eq "start") {
+            $s.Stop()
+            $b = Base
+            [Console]::Out.WriteLine("selftest started: message '" + $msg.Text + "'; bar '" + $(if ($bar.Visible) { $barText.Text } else { "" }) + "'")
+            Select-String -Path $serverLog -Pattern 'W8 resident|--ctx|--fit|fit:|split|GPUs|API only|listening on|weights .*RAM|ctx auto|context:' -ErrorAction SilentlyContinue |
+              Select-Object -First 14 | ForEach-Object { [Console]::Out.WriteLine("selftest log: " + $_.Line.Trim()) }
+            try { [Console]::Out.WriteLine("selftest health: " + (Invoke-WebRequest -UseBasicParsing -Uri "$b/health" -TimeoutSec 10).Content) } catch { [Console]::Out.WriteLine("selftest health: failed " + $_.Exception.Message) }
+            try {
+              $body = '{"messages":[{"role":"user","content":"Say hello in three words."}],"max_tokens":24,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}'
+              $r = Invoke-RestMethod -Method Post -Uri "$b/v1/chat/completions" -ContentType "application/json" -Body $body -TimeoutSec 300
+              # (a model that reasons first, Inkling 2: its 24 tokens can all be reasoning, the answer's text empty)
+              $ans = "$($r.choices[0].message.content)"
+              if (-not $ans.Trim()) { $ans = "(reasoning) $($r.choices[0].message.reasoning_content)" }
+              [Console]::Out.WriteLine("selftest chat: " + ($ans -replace "\s+", " ").Trim() + " [" + $r.choices[0].finish_reason + "]")
+            } catch { [Console]::Out.WriteLine("selftest chat: failed " + $_.Exception.Message) }
+            try { $code = (Invoke-WebRequest -UseBasicParsing -Uri "$b/" -TimeoutSec 10).StatusCode } catch { $code = $(if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { "none" }) }
+            [Console]::Out.WriteLine("selftest webui: GET / -> $code")
+            $script:sync.poke = $true; Start-Sleep -Milliseconds 2500; Update-Status
+            [Console]::Out.WriteLine("selftest running: " + ($runLbl.Text -replace "`r`n", " | ") + " | web button " + $webBtn.Enabled)
+            if ($env:ARC_SELFTEST_KEEP -ne "1") { $script:selfPhase = "stop"; $script:selfT1 = Get-Date; Start-Action @("stop"); $s.Start() } else { $form.Close() }
+            return
+          }
+          $s.Stop()
+          [Console]::Out.WriteLine("selftest stopped")
+          $form.Close()
+        })
+      $selfRun.Start()
     })
   $selfTimer.Start()
 }

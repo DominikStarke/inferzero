@@ -18,6 +18,38 @@
   other models; the Gemma layer returned before the dump, so the file stayed empty (duracell, #125). Debug only: the
   logits are unchanged.
 
+## 2026-12-03 (unreleased): the launchers ask only for the model
+
+- **Select a model and press Start: the rest is picked for you.**
+  - Both launchers show a plain summary of what Start will do: the GPU, the context, the memory (Windows), how much
+    RAM is kept to make prompts faster, and the drafting and images picked.
+  - After the start they say where to open the chat and give the API's addresses (OpenAI, Anthropic, Ollama).
+  - Every other option sits under **Advanced**, closed by default. On Windows that is the drafting, images,
+    switches, context and memory bar that were on the main panel; on Linux the full-screen menu's switches, plus the
+    context, the decoded weights kept, API only and the GPUs.
+- **The decoded weights can be turned off from the launchers.**
+  - Windows: Advanced > Decoded weights kept > off; `zero-server start -BudgetGb 0` now passes `--budget 0`. Before,
+    0 meant automatic and nothing turned the copy off. A 0 saved in `launcher.json` by an older launcher is read as
+    automatic.
+  - Linux: `--budget off` or the menu's Advanced.
+  - The memory estimate drops the copy when it is off.
+- **Every recent change is in the launchers, or is said to stay a switch.**
+  - Fit sits under Advanced.
+  - A larger context than fits now reads "fits with the decoded weights made just in time" or "the server tries part
+    of the weights in RAM". It no longer reads "won't fit": since item 3 C the server serves such a context through
+    the memory tiers.
+  - The GPU order (#120): `zero-server -GpuOrder`, Advanced > GPU order on Windows, `zero-launcher.sh --gpu-order`.
+  - The layer split's shares: Advanced > Layer shares on Windows.
+  - The kv-head attention split over 3+ GPUs (#112) is a catalog switch now, "Attention by kv-head (3+ GPUs)",
+    greyed below 2 GPUs and for dense models.
+  - `ARC_TOOL_PREFIX` (#111) and `ARC_INK_CHUNK_AUTO` stay failsafes. Inkling 2's iGPU chunk is automatic and the
+    Prompt chunk field still sets one.
+  - The table is in `docs/launcher-design.md`.
+- **`/health` reports what the server runs with:** `model`, `n_ctx`, `fit`, `gpus`, `split`, `webui`, beside the
+  decoded weights kept.
+  - A layer split's `/props` `gpus` said 1; it now gives the GPUs.
+  - The Linux launcher's ready line adds the context and the split.
+
 ## 2026-12-03 (unreleased): resident decoded weights as large as memory allows, and always said
 
 - **runz keeps the decoded weights resident where they fit, as the server does.** Without `--budget` it no longer
