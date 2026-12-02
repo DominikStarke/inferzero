@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-02 (unreleased): gemm_check without a dense model's weights
+
+- **`gemm_check` no longer puts a dense model's matrices on the GPU.** Its checks run on matrices of their own, so
+  the model's took the room a check needs: an A770 16 GB skipped 208 cases of the 27B as "no room". Now the 27B's load
+  takes 2.18 GiB on the laptop instead of ~13 (10.79 GiB of matrices left out), the 4B's 0.42. A matrix left out has
+  no memory behind it, and anything that reaches one stops with an error naming it (a new `no_weights guard` row
+  checks that). A model with experts loads as before. The laptop's table is the same as before, row by row; models
+  run as before (their logits bit for bit).
+
 ## 2026-12-02 (unreleased): checks from the GEMM inventory's table B
 
 - **Five failsafes and fixes from the GEMM inventory's audit (table B).** The XMX result cache is kept apart for the

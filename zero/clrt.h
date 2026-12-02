@@ -46,6 +46,10 @@ struct ZMem {
   size_t size;
   bool owner;
   zrt::Dev* d = nullptr;  // (the GPU it was made on: freed there)
+  // (a model matrix not uploaded, gemm_check's load without the weights (EngineOptions::no_weights): its name, no
+  //  memory behind it (ptr null). A kernel argument, a copy, a read, a write, a fill, a map or a sub-buffer of it stops
+  //  with this name instead of reaching address 0 on the GPU; zrt::absent_buffer)
+  std::string absent;
 };
 struct ZKernel {
   ze_kernel_handle_t k;
@@ -1011,6 +1015,11 @@ inline cl_int clEnqueueCopyBuffer(cl_command_queue, cl_mem src, cl_mem dst, size
   zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (a GPU buffer may change: the host CPU path's input copy is stale, engine_hostcpu.h)
   if (ev) *ev = nullptr;
   if (!n) return CL_SUCCESS;
+  if (!src->absent.empty() || !dst->absent.empty()) {  // (a matrix gemm_check's load left out: no memory to copy)
+    zlog::eprintf("inferzero: copy of %s, which this load did not upload (no_weights; refused)\n",
+                  (!src->absent.empty() ? src : dst)->absent.c_str());
+    return -30;
+  }
   if (so + n > src->size || doff + n > dst->size) {  // (refused as OpenCL does, not copied over what follows)
     zlog::eprintf("inferzero: copy of %zu bytes past a buffer's end (source %zu + %zu of %zu, destination %zu + %zu of %zu; refused)\n",
             n, so, n, src->size, doff, n, dst->size);
@@ -1020,6 +1029,10 @@ inline cl_int clEnqueueCopyBuffer(cl_command_queue, cl_mem src, cl_mem dst, size
   return CL_SUCCESS;
 }
 inline bool out_of_bounds(const char* what, cl_mem b, size_t off, size_t n) {
+  if (b && !b->absent.empty()) {  // (a matrix gemm_check's load left out: no memory to touch)
+    zlog::eprintf("inferzero: %s of %s, which this load did not upload (no_weights; refused)\n", what, b->absent.c_str());
+    return true;
+  }
   if (b && off + n <= b->size) return false;
   zlog::eprintf("inferzero: %s of %zu bytes at offset %zu past the end of a %zu-byte buffer (refused)\n", what, n,
           off, b ? b->size : (size_t)0);
@@ -1103,11 +1116,22 @@ inline cl_mem clCreateSubBuffer(cl_mem parent, cl_mem_flags, cl_buffer_create_ty
     if (err) *err = -13;
     return nullptr;
   }
-  ZMem* m = new ZMem{parent->ptr + r->origin, r->size, false, &zrt::D()};
+  ZMem* m = new ZMem{parent->absent.empty() ? parent->ptr + r->origin : nullptr, r->size, false, &zrt::D()};
+  m->absent = parent->absent;  // (a view of a matrix gemm_check's load left out: left out too, by the same name)
   zrt::D().mems.insert(m);
   if (err) *err = CL_SUCCESS;
   return m;
 }
+namespace zrt {
+// a model matrix of n bytes that is not uploaded (EngineOptions::no_weights, gemm_check): a registered buffer with no
+// memory behind it, so that every use of it stops with its name (ZMem::absent) instead of reaching address 0
+inline cl_mem absent_buffer(size_t n, const std::string& name) {
+  ZMem* m = new ZMem{nullptr, n, false, &D()};
+  m->absent = name.empty() ? std::string("a model matrix") : name;
+  D().mems.insert(m);
+  return m;
+}
+}  // namespace zrt
 inline cl_int clReleaseMemObject(cl_mem m) {
   if (!m) return CL_SUCCESS;
   zrt::Dev& d = m->d ? *m->d : zrt::D();
@@ -1243,6 +1267,9 @@ inline cl_int clSetKernelArg(cl_kernel k, cl_uint i, size_t sz, const void* v) {
   if (sz == sizeof(void*) && v) {
     ZMem* m = *(ZMem* const*)v;
     if (m && zrt::D().mems.count(m)) {
+      if (!m->absent.empty())  // (a matrix gemm_check's load left out: the case stops here, named, not on the GPU)
+        throw std::runtime_error("kernel " + k->name + " reads " + m->absent + ", which this load did not upload (gemm_check's "
+                                 "load without the model's matrices, EngineOptions::no_weights)");
       p = m->ptr;
       v = &p;
     }

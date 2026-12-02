@@ -137,11 +137,24 @@
   //  so every matrix in host memory, stacks and heads included, gets matmul1's split; #99, the Researcher's review:
   //  the DeltaNet qkv + z stack qz, the first matrix of layer 0, never set it before)
   bool up_host_ = false;
+  // (the matrix upload_padded is about to store, for the name of one gemm_check's load leaves out (opt.no_weights):
+  //  set by load_w and the other loaders that know it, taken and cleared by upload_padded)
+  std::string up_name_;
+  // (opt.no_weights' matrices left out only while the model's own load_weights runs: gemm_check's matrices of its own
+  //  are made with make_weight later and uploaded as any; Engine::init sets and clears it)
+  bool leave_out_ = false;
   cl_mem upload_padded(uint32_t type, const uint8_t* data, size_t nbytes, bool tile_ok = false, bool* tiled = nullptr) {
     const size_t bb = gguf_sb_bytes(type), bp = raw_padded_sb_bytes(type), nsb = nbytes / bb;
     const bool tile = tile_ok && type == GGML_IQ3_S && bp == 112 && nsb % 2 == 0 && iq3t_env();
     if (tiled) *tiled = tile;
     const size_t total = nsb * bp + kRawSlack;
+    std::string name;
+    name.swap(up_name_);
+    if (leave_out_) {  // (gemm_check's load of the model: not uploaded, not in host memory; its uses stop with its name)
+      up_host_ = false;
+      left_out_bytes += total;
+      return zrt::absent_buffer(total, name);
+    }
     // (in host memory while plan_tight's share of the weights lasts: the first matrices loaded; the same bytes and
     //  kernels, so the logits are bit-identical)
     const bool host = host_left_ >= total;
@@ -241,7 +254,7 @@
     // (w8_budget_gb <= 0: an engine that asked for no resident W8, as the server's Qwen3-ASR (server_whisper_asr.h),
     //  loaded next to the chat model, whose memory gpu_bytes here does not see; runz --budget 0 likewise. Audit
     //  2026-11-16)
-    if (!w8_part_auto_env() || opt.dry || w8_resident || tp_on() || hp.moe || p140_ || opt.w8_budget_gb <= 0) return;
+    if (!w8_part_auto_env() || opt.dry || opt.no_weights || w8_resident || tp_on() || hp.moe || p140_ || opt.w8_budget_gb <= 0) return;
     const double GiB = 1073741824.0;
     // (an iGPU with 16-lane XMX and a GPU share of 64 GiB or more, 2026-11-17: at most 16 GiB resident. Panther Lake's
     //  B390 with 128 GB of RAM (a 114.5 GiB share), the 27B's 4K prompt 540-552 -> 583-592 tok/s with 16 GB (gee456,
@@ -295,12 +308,16 @@
     w.type = type;
     w.N = N;
     w.K = K;
+    if (view) up_name_.clear();  // (a view uploads nothing: no name left over for the next upload)
     w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
     w.host = !view && up_host_;  // (a view: its stack's, set by the caller as iq3t is)
     // Q8_0 (per-32 float scales) is fastest in its own repacked kernel; everything else goes through W8. The
     // repacked copy is kept only with resident weights of a dense model; otherwise (MoE: ~1.5 GB of Q8_0 matrices
     // stored twice, or just-in-time models) prompt chunks decode the raw rows into the same form (decode_w8, PER32).
-    if (type == GGML_Q8_0 && (!w8_resident || hp.moe)) {
+    // (gemm_check's load without the matrices: no repacked or decoded copy either; the stage buffers sized as for a
+    //  just-in-time model)
+    const bool absent = leave_out_;
+    if (type == GGML_Q8_0 && (!w8_resident || hp.moe || absent)) {
       w.gemm_qtype = (int)type;
       stage_need_q_[w.role] = std::max(stage_need_q_[w.role], w8_bytes_q(N, K));
       stage_need_h_[w.role] = std::max(stage_need_h_[w.role], w8_bytes_h(N, K));
@@ -323,7 +340,7 @@
       w.gemm_qtype = 100 + w8_variant_mins(type);
     }
     const size_t qb = w8_bytes_q(N, K), hb = w8_bytes_h(N, K);
-    if (w8_resident || w8_part_take(role, qb + hb)) {
+    if (!absent && (w8_resident || w8_part_take(role, qb + hb))) {
       w.wq = buf(qb);
       w.wh = buf(hb);
       if (!opt.dry) decode_w8(w, w.wq, w.wh);
@@ -373,6 +390,7 @@
   GpuWeight load_w(const std::string& name) {
     const GgufTensor& t = mat(T(name));
     const int K = (int)t.dims[0], N = (int)t.dims[1];
+    up_name_ = name;
     if (float_type(t.type)) {
       note_requant(t.type);
       // (in row blocks: the same bytes as the whole matrix at once, without N x K floats in RAM)
@@ -450,12 +468,13 @@
     L.qz.N = C + Di + (L.qz_ab ? nab : 0);
     L.qz.K = E;
     L.qz.role = kRoles - 1;
+    up_name_ = p + "attn_qkv.weight + attn_gate.weight";
     L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
     L.qz.host = up_host_;
     has_qz_ = true;
     const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
     auto view = [&](int row0, int N) -> cl_mem {
-      if (!L.qz.raw) return nullptr;  // (dry load)
+      if (!L.qz.raw) return nullptr;  // (dry load; a stack gemm_check's load left out gives views left out, clrt.h)
       cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};  // (the slack upload_padded leaves: the
                                                                                //  GEMV reads up to BBP + 63 past a row)
       cl_int err;
@@ -500,6 +519,8 @@
       }
       N += (int)t.dims[1];
     }
+    up_name_.clear();
+    for (const std::string& n : names) up_name_ += (up_name_.empty() ? "" : " + ") + n;
     if (flt) return make_weight(GGML_Q8_0, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
     return make_weight(t0.type, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
   }
@@ -511,6 +532,7 @@
     dequant_row(ta.type, ta.data, Na * K, v.data());
     dequant_row(tb.type, tb.data, Nb * K, v.data() + (size_t)Na * K);
     auto q8 = quantize_rows_q8_0(v.data(), Np, K);
+    up_name_ = a + " + " + b;
     return make_weight(GGML_Q8_0, q8.data(), q8.size(), Np, K, weight_role(a));
   }
   // a weight matrix of the size the model's dimensions give (N rows, rows of K; -1: any): one wider than the buffer
@@ -551,6 +573,7 @@
         std::copy(row.begin(), row.end(), v.begin() + (size_t)r * Kp);
       }
       auto q8 = quantize_rows_q8_0(v.data(), Np, Kp);
+      up_name_ = name;
       return make_weight(GGML_Q8_0, q8.data(), q8.size(), Np, Kp, weight_role(name));
     }
     int blk = 0, bytes = 0;
@@ -561,6 +584,7 @@
     std::vector<uint8_t> v((size_t)Np * prb, 0);
     if (K % 256) pad_small_block_rows(t.type, t.data, N, K, v.data());
     else memcpy(v.data(), t.data, (size_t)N * prb);
+    up_name_ = name;
     return make_weight(t.type, v.data(), v.size(), Np, Kp, weight_role(name));
   }
   // Flash Next mixer: the low-rank down rows [hc_lr][HCE] and the inject rows [hc_n][HCE] stacked (padded to 16 rows)

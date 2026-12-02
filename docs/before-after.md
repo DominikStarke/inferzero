@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `gemm_check` without a dense model's matrices on the GPU** (`EngineOptions::no_weights`, set by
+  `tools/gemm_check.cpp`: `upload_padded` registers each matrix of the model's load as a buffer with no memory,
+  `zrt::absent_buffer`; no resident W8 or repacked Q8_0 copy; `h8_e2e_check`, `buffers_placement_check` and
+  `w8_part_auto` off in that mode; a MoE model loads as before). Laptop, `gemm_check`'s load (before: the model's
+  matrices on the GPU too): Qwen3.5 4B 0.42 GiB, 2.72 GiB of matrices left out; Qwen3.8 27B IQ3_S 2.18 GiB, 10.79 GiB
+  left out; the 35B-A3B 3.75 GiB, as before. A kernel argument, copy, read, write, fill, map or view of a matrix left
+  out stops with its name (the new `no_weights guard` row: "kernel add_rmsnorm reads blk.0.attn_qkv.weight +
+  attn_gate.weight, which this load did not upload").
+  - Answers: `gemm_check --quick --seed 1` on the 4B and the 27B, every row's status as before (1,286 / 1,272 ok, 104
+    skipped by shape in both, 0 not ok) besides the new guard row (ok); golden on the 4B, 27B and 35B = baseline.
+  - Not measured yet: the skips on a 16 GB card (the A770's 27B skipped 208 cases as "no room", #117).
+
 - **2026-12-02, Inkling 2's attention rows in the experts' output buffer** (`zero/engine_inkling.h` `alloc_inkling`:
   q, gate, the attention's output, k / v as projected and convolved, the relative weights as sub-buffers of
   `moe_yb_`, `alloc_buffers`' buffer of `my_`; separate buffers where it is too small; `ARC_INK_ATTN_OWN=1` as
