@@ -71,7 +71,7 @@ $docs = Get-Names (@(Get-ChildItem docs -Filter *.md | ForEach-Object { $_.FullN
 # kind rules, the first that matches: (name regex without ARC_, kind, steers)
 $rules = @(
   @('^(GPU_WAIT_S|GPU_FAULT_TEST|IGNORE_HANG|WAIT_STATS|ZE_WATCH|ZE_SYNC_EACH|TP_HANG|TP_TIMEOUT|XBUILD_STALL_S)$', 'the failsafe', 'no'),
-  @('^(SELFTEST_|SELF_CHECK|TEST_DRIVER|FAKE_OOM|FAIL_PASS|XBUILD_TEST_|XBUILD_STALL_TEST|TP_SIM|TP_LINKS_SIM|TP_OOM|SPEECH_OOM|DSP_ORACLE|DSP_CHECK|DSP_CMP|EXPERTS_CHECK|PACK_CHECK|XCHECK|XVERIFY|XBUILD_VERIFY|GV_PROBE|GEMM_XW_DIAG|H8_E2E|ATTN_XEMU|GDN_XEMU|MOE_RG_XEMU|XMX_Q8_TEST|XFILL_OOM_TEST)', 'tests', 'no'),
+  @('^(SELFTEST_|SELF_CHECK|TEST_DRIVER|FAKE_OOM|FAIL_PASS|XBUILD_TEST_|XBUILD_STALL_TEST|TP_SIM|TP_LINKS_SIM|TP_OOM|SPEECH_OOM|DSP_ORACLE|DSP_CHECK|DSP_CMP|EXPERTS_CHECK|PACK_CHECK|XCHECK|XVERIFY|XBUILD_VERIFY|GV_PROBE|GEMM_XW_DIAG|H8_E2E|ATTN_XEMU|GDN_XEMU|MOE_RG_XEMU|XMX_Q8_TEST|XFILL_OOM_TEST|REPLAY_FORCE)', 'tests', 'no'),
   @('^(VIS_LM|VIS_EMB|AUDIO_)', 'tests', 'no'),  # (the test tools' own: vision_testz, the audio harness)
   @('^(DBG_|DEBUG_|DUMP_|INK_DUMP|DSP_DUMP|PROF|LAUNCH_STATS|GEMM_PLAN|XTRACE|XHIST|LOG_|BENCH_RUNS|KL_|KLIST|GC_)', 'logs, profiles and the KL tools', 'no'),
   @('^(ARG_CACHE)', 'command submission', 'no'),  # (the launches' argument cache, not a form)
@@ -97,7 +97,7 @@ $rules = @(
   @('^(INK_)', 'a model''s own path: Inkling 2', 'yes'),
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM)', 'memory and the memory plan', 'no'),
-  @('^(BATCH|NO_BATCH|ECOQOS)', 'command submission', 'no'),
+  @('^(BATCH|NO_BATCH|ECOQOS|REPLAY)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
   @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
@@ -163,7 +163,7 @@ foreach ($k in @("INK_MOE_GEMM", "INK_MOE_GEMM_MIN")) { $overrides[$k] = $item7 
 foreach ($k in @("INK_ATTN_DEC", "INK_ATTN_DEC_CK", "INK_ATTN_DEC_PP")) { $overrides[$k] = $item7 }  # (fix/ink-attn-dec-r)
 foreach ($k in @("INK_ATTN_DEC_KB", "INK_ATTN_DEC_SG")) { $overrides[$k] = $item7 }  # (fix/ink-kv-heads, fix/ink-attn-sg32)
 # (the tests' own switches: a fallback's or a fill's out-of-memory forced, fix/xmx-check-q8, fix/xcache-fill-oom)
-foreach ($k in @("XMX_Q8_TEST", "XFILL_OOM_TEST")) { $overrides[$k] = $hid }
+foreach ($k in @("XMX_Q8_TEST", "XFILL_OOM_TEST", "REPLAY_FORCE")) { $overrides[$k] = $hid }
 foreach ($k in @("INK_ATTN_PP", "INK_ATTN_PP_TT")) { $overrides[$k] = $item7 }  # (fix/ink-attn-pp-r)
 foreach ($k in @("INK_ATTN_PP", "INK_ATTN_PP_TT")) { $overrides[$k] = $item7 }  # (fix/ink-attn-pp-r)
 foreach ($k in @("INK_ATTN_PS", "INK_ATTN_QB", "INK_ATTN_QB_QPS", "INK_ATTN_QB_ROWS")) { $overrides[$k] = $item7 }  # (fix/ink-attn-split-r)

@@ -285,6 +285,8 @@ ARC_QWEN_DS_S	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT_FROM	attention	yes	kind	catalog + tuner
 ARC_QWEN_PS	attention	yes	docs	retire
+ARC_REPLAY	command submission	no	docs	registry row
+ARC_REPLAY_FORCE	tests	no	none	stays hidden: test / log / profile
 ARC_RG_IMUL	the prompt GEMMs	yes	docs	retire
 ARC_SELF_CHECK	tests	no	docs	stays: the failsafe
 ARC_SELFTEST_DRAFT	tests	no	none	stays hidden: test / log / profile

@@ -931,6 +931,23 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, src, CL_TRUE, 0, (size_t)T * W * 4, pp_out_->data() + (size_t)t0 * W, 0, nullptr,
                                  nullptr));
   }
+  // (ARC_REPLAY's families, 2026-11-24: Inkling 2 first (the Researcher's plan); one GPU, no layer split, no DSpark,
+  //  no profile (its events go through the immediate list). UNTESTED HERE: no build or run on the laptop)
+  //  (set but not covered: one line why, the switch-line rule; the Researcher's review of ede9772, 6)
+  mutable bool rp_said_ = false;
+  bool replay_family() const {
+    if (!zrt::rp_env()) return false;
+    // (every model's one-token steps since 2026-12-02: the laptop's 125H, golden base and 128 generated tokens against
+    //  ARC_REPLAY=0 bit for bit with 0 steps falling back on the 4B, the 27B, the 35B-A3B and both Inkling 2 Mini files;
+    //  drafting's verification passes, 2-8 rows, run as without it)
+    const char* why = dsp_ ? "not with DSpark drafting"
+                      : profile ? "not with the profiler"
+                      : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
+                      : nullptr;
+    if (why && !rp_said_ && (rp_said_ = true) && first_for_device("replay_not_used"))  // (the flag first: no lock a token)
+      zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used: %s\n", why);
+    return !why;
+  }
   const std::vector<float>& forward(const int* tokens, int n) {
     TP_MIRROR(forward(tokens, n), TpMirror::kLogits, 0);
     if (!pp_last()) pp_out_->assign((size_t)n * hp.hce(), 0.0f);  // (a stage before the last: its rows, not logits)
@@ -966,6 +983,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       const int T = std::min(step, n - c0);
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
+      // (ARC_REPLAY=1, zero/replay.h: a generated token's step recorded once and replayed; until here the step's code
+      //  runs unchanged, the launches compared with the recording. Opt-in, every model, replay_family)
+      zrt::RpScope replay_step(n == 1 && replay_family());
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);

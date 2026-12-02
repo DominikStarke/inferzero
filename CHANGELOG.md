@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02 (unreleased): replay of generation steps
+
+- **`ARC_REPLAY=1` (opt-in): every model's generated tokens replayed from recorded command lists.** The first token's
+  kernels are recorded once into mutable command lists; each later token updates only what changed (the position, a
+  ring's slot, a buffer) and submits the lists again, instead of appending every kernel anew. The same kernels with the
+  same arguments in the same order: the same answers bit for bit. It is for discrete cards, where appending a kernel
+  costs the most (Intel's replay probe on a Pro B60: about half the launch time); on integrated GPUs launches are
+  cheap and it is slower (a Core Ultra 5 125H: 8 % slower), so it stays off there. Drafting's verification steps, the
+  DSpark drafter, the profiler and split models run as without it. The start line says whether the driver offers it
+  and the exit line counts the steps replayed and any that fell back, with the reason.
+
 ## 2026-12-02 (unreleased): Inkling 2 on Panther Lake
 
 - **Inkling 2's attention for new tokens runs in 32-lane sub-groups on Panther Lake iGPUs (Arc B390 and the other
