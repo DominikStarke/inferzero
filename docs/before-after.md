@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, Inkling 2's decode attention: keys loaded 4 at a time, the KV cache per KV head**
+  (`zero/kernels/ops_inkling.cl` `ink_attn_dec` `IAD_KB`, `ink_kv_store` and every reader of the cache;
+  `zero/engine_inkling.h` `ARC_INK_ATTN_DEC_KB`, default 4; `ink_ring_segs` for the server's snapshots). The cache is
+  `[kv head][position][128]` (as `ops_attn_g.cl`'s), so a head's keys are one run; the loop loads 4 keys' K / V rows,
+  then does their steps in the same order with the same sums. A probe first: with the K / V loads skipped (timing
+  only), the attention after 4,096 tokens took 11.1 ms of its 26.7: the loop waited on each key's load. The layout
+  alone changed nothing measurable (26.6 -> 26.35 ms). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz --bench-pp N --n 32
+  --prof-gen`, `ink_attn_dec` ms a token (its share of the measured bandwidth), one key a time / 4:
+
+  | Prompt | `ARC_INK_ATTN_DEC_KB=1` | 4 (default) | 8 |
+  |---|---|---|---|
+  | 512 | 11.5 / 12.1 (15-16 %) | 8.5 / 8.9 (19-20 %) | 13.4 (spills) |
+  | 4,096 | 29.2 / 26.4 (16-18 %) | 19.7 / 19.8 (22-24 %) | 29.2 (spills) |
+  | 16,384 | 45.0 (23 %) | 32.1 (35 %) | - |
+
+  - Answers: bit for bit. Golden base / short on Inkling equal the baseline at 1, 2, 4 and 8, and with every
+    attention form main's hashes (`ARC_INK_ATTN_QB=1`, `ARC_INK_ATTN_PS=1`, the decode and prompt attention off).
+  - Spills: `ink_attn_dec` spills 0 at 1, 2 and 4; 8 spills 2,656 bytes (not used).
+  - Memory: none (the same cache bytes in another order).
+  - The step times move with the laptop's state (95-135 ms in these runs), so the token's gain is the kernel's:
+    ~3 ms a token at 512, ~10 at 4K, ~13 at 16K.
+
 - **2026-12-02, Inkling 2 on Alchemist (A770 / A750 / A580): six switches on by default** (`zero/xe2/engine_xe2.h`
   `ink_alch`: a discrete card with 8-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
   `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM`, each as its `=1`; `=0` turns each

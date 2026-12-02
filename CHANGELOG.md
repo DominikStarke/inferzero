@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2's attention for new tokens
+
+- **Inkling 2's attention for each new token takes about a third less time**, with the same results bit for bit: it
+  loads the next 4 keys' rows before working on them, instead of waiting on each key's in turn, and the cache keeps
+  each KV head's keys together. On a Core Ultra 5 125H, Inkling 2 Mini's attention a token after a 4,096-token prompt
+  29.2 -> 19.7 ms, after 16,384 tokens 45.0 -> 32.1 ms. `ARC_INK_ATTN_DEC_KB=1` loads one key at a time as before.
+
 ## 2026-12-02 (unreleased): Inkling 2 on Alchemist
 
 - **Inkling 2 runs 2.8-3.3x faster on prompts and 1.7-2.0x faster in generation on Arc A-series cards (A770 / A750 /
