@@ -9,7 +9,7 @@
 # Meteor Lake's, Arrow Lake H's and the 140T's iGPUs; re-checked with the id 2026-12-01, the counts unchanged).
 # Columns, tab-separated: model file, card (OpenCL name and PCI id), launches a token, floor a token, launches a 512 chunk, floor a chunk, ways
 Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7
-Qwen3.5-9B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	969	-	2 3 1 8 7
+Qwen3.5-9B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7
 Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf	Intel(R) Arc(TM) Graphics 0x7d55	837	321	1522	-	2 3 1 8 7
 Qwen3.6-35B-A3B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	632	241	1232	-	2 3 1 4 6 8 7
 Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	1387	385	2341	-	1 2 3 4 6 8 7
