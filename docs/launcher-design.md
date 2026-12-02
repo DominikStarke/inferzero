@@ -108,7 +108,7 @@ A greyed switch can't be clicked, but its tooltip still explains it. Turning the
 
 | Group | Choices | Shown for |
 |---|---|---|
-| Drafting | Off, MTP, MTP + DFlash2, DFlash2 | models with an MTP block or a drafter |
+| Drafting | Off, MTP, MTP + DFlash2, DFlash2; Off, DSpark for Inkling 2 | models with an MTP block or a drafter (Inkling 2: its `dspark-*.gguf` found, issue #119) |
 | Attention | the model's default, Sparse, Full | QSA models (the QSA 27B, Flash Next) |
 | Multi-GPU | One GPU, Split by tensors, Split by layers | PCs with 2 or more GPUs |
 | Images | on / off (a check box) | models with an image projector |

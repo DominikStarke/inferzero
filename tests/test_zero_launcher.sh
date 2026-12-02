@@ -166,6 +166,35 @@ SW_PC="igpu-xe2 igpu-ptl"; GPUS=0; best_auto 35b >/dev/null; e=${OPTC[moe_big_ch
 [ "$a" = 2 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 1 ] && [ "$e" = on ]
 ok $? "best-setups rows (two B-series: $a, unlike: $b, --no-auto: $c, --gpus 1 given: $d, B390 35B chunks: $e)"
 OPTC=(); GPUS=0; SW_PC=""; unset -f sw_discrete; source "$root/zero-launcher.sh"
+# 19. #119: Inkling 2's DSpark drafter for --model FILE: unsloth's layout (the drafter in another snapshot of the
+#     model's repository), bartowski's (unsloth's drafter by the model's name), a model in a snapshot's subfolder,
+#     none for another Inkling model; Inkling 2 by its GGUF header; --dspark auto / off / FILE in the command, no
+#     --mtp for Inkling 2, none for another model (and --dspark FILE refused there), a bad --dspark refused
+T=$(mktemp -d); export HF_HUB_CACHE="$T/hub"
+un="$HF_HUB_CACHE/models--unsloth--Inkling-2-Mini-GGUF/snapshots"; bt="$HF_HUB_CACHE/models--bartowski--Inkling-2-Mini-GGUF/snapshots/c3"
+mkdir -p "$un/a1" "$un/b2/Mainline_Support" "$bt" "$T/big" "$T/q" "$T/own"
+ink="$un/a1/Inkling-2-Mini-UD-IQ4_XS.gguf"; drf="$un/b2/dspark-Inkling-2-Mini-Q8_0.gguf"; own="$T/own/dspark-mine.gguf"
+: > "$ink"; : > "$drf"; : > "$un/b2/Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf"; : > "$bt/Inkling-2-Mini-Q4_K_M.gguf"
+: > "$T/big/Inkling-3-Big-Q4_K_M.gguf"; : > "$T/q/Qwen3.5-4B.gguf"; : > "$own"
+printf 'GGUF\003\000\000\000general.architecture\010\000\000\000\015\000\000\000\000\000\000\000inkling2_loop' > "$T/q/model.gguf"
+f1=$(find_dspark "$ink"); f2=$(find_dspark "$bt/Inkling-2-Mini-Q4_K_M.gguf"); f3=$(find_dspark "$un/b2/Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf")
+f4=$(find_dspark "$T/big/Inkling-3-Big-Q4_K_M.gguf"); fam=$(dspark_family dspark-Inkling-2-Mini-UD-Q4_K_XL.gguf)
+is_inkling "$T/q/model.gguf"; h1=$?; is_inkling "$T/q/Qwen3.5-4B.gguf"; h2=$?
+[ "$f1" = "$drf" ] && [ "$f2" = "$drf" ] && [ "$f3" = "$drf" ] && [ -z "$f4" ] && [ "$fam" = Inkling-2-Mini ] && [ $h1 = 0 ] && [ $h2 = 1 ]
+ok $? "DSpark drafter found (unsloth: $f1, bartowski: $f2, subfolder: $f3, other: '$f4', family $fam, header $h1 / $h2)"
+cat_load; OPTC=(); GPUS=1; SW_PC=""; PORT=8090; HOST=""; EXTRA=(); SEL_DRAFT=""
+MTP=1; DSPARK=auto; dspark_pick "$ink" >/dev/null; server_cmd /m.gguf "$MTP"; a="${CMD[*]}"
+DSPARK=off; dspark_pick "$ink" >/dev/null; server_cmd /m.gguf "$MTP"; b="${CMD[*]}"
+DSPARK=$own; dspark_pick "$ink" >/dev/null; server_cmd /m.gguf "$MTP"; c="${CMD[*]}"
+EXTRA=(--dspark /x/dspark-y.gguf); DSPARK=auto; dspark_pick "$ink" >/dev/null; server_cmd /m.gguf "$MTP"; e="${CMD[*]}"; EXTRA=()
+MTP=1; DSPARK=auto; dspark_pick "$T/q/Qwen3.5-4B.gguf" >/dev/null; server_cmd /m.gguf "$MTP"; d="${CMD[*]}"
+DSPARK=$own; dspark_pick "$T/q/Qwen3.5-4B.gguf" 2>/dev/null; r=$?
+OUT=$(bash "$root/zero-launcher.sh" --dspark nope --check 2>&1); rc=$?
+[[ "$a" == *"--dspark $drf"* ]] && [[ "$a" != *--mtp* ]] && [[ "$b" != *--dspark* ]] && [[ "$b" != *--mtp* ]] &&
+  [[ "$c" == *"--dspark $own"* ]] && [[ "$e" != *"--dspark $drf"* ]] && [[ "$e" == *"--dspark /x/dspark-y.gguf"* ]] &&
+  [[ "$d" == *--mtp* ]] && [[ "$d" != *--dspark* ]] && [ $r = 1 ] && [ $rc = 2 ] && [[ "$OUT" == *"--dspark: auto, off"* ]]
+ok $? "--dspark in the command (auto: $a | off: $b | file: $c | after --: $e | other model: $d, file refused $r, bad value $rc)"
+MTP=0; DSPARK=auto; DSPARK_FILE=""; unset HF_HUB_CACHE; rm -rf "$T"
 
 echo "test_zero_launcher: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

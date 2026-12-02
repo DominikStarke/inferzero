@@ -58,15 +58,41 @@ $rules = @(
   @('^engine\.h \(inline\)$', '.', '-', 'stays: the bandwidth probe', '-'),
   @('^engine_npu\.h \(inline\)$', '.', 'Phase 2 (the 27B''s `mtl-npu` setup)', 'the `npu` strategy''s helpers; follow the W8 layout if the loaders change it', 'laptop (Meteor Lake NPU), golden with the NPU on')
 )
+# the products computed off the GPU, which have no __kernel: the CPU and the NPU (the user, 2026-12-02: "add the CPU and
+# NPU rows"). Each is a function in an engine header, "HEADER.h (CPU)" / "(NPU)", that tests/test_route_table.ps1 finds by
+# name; a row whose function is gone is STALE. file label | function | turn | destination | checked by
+$hostPaths = @(
+  @('engine_hostcpu.h (CPU)', 'host_cpu_gemv', 'Phase 2', 'the `host_cpu` strategy: one token''s GEMV of a matrix kept in host memory, computed by the CPU (`ARC_HOST_CPU`, the discrete default)', 'golden with host weights (`ARC_HOST_WEIGHTS_GB`), gemm_check'),
+  @('engine_xcpu.h (CPU)', 'xcpu_run', 'item 7', 'ExpertTiles'' `cpu_experts` strategy: the experts the GPU cache misses, computed by the CPU (`ARC_XCPU`)', 'golden 35B with `ARC_XCPU=1`, gemm_check experts'),
+  @('engine_npu.h (NPU)', 'npu_rows', 'Phase 2 (the 27B''s `mtl-npu` setup)', 'the `npu` strategy: a dense product''s rows on the Meteor Lake NPU', 'laptop (Meteor Lake NPU), golden with the NPU on'),
+  @('engine_npu.h (NPU)', 'npu_qkv_start', 'Phase 2 (the 27B''s `mtl-npu` setup)', 'the `npu` strategy for q / k / v, overlapped with the GPU', 'laptop (Meteor Lake NPU), golden with the NPU on'),
+  @('engine_npu.h (NPU)', 'npu_gemma_ffn', 'Phase 3: Gemma 4', 'the `npu` strategy for Gemma 4''s FFN', 'laptop (Meteor Lake NPU), golden Gemma 4 with the NPU on'),
+  @('whisper_npu.h (NPU)', 'WhisperNpuEncoder', 'Phase 3: encoders', 'stays Whisper''s encoder graphs on the NPU (`transcribez --device npu`)', 'laptop (Meteor Lake NPU), Whisper''s transcript against the GPU''s')
+)
 $sb = New-Object Text.StringBuilder
-[void]$sb.Append("# Routes: every kernel and where it goes`n`nGenerated from the code by the Researcher on 2026-11-30, after the three checks of the migration plan (design`nsection 6.0a). One row per ``__kernel`` in ``zero/kernels/*.cl`` and per inline kernel in the engine. A family rule gives`neach kernel its turn, destination and check, and a new kernel without a row fails ``tests/test_route_table.ps1``. When a`nroute moves, its row's status column changes (old default, both, new default, old deleted), with the commit.`n`n")
+[void]$sb.Append("# Routes: every kernel and where it goes`n`nGenerated from the code by the Researcher on 2026-11-30, after the three checks of the migration plan (design`nsection 6.0a). One row per ``__kernel`` in ``zero/kernels/*.cl`` and per inline kernel in the engine, and one per product`ncomputed off the GPU (a CPU or NPU function, the file marked ``(CPU)`` / ``(NPU)``). A family rule gives each kernel its`nturn, destination and check, and a new kernel without a row fails ``tests/test_route_table.ps1``. When a route moves,`nits row's status column changes (old default, both, new default, old deleted), with the commit.`n`n")
 $miss = 0; $n = 0
 [void]$sb.Append("| File | Kernel | Turn | Destination | Checked by | Status |`n|---|---|---|---|---|---|`n")
-foreach ($r in ($rows | Sort-Object { $_[0] }, { $_[1] })) {
+# (sorted by ordinal comparison: Windows PowerShell 5.1 and PowerShell 7 order "_" and "." differently under the
+#  culture's rules, so the table came out in another order from each)
+$byKey = @{}
+foreach ($r in $rows) { $byKey["$($r[0])`t$($r[1])"] = $r }
+$keys = [string[]]@($byKey.Keys)
+[Array]::Sort($keys, [StringComparer]::Ordinal)
+foreach ($key in $keys) {
+  $r = $byKey[$key]  # (indexed, not piped: a pipeline would unroll each row's two fields)
   $hit = $null
   foreach ($u in $rules) { if ($r[0] -match $u[0] -and $r[1] -match $u[1]) { $hit = $u; break } }
   if ($hit) { [void]$sb.Append("| ``$($r[0])`` | ``$($r[1])`` | $($hit[2]) | $($hit[3]) | $($hit[4]) | old default |`n"); $n++ }
   else { [void]$sb.Append("| ``$($r[0])`` | ``$($r[1])`` | **none** | **none** | - | old default |`n"); $miss++ }
 }
+$hKeys = [string[]]@($hostPaths | ForEach-Object { "$($_[0])`t$($_[1])" })
+[Array]::Sort($hKeys, [StringComparer]::Ordinal)
+$hBy = @{}
+foreach ($h in $hostPaths) { $hBy["$($h[0])`t$($h[1])"] = $h }
+foreach ($hk in $hKeys) {
+  $h = $hBy[$hk]
+  [void]$sb.Append("| ``$($h[0])`` | ``$($h[1])`` | $($h[2]) | $($h[3]) | $($h[4]) | old default |`n"); $n++
+}
 [IO.File]::WriteAllText($Out, $sb.ToString(), $utf8)
-"rows: $n, without a rule: $miss, total kernels: $($rows.Count)"
+"rows: $n, without a rule: $miss, total kernels: $($rows.Count), CPU / NPU paths: $($hostPaths.Count)"

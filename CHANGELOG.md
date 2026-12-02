@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2 on B-series
+
+- **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
+  B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
+  1,062 tok/s, generation 17.3 -> 39.4 tok/s; after a 32K prompt 527 / 29.8. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_CTRL_TILE` and `ARC_INK_MOE_GEMM` each turn off with `=0`.
+- **Inkling 2's decode attention (`ARC_INK_ATTN_DEC`) is on by default on every GPU** (it was on integrated GPUs and
+  Alchemist only).
+- **On Alchemist cards `ARC_MOE_GU2` now applies to generation only**, as on integrated GPUs: in prompts the per-tile
+  form with it was 6 % slower on a B70, and with the expert GEMM on (the default there) prompts do not use it.
+
 ## 2026-12-02 (unreleased): Inkling 2 on Alchemist
 
 - **Inkling 2 runs 2.8-3.3x faster on prompts and 1.7-2.0x faster in generation on Arc A-series cards (A770 / A750 /
@@ -13,6 +24,14 @@
   an XMX tile the start-up check did not cover; it now compares that tile with DP4a bit for bit, and a difference
   keeps DP4a for those tiles alone, with a line saying so. NVFP4 read exactly per 16 never runs on XMX (it has no
   XMX form). Alchemist cards are unaffected: these tiles run on DP4a there.
+- **The launchers start Inkling 2 with its DSpark drafter** (#119): `zero-server start`, the launcher window and
+  `./zero-launcher.sh --model <file>` find `dspark-*.gguf` next to the model, in any snapshot folder of its Hugging
+  Face repository (unsloth's drafter came in another commit than the model), or a drafter for the same model in
+  another repository, and pass `--dspark` to the server, as `--mtp` is passed for models with an MTP block. Before,
+  only `serverz --dspark FILE` by hand drafted. Off with `-Drafter off` / `-DSpark off` / `-NoMtp` (Linux:
+  `--dspark off`), the window's Drafting: Off; another file with `-DSpark <file>` / `-Drafter <file>` (Linux:
+  `--dspark FILE`); `-Drafter dspark` asks for it and says so when none is found. Presets keep `DSpark`. Never passed
+  for another model, and `--mtp` is no longer passed for an Inkling 2 file outside the model list.
 
 ## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
 
