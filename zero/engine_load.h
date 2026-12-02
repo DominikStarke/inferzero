@@ -582,7 +582,25 @@
     L.qz.K = E;
     L.qz.role = kRoles - 1;
     up_name_ = p + "attn_qkv.weight + attn_gate.weight";
-    L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
+    if (type == GGML_Q4_K && C % 16 == 0 && Di % 16 == 0 && L.qz.N % 16 == 0 && E % 256 == 0 && xe2_q4k_repack()) {
+      const int nsb = E / 256, ng = L.qz.N / 16;
+      std::vector<uint8_t> rep(cat.size());
+#pragma omp parallel for schedule(static)
+      for (int g = 0; g < ng; ++g) {
+        for (int s = 0; s < nsb; ++s) {
+          uint32_t* dst = (uint32_t*)(rep.data() + ((size_t)g * nsb + s) * 16 * 144);
+          for (int r = 0; r < 16; ++r) {
+            const uint32_t* src = (const uint32_t*)(cat.data() + ((size_t)(g * 16 + r) * nsb + s) * 144);
+            for (int k = 0; k < 4; ++k) dst[k * 16 + r] = src[k];
+            for (int k = 0; k < 32; ++k) dst[64 + k * 16 + r] = src[4 + k];
+          }
+        }
+      }
+      L.qz.raw = upload_padded(type, rep.data(), rep.size(), E % 512 == 0, &L.qz.iq3t);
+      L.qz.q4k_xmx = true;
+    } else {
+      L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
+    }
     L.qz.host = up_host_;
     has_qz_ = true;
     const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
@@ -600,6 +618,7 @@
     L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq);
     L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz);
     L.qkv.iq3t = L.z.iq3t = L.qz.iq3t;  // (views of the stack: its layout; rows start at whole pairs)
+    L.qkv.q4k_xmx = L.z.q4k_xmx = L.qz.q4k_xmx;
     L.qkv.host = L.z.host = L.qz.host;  // (and its memory)
     if (L.qz_ab) {
       const cl_mem va = view(C + Di, nab);
