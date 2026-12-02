@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, Inkling 2: two unused buffers no longer made** (`zero/engine_alloc.h` `lm_stream_alloc`: the
+  layer-major residual stream `x_all_` not for Inkling, which never takes that path (`engine.h` forward); `msh_`, the
+  shared expert's output, 64 bytes for Inkling, whose experts sum into `ink_mo_`; `zero/engine_slots.h`'s context
+  estimate counts `x_all_` as it is made). Found with `ARC_DUMP_BUFS` (Inkling's buffers: ~535 KB a chunk token, 334
+  of them `alloc_inkling`'s). Laptop, Inkling 2 Mini UD-IQ4_XS, the load line's GPU buffers (main / this; the expert
+  cache 13.56 GiB, 100 %, in every row):
+
+  | Chunk | ctx 4,096 | ctx 32,768 |
+  |---|---|---|
+  | 512 | 15.46 / 15.41 GiB | 16.44 / 16.29 |
+  | 2,048 | 16.46 / 16.39 | 17.44 / 17.27 |
+  | 4,096 | 17.64 / 17.54 | 18.78 / 18.57 |
+
+  - Answers: golden base / short on Inkling, the 35B and the 4B = baseline (the other models' buffers as before).
+  - Memory: 0.05-0.21 GiB less; the segment's part grows with the context (up to 16,384 rows at a server's).
+
 - **2026-12-02, `ARC_REPLAY=1` (opt-in): one-token generation steps recorded once into mutable command lists and
   replayed, every model** (`zero/replay.h`, `zero/engine.h` `replay_family` / `zrt::RpScope`; the command-list replay
   plan's (b), written 11-24, first run here today). Laptop, correctness only (its launches are cheap): its driver lists

@@ -144,7 +144,9 @@
         q2m_sc_ = S * (F / 32) * 4;
         mh2_ = buf(S * F * 4);
       }
-      msh_ = buf(M * hp.n_embd * 4);
+      // (the shared expert's output; Inkling 2 has none and sums its experts into ink_mo_ (engine_moe.h): 64 bytes,
+      //  not ~9 KB a chunk token, 2026-12-02)
+      msh_ = buf(hp.inkling ? 64 : M * hp.n_embd * 4);
       if (hp.gemma) {  // (Gemma 4 experts: msh_ stays zero; the dense FFN's normed output; the experts' sum)
         fill(msh_, M * hp.n_embd * 4);
         gmlp_ = buf(M * hp.n_embd * 4);
@@ -212,7 +214,7 @@
       }
     if (hp.ds41) alloc_ds41();
     if (hp.inkling) alloc_inkling();
-    if (lm_prompts() && (!hp.ds41 || ds_lm_on())) {  // (DeepSeek-V4.1: with ARC_DS_LM only, zero/engine_ds41.h)
+    if (lm_stream_alloc()) {  // (DeepSeek-V4.1: with ARC_DS_LM only, zero/engine_ds41.h; not Inkling)
       // residual stream of a layer-major segment (+ one chunk of padding rows)
       lm_seg_ = lm_seg_for(ctx);
       const size_t rows = (size_t)lm_seg_ + max_chunk;
@@ -238,6 +240,10 @@
     if (has_mtp) spec_logits_host_.resize((size_t)hp.n_vocab * (1 + max_drafts()));
     x_host_.resize(M * hp.hce());
   }
+  // the layer-major residual stream (x_all_) is made: a model whose prompts can go layer by layer (engine.h forward).
+  // Not Inkling 2, which never takes that path: 2026-12-02, its x_all_ was ~9 KB a chunk token plus a segment of up
+  // to 16,384 rows (~150 MB at a server's context) never used (ARC_DUMP_BUFS)
+  bool lm_stream_alloc() const { return lm_prompts() && !hp.inkling && (!hp.ds41 || ds_lm_on()); }
   // tokens per layer-major prompt segment (Flash Next: 8192, its residual rows are 4 streams wide)
   int lm_seg_for(int c) const { return std::max(max_chunk, std::min(c, hp.ds41 ? ds_lm_seg() : hp.hc ? 8192 : small_plan_ ? small_seg_ : 16384) / max_chunk * max_chunk); }  // (small_plan_: plan_tight)
   // Prompts longer than a chunk go layer by layer (forward_layer_major) with just-in-time or streamed weights, and,

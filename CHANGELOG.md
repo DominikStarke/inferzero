@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2's buffers
+
+- **Inkling 2 takes less GPU memory for its working buffers** (0.05-0.21 GiB, more with a long context and a big
+  prompt chunk), left to its expert cache: two buffers it never used are no longer made (the layer-major prompt
+  stream other models use, and the shared expert's output). The answers are the same, bit for bit.
+
 ## 2026-12-02 (unreleased): gemm_check with two-pass H8
 
 - **`gemm_check` checks H8's prompt GEMMs right with `ARC_H8_Q2=1`** (two int8 planes, the value and its residual):
