@@ -87,8 +87,15 @@ the iGPU path unchanged by discrete-only work.
 3. Copy drafting in front of DSpark (Inkling). Inkling 2's self-draft, to measure: draft a token with its loop core
    (layers 6-17) run once instead of three times, verified by the full model (the same text); it pays only if the
    acceptance rate beats the draft's cost (about a third of a token), opt-in until the number decides.
-   (Copy drafting with no drafter file for every model was added 12-02 and taken out the same day, the user: "Copy
-   drafting without a drafter file. -> take this out".)
+   **Copy drafting with no drafter file, for every model** (the user, 12-02: taken out, then after discussing it,
+   "keep it in"): copy (n-gram) drafting from the context whatever is loaded. Today the server drafts only with a
+   drafter (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`; about 40 places assume `has_mtp`, and the
+   verification buffers exist only with a drafter), so a file without an MTP head or drafter never drafts. What it's
+   for: code editing and agents, where answers repeat the context (on top of MTP, 11-21: a code edit +39 % on the 4B,
+   +26 % on the 27B; a summary unchanged); chat and reasoning gain nothing. Before building: whether verification takes
+   sampled requests as well as greedy ones. Built after Phase 2's GEMV strategies, since verification runs on the
+   2-8-row GEMV that still spills on B-series; checked by the greedy text equal with and without, tg A B B A on code
+   edits and summaries, dense and MoE (a failed draft costs a MoE model its extra experts).
 4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry; Inkling 2's entry
    in the Linux launcher's catalog (Windows has one; on Linux it is reachable only with `--model FILE`, found 12-02).
 
