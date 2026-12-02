@@ -362,6 +362,17 @@
   for gate and up) and the driver's spill and private bytes; `ARC_GEMM_PLAN=1` prints each as a `gemm-layer: form`
   line. The contributor kit's new `-Shared` (`--shared` in `contrib_kit.sh`) runs every step with the layer on, keeps
   those lines in step A and counts the forms and the spilling ones. Check-only: nothing is chosen by the record yet.
+## 2026-12-03 (unreleased): 16-row interleaved Q4_K layout for 16-lane XMX (`ARC_Q4K_REPACK=1`)
+
+- **Opt-in 16-row interleaved Q4_K weight repacking (`ARC_Q4K_REPACK=1`) for 16-lane XMX cards (Xe2 / Xe3).**
+  Repacks Q4_K matrices (including stacked `qkv` + `z` views) at load time into 16-row tiles with 0 extra VRAM
+  (~260–400 ms load overhead), so `gemv_mt_xmx_q4k` (`zero/kernels/gemv_xmx.cl`) reads weights with coalesced
+  `intel_sub_group_block_read8` and computes `T = 1..8` via DPAS with 0 register spills; `decode_w8_sb` reads the
+  same layout (`-DQ4K_XMX`, bit-identical on `pp601`).
+  - 2× Arc Pro B60, Swift-1.5-Qwen3.8-27B Q4_K_M: MTP (`--mtp --mtp-drafts 5`) 70.76 -> **81.94 tok/s** (n=128,
+    +15.8 %) / 65.97 -> **82.59 tok/s** (n=256); `--bench-batch 4` 104.4 -> **112.6 tok/s** (+7.9 %, bit-identical).
+  - 4× Arc Pro B60: MTP 86.60 -> **95.67 tok/s** (+10.5 %); `--bench-batch 8` 153.2 -> **178.1 tok/s** (+16.3 %,
+    bit-identical).
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 

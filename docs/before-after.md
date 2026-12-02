@@ -670,6 +670,22 @@ That property is what every speed change is held to:
   IQ3_S, A B B A, `runz --bench-pp 4096 --n 1` and `--bench-pp 512 --n 128`: off pp4096 127.8 tok/s (125.6-130.0),
   tg128 5.33 (5.18-5.48); on **130.4** (127.2-133.5), tg128 **5.39** (5.26-5.51): within the runs' spread, no cost.
   VRAM / RAM: none.
+- **2026-12-03, `ARC_Q4K_REPACK=1` (opt-in): 16-row interleaved Q4_K layout for 16-lane XMX**
+  (`zero/kernels/gemv_xmx.cl` `gemv_mt_xmx_q4k` `-DQ4K_XMX -DSK=4`, `zero/kernels/decode.cl` `decode_w8_sb` `-DQ4K_XMX`,
+  `zero/engine_load.h` `make_weight` and `L.qz`, `zero/engine.h`, `zero/xe2/engine_xe2.h`). Repacks Q4_K matrices into
+  16-row tiles at load time (0 extra VRAM, ~260–400 ms load time) so `gemv_mt_xmx_q4k` reads weights via coalesced
+  `intel_sub_group_block_read8` and runs DPAS for `T = 1..8` with 0 register spills (iGPUs untouched). Swift-1.5-Qwen3.8
+  27B Q4_K_M, Linux, driver 26.40.40196:
+  - 2× Arc Pro B60, `--gpus 2 --mtp --mtp-drafts 5`: n=128 70.76 -> **81.94 tok/s** (+15.8 %, 48.89 -> 42.22 ms/step);
+    n=256 65.97 -> **82.59 tok/s** (49.12 -> 41.89 ms/step).
+  - 2× Arc Pro B60, `--gpus 2 --bench-batch 4`: B=1 36.1 -> 36.1, B=2 64.5 -> **65.8**, B=3 87.7 -> **92.5**,
+    B=4 104.4 -> **112.6 tok/s** (+7.9 %); `4 slots x 8 steps: logits bit-identical`.
+  - 4× Arc Pro B60, `--gpus 4 --chunk 1024 --mtp --mtp-drafts 5 --n 128` (`ARC_TP_INBOX_MAX_MB=0`): 86.60 ->
+    **95.67 tok/s** (+10.5 %, 39.95 -> 35.21 ms/step).
+  - 4× Arc Pro B60, `--gpus 4 --chunk 512 --bench-batch 8` (`ARC_TP_P2P=0`): B=4 129.2 -> **138.5** (+7.2 %),
+    B=6 142.3 -> **161.8** (+13.7 %), B=8 153.2 -> **178.1 tok/s** (+16.3 %); `8 slots x 8 steps: logits bit-identical`.
+  - Prompt `decode_w8_sb -DQ4K_XMX` (`pp601`, `--dump-logits` `ARC_Q4K_REPACK=0` vs `1`): **bit-identical** (`cmp` 0 diff).
+  - Memory: 0 extra VRAM.
 
 - **2026-12-03, runz's resident W8 without the fixed 9 GB budget; no 16 GiB partial-W8 ceiling** (follow-up of item 3
   C; `zero/runz.cpp`: without `--budget`, a dry probe with every layer's decoded copy resident at the run's own context,
