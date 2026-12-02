@@ -37,12 +37,14 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   // with use_rpos the rows carry their own (t, h, w) positions (image tokens, Qwen3-VL interleaved M-RoPE: pair fi
   // takes h when fi % 3 == 1 and fi < 3 * sect.y, w when fi % 3 == 2 and fi < 3 * sect.z, else t)
   const int pos = pos0 + m, half_rot = n_rot / 2, rp_text = pos + rope_shift;
-  float pv[16];
+  // (each partner value shuffled in its own step, by every lane, rather than all 16 first: one live copy instead of
+  //  16. v[i] changes only in step i, after its shuffle, so the values are the same. With pv[16] the kernel spilled
+  //  224 bytes a thread with -DSB=1 on the Core Ultra 5 125H (driver 32.0.101.9175) and 544 on an A750, as the
+  //  drivers report it)
 #pragma unroll
-  for (int i = 0; i < 16; ++i) pv[i] = intel_sub_group_shuffle_xor(v[i], 2);
-  if (16 * lane < n_rot) {
-#pragma unroll
-    for (int i = 0; i < 16; ++i) {
+  for (int i = 0; i < 16; ++i) {
+    const float pvi = intel_sub_group_shuffle_xor(v[i], 2);
+    if (16 * lane < n_rot) {
       const int e = 16 * lane + i, fi = e % half_rot;
       int rp = rp_text;
       if (use_rpos) {
@@ -52,7 +54,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
       }
       const float theta = (float)rp * pow(theta_scale, (float)fi);
       const float c = cos(theta), sn = sin(theta);
-      v[i] = e < half_rot ? v[i] * c - pv[i] * sn : v[i] * c + pv[i] * sn;
+      v[i] = e < half_rot ? v[i] * c - pvi * sn : v[i] * c + pvi * sn;
     }
   }
   if (isq)
