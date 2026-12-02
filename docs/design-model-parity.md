@@ -89,15 +89,24 @@ the iGPU path unchanged by discrete-only work.
    acceptance rate beats the draft's cost (about a third of a token), opt-in until the number decides.
    **Copy drafting with no drafter file, for every model** (the user, 12-02: taken out, then after discussing it,
    "keep it in"; "it should work with or without mtp"): copy (n-gram) drafting from the context whatever is loaded,
-   one feature in both cases: with an MTP head or a drafter, a copied step drafts from the context and the drafter
-   drafts the others (today's `--copy-draft`); without one, copied steps draft from the context and the other steps
-   decode one token as usual. The same switch and launcher option either way, so a user never has to know whether
-   the file has MTP. Today the server drafts only with a
+   one feature in front of whatever drafts (the user: "can it be general, like working with or without mtp,
+   dflash/flash2, dspark"): each step first looks for the last tokens earlier in the context; a match drafts what
+   followed there, and otherwise the loaded drafter drafts as it does now: the MTP head, DFlash2, Gemma's drafter,
+   DSpark, or nothing (one token as usual). Today it runs only in front of MTP (`--copy-draft`); DSpark returns before
+   the lookup (`engine_drafters.h`) and DFlash2 isn't wired to it. One lookup and one verification path shared by all
+   drafters, as the block contract's drafting part (section 2), and the same switch and launcher option for every
+   model, so a user never has to know which drafter the file has. Today the server drafts only with a
    drafter (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`; about 40 places assume `has_mtp`, and the
    verification buffers exist only with a drafter), so a file without an MTP head or drafter never drafts. What it's
    for: code editing and agents, where answers repeat the context (on top of MTP, 11-21: a code edit +39 % on the 4B,
-   +26 % on the 27B; a summary unchanged); chat and reasoning gain nothing. Before building: whether verification takes
-   sampled requests as well as greedy ones. Built after Phase 2's GEMV strategies, since verification runs on the
+   +26 % on the 27B; a summary unchanged); chat and reasoning gain nothing. Verification takes sampled requests too
+   (checked 12-02, `tools/server_chat.h`: every drafter but DSpark, which is greedy-only unless `ARC_DSP_SAMPLED=1`):
+   the token is sampled from the model's own row and a draft is kept only if it equals it, so a draft's acceptance is
+   the model's probability of it; low-temperature editing keeps most of the gain. (Speculative sampling proper, a
+   draft kept with probability min(1, p/q), gains nothing for a one-token draft like a copy, the same acceptance; it
+   could raise sampled acceptance only for drafters with a full distribution drafted by sampling, MTP's head, DFlash2
+   and Gemma's drafter: low priority, measured by acceptance at temperature 0.7-1.0.) Built after Phase 2's GEMV
+   strategies, since verification runs on the
    2-8-row GEMV that still spills on B-series; checked by the greedy text equal with and without, tg A B B A on code
    edits and summaries, dense and MoE (a failed draft costs a MoE model its extra experts).
 4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry; Inkling 2's entry
