@@ -404,7 +404,25 @@
     w.N = N;
     w.K = K;
     if (view) up_name_.clear();  // (a view uploads nothing: no name left over for the next upload)
-    w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
+    if (!view && type == GGML_Q4_K && N % 16 == 0 && K % 256 == 0 && xe2_q4k_repack()) {
+      const int nsb = K / 256, ng = N / 16;
+      std::vector<uint8_t> rep(nbytes);
+#pragma omp parallel for schedule(static)
+      for (int g = 0; g < ng; ++g) {
+        for (int s = 0; s < nsb; ++s) {
+          uint32_t* dst = (uint32_t*)(rep.data() + ((size_t)g * nsb + s) * 16 * 144);
+          for (int r = 0; r < 16; ++r) {
+            const uint32_t* src = (const uint32_t*)(data + ((size_t)(g * 16 + r) * nsb + s) * 144);
+            for (int k = 0; k < 4; ++k) dst[k * 16 + r] = src[k];
+            for (int k = 0; k < 32; ++k) dst[64 + k * 16 + r] = src[4 + k];
+          }
+        }
+      }
+      w.raw = upload_padded(type, rep.data(), nbytes, K % 512 == 0, &w.iq3t);
+      w.q4k_xmx = true;
+    } else {
+      w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
+    }
     w.host = !view && up_host_;  // (a view: its stack's, set by the caller as iq3t is)
     // Q8_0 (per-32 float scales) is fastest in its own repacked kernel; everything else goes through W8. The
     // repacked copy is kept only with resident weights of a dense model; otherwise (MoE: ~1.5 GB of Q8_0 matrices

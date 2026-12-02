@@ -41,6 +41,7 @@ struct GpuWeight {
   int N = 0, K = 0;
   cl_mem raw = nullptr;               // raw GGUF rows
   bool iq3t = false;                  // (IQ3_S rows in pairs of planes, ARC_IQ3S_TILE: its kernels built -DIQ3T)
+  bool q4k_xmx = false;               // (Q4_K 16-row interleaved for XMX, ARC_Q4K_REPACK=1)
   bool w8_mins = false;               // (Q2_K / Q4_K / Q5_K decoded with their mins, not requantized: Flash Next's precise mode)
   bool host = false;                  // (raw rows in host memory, plan_tight: matmul1's one-token GEMV in row pieces, #99)
   cl_mem wq = nullptr, wh = nullptr;  // resident GEMM form (W8, or repacked Q8_0); null = decode just in time
@@ -1847,6 +1848,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         &g == &lm_head_ || &u == &lm_head_)
       return false;
     if (g.iq3t != u.iq3t) return false;  // (one kernel for both: one layout, ARC_IQ3S_TILE)
+    if (g.q4k_xmx || u.q4k_xmx) return false;
     if (g.host || u.host) return false;  // (host memory: matmul1's pieces, #99; one launch of both would read it all)
     if (!g.guk) {
       bool vk = false;
@@ -1920,6 +1922,18 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     //  zero/gemm/layer.h)
     if (cur_T_ == 1) {
       const GemmRouteScope rs(*this, gemm::Route::Gemv);  // (the CPU's share, host_cpu_gemv, builds no kernel)
+      if (w.q4k_xmx && !q2_fuse_ && head_defs(w).empty()) {
+        const int sk = 4;
+        cl_kernel k = kernel("gemv_xmx", "-DQ4K_XMX -DTB=1 -DSK=" + std::to_string(sk), "gemv_mt_xmx_q4k");
+        int N = w.N, K = w.K, M = Mp, T = 1;
+        rd_bytes += raw_bytes(w);
+        set_args(k, 0, w.raw, N, K, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
+        const size_t rows_per_wg = 256 / sk;
+        size_t g1 = ((size_t)N + rows_per_wg - 1) / rows_per_wg * 256, l1 = 256;
+        launch_bytes(gemv_bytes(raw_bytes(w), K, N, 1, a));
+        run(name, k, 1, &g1, &l1);
+        return;
+      }
       // rows per sub-group: enough sub-groups for small N; very tall matrices (an lm_head of short rows) do better
       // with more sub-groups again (gemv1_rows)
       if (act32 && host_cpu_gemv(w, Mp, C, c_off, a)) {  // (a matrix in host memory, ARC_HOST_CPU=1: zero/xe2)
@@ -2019,6 +2033,18 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now
       // gemv_mt_v) 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
       const int tb = cur_T_;
+      if (w.q4k_xmx && !q2_fuse_ && head_defs(w).empty()) {
+        const int sk = 4;
+        cl_kernel k = kernel("gemv_xmx", "-DQ4K_XMX -DTB=" + std::to_string(tb) + " -DSK=" + std::to_string(sk), "gemv_mt_xmx_q4k");
+        int N = w.N, K = w.K, M = Mp, T = cur_T_;
+        rd_bytes += raw_bytes(w);
+        set_args(k, 0, w.raw, N, K, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
+        const size_t rows_per_wg = 256 / sk;
+        size_t g1 = ((size_t)N + rows_per_wg - 1) / rows_per_wg * 256, l1 = 256;
+        launch_bytes(gemv_bytes(raw_bytes(w), K, N, T, a));
+        run(name, k, 1, &g1, &l1);
+        return;
+      }
       if (w.type == GGML_Q4_K && !q2_fuse_ && head_defs(w).empty() && xe2_gemv_mt_xmx()) {
         cl_kernel k = kernel("gemv_xmx", "-DTB=" + std::to_string(tb), "gemv_mt_xmx_q4k");
         int N = w.N, K = w.K, M = Mp, T = cur_T_;

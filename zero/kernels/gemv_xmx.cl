@@ -6,6 +6,9 @@
 #ifndef TB
 #define TB 4
 #endif
+#ifndef SK
+#define SK 1
+#endif
 
 inline float f16(uint h) { return as_float(vload_half(0, (const __private half*)&h)); }
 
@@ -15,24 +18,46 @@ __kernel void gemv_mt_xmx_q4k(__global const uchar* restrict raw, int N, int K,
                               __global const ushort* restrict absum, int M, int T,
                               __global float* restrict C, int ldc, int c_off, int accumulate) {
   const int lane = get_sub_group_local_id();
-  const int n = get_global_id(0);
+  const int sg = get_sub_group_id();
+  const int k_id = sg % SK;
+  const int r_loc = sg / SK;
+  const int row_sg = get_group_id(0) * (get_num_sub_groups() / SK) + r_loc;
+  const int n = row_sg * 16 + lane;
   const int nr = min(n, N - 1);
   const int nsb = K / 256;
+  const int s0 = (nsb * k_id) / SK;
+  const int s1 = (nsb * (k_id + 1)) / SK;
+#ifndef Q4K_XMX
   __global const uchar* row_ptr = raw + (size_t)nr * nsb * 144;
+#endif
 
   float acc[TB];
 #pragma unroll
   for (int t = 0; t < TB; ++t) acc[t] = 0.0f;
 
-  for (int s = 0; s < nsb; ++s) {
+  for (int s = s0; s < s1; ++s) {
+#ifdef Q4K_XMX
+    // 16-row interleaved tile: 64 uints header + 512 uints qs = 576 uints (16 * 144 B)
+    const int g = min(row_sg, (N / 16) - 1);
+    __global const uint* tile = (__global const uint*)(raw + ((size_t)g * nsb + s) * (16 * 144));
+    const uint4 h = (uint4)(intel_sub_group_block_read(tile),
+                            intel_sub_group_block_read(tile + 16),
+                            intel_sub_group_block_read(tile + 32),
+                            intel_sub_group_block_read(tile + 48));
+#else
     __global const uchar* p = row_ptr + (size_t)s * 144;
     const uint4 h = vload4(0, (__global const uint*)p);
+#endif
     const float d = f16(h.x & 0xFFFFu);
     const float dmin = f16(h.x >> 16);
 
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
+#ifdef Q4K_XMX
+      const uint8 q = intel_sub_group_block_read8(tile + 64 + j * 128);
+#else
       const uint8 q = vload8(0, (__global const uint*)(p + 16 + 32 * j));
+#endif
       const uint8 lo = q & 0x0F0F0F0Fu;
       const uint8 hi = (q >> 4) & 0x0F0F0F0Fu;
 
@@ -80,6 +105,24 @@ __kernel void gemv_mt_xmx_q4k(__global const uchar* restrict raw, int N, int K,
     }
   }
 
+#if SK > 1
+  __local float red[16 / SK][SK][16][TB];
+#pragma unroll
+  for (int t = 0; t < TB; ++t) red[r_loc][k_id][lane][t] = acc[t];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (k_id == 0 && n < N) {
+#pragma unroll
+    for (int t = 0; t < TB; ++t) {
+      if (t < T) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int k = 0; k < SK; ++k) sum += red[r_loc][k][lane][t];
+        __global float* dst = C + (size_t)t * ldc + c_off + n;
+        *dst = accumulate ? *dst + sum : sum;
+      }
+    }
+  }
+#else
   if (n < N) {
 #pragma unroll
     for (int t = 0; t < TB; ++t) {
@@ -89,4 +132,5 @@ __kernel void gemv_mt_xmx_q4k(__global const uchar* restrict raw, int N, int K,
       }
     }
   }
+#endif
 }
