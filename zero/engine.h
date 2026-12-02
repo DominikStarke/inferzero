@@ -1584,11 +1584,11 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     events_.clear();
   }
 
-  void decode_w8(const GpuWeight& w, cl_mem dq, cl_mem dh) { decode_w8(w.raw, w.type, w.N, w.K, dq, dh, w.iq3t, w.w8_mins); }
+  void decode_w8(const GpuWeight& w, cl_mem dq, cl_mem dh) { decode_w8(w.raw, w.type, w.N, w.K, dq, dh, w.iq3t, w.w8_mins, w.q4k_xmx); }
   // (iq3t: the rows tiled, ARC_IQ3S_TILE; the experts (engine_moe.h) never are)
   // (mins: a Q2_K / Q4_K / Q5_K matrix as its own values, scales and mins, gemm.cl's variants 102 / 103, kernels/decode.cl
   //  -DW8_MINS)
-  void decode_w8(cl_mem raw, uint32_t type, int N, int K, cl_mem dq, cl_mem dh, bool iq3t = false, bool mins = false) {
+  void decode_w8(cl_mem raw, uint32_t type, int N, int K, cl_mem dq, cl_mem dh, bool iq3t = false, bool mins = false, bool q4k_xmx = false) {
     // (the W8 layout is in groups of 16 rows: a partial last group would write past w8_bytes_q / w8_bytes_h)
     if (N % 16) throw std::runtime_error("decode_w8: N = " + std::to_string(N) + " is not a multiple of 16");
     // (no buffer to decode into, or too small for it: an error, not a launch. A matrix decoded just in time for a role
@@ -1625,7 +1625,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
-    cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : ""),
+    cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (q4k_xmx ? " -DQ4K_XMX" : ""),
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
     size_t gws[2] = {(size_t)N, (size_t)K / 256}, lws[2] = {lx, 1};

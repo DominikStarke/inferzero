@@ -734,6 +734,17 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
     sbu[54] = (pr[54] >> (16 * hb)) & 0xFFFF;  // its d, in the low half
   }
   const uchar* p = (const uchar*)sbu;
+#elif defined(Q4K_XMX)
+  uint sbu[BBP / 4];
+  {
+    __global const uint* tile = (__global const uint*)(raw + ((size_t)(n / 16) * nsb + s) * (16 * 144));
+    const int r = n & 15;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) sbu[k] = tile[k * 16 + r];
+#pragma unroll
+    for (int k = 0; k < 32; ++k) sbu[4 + k] = tile[64 + k * 16 + r];
+  }
+  const uchar* p = (const uchar*)sbu;
 #else
   uint sbu[BBP / 4];
   {
