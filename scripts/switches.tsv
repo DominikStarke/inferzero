@@ -297,6 +297,7 @@ ARC_SPEECH_OOM	tests	no	none	stays hidden: test / log / profile
 ARC_TEST_DRIVER	tests	no	kind	stays hidden: test / log / profile
 ARC_TIGHT_SMALL	the prompt GEMMs	yes	kind	registry row
 ARC_TOOL_CONSTRAINT	the server and its files	no	userdoc	stays: a user option
+ARC_TP_ATT_KVSPLIT	multi-GPU	no	docs	registry row
 ARC_TP_ATT_QSPLIT	multi-GPU	no	kind	registry row
 ARC_TP_DEVSYNC	multi-GPU	no	kind,userdoc	stays: a user option (README.md advertises it)
 ARC_TP_DEVSYNC_WRAP	multi-GPU	no	none	stays hidden: test / log / profile
