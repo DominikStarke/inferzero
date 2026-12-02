@@ -67,6 +67,7 @@
       z_ = sub(a, 0, z_bytes);
       mh_ = sub(a, 0, hb);
       cl_mem b = buf(std::max(cv_bytes + o_bytes + qr_bytes, yb));
+      moe_yb_ = b, moe_yb_bytes_ = std::max(cv_bytes + o_bytes + qr_bytes, yb);  // (Inkling's attention rows share it)
       conv_out_ = sub(b, 0, cv_bytes);
       o_ = sub(b, cv_bytes, o_bytes);
       qrope_ = sub(b, cv_bytes + o_bytes, qr_bytes);

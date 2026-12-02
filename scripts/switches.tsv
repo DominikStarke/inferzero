@@ -199,6 +199,7 @@ ARC_INK_ATTN_DEC_CK	a model's own path: Inkling 2	yes	none	decide in item 7: an 
 ARC_INK_ATTN_DEC_KB	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_PP	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_SG	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_OWN	a model's own path: Inkling 2	yes	docs	stays hidden: test / log / profile
 ARC_INK_ATTN_PP	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PP_TT	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PS	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
