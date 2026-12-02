@@ -52,6 +52,29 @@
       zlog::eprintf("gemm_check: an expert cache fills this GPU: the dense and fused checks at --quick's sizes (the full "
                     "ones: a dense model); the experts' in full\n");
     }
+    // (the load without the model's matrices (EngineOptions::no_weights): one of layer 0's matrices set as a kernel
+    //  argument must stop with its name, not reach the GPU; the row says so)
+    if (opt.no_weights && !layers_.empty()) {
+      const Layer& L0 = layers_[0];
+      const GpuWeight* w = L0.qkv.raw ? &L0.qkv : L0.wq.raw ? &L0.wq : nullptr;
+      GcRow r;
+      r.type = "-", r.shape = "load", r.form = "no_weights guard", r.ref = "layer 0's matrix as a kernel argument";
+      if (!w) {
+        r.status = "not taken", r.note = "layer 0 has no qkv or q matrix";
+      } else {
+        cl_kernel k = kernel("ops", "", "add_rmsnorm");
+        try {
+          const cl_mem m = w->raw;
+          clSetKernelArg(k, 0, sizeof(cl_mem), &m);
+          r.status = "FAIL", r.note = "set without an error";
+        } catch (const std::exception& e) {
+          const std::string msg = e.what();
+          r.status = msg.find("blk.0.") != std::string::npos ? "ok" : "FAIL";
+          r.note = msg;
+        }
+      }
+      rows.push_back(r);
+    }
     gc_gen_.gc_rng_ = o.seed * 0x9E3779B97F4A7C15ull + 1;
     gc_gen_.gc_offsets_ = o.offsets;
     const int tm = gemm_tm(), kmax = aq_max_k(), mmax = max_chunk;

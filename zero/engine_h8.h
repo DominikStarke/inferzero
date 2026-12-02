@@ -392,7 +392,7 @@
   //  ARC_H8_E2E=0: skipped)
   void h8_e2e_check() {
     static const bool off = getenv("ARC_H8_E2E") && atoi(getenv("ARC_H8_E2E")) == 0;
-    if (off || !h8_ || opt.dry || layers_.empty() || hp.moe || hp.hc || hp.gemma || hp.ds41 || hp.inkling || !hp.n_embd) return;
+    if (off || !h8_ || opt.dry || opt.no_weights || layers_.empty() || hp.moe || hp.hc || hp.gemma || hp.ds41 || hp.inkling || !hp.n_embd) return;
     Layer& L = layers_[0];
     const GpuWeight* w = L.qkv.N ? &L.qkv : L.wq.N ? &L.wq : nullptr;
     const int Mp = std::min(max_chunk, 256) / 32 * 32, E = hp.n_embd;

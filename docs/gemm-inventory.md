@@ -1251,7 +1251,10 @@ Each fused form in use: the unfused chain it replaces, its switch and default, w
   `gemm_check` loads without it). lact-lab's A770 files (16 GB, the 35B-A3B at 21 GB) still skip 936 of 1,005 cases,
   which may be a real lack of room. When the kit's per-reason counts come back ("skipped N: ..."), check whether the
   1.5 GiB is more than a case needs (the case's own buffers are counted already; the margin covers the driver and the
-  kernels it builds), and whether the dense checks belong to a dense model there, as on the laptop.
+  kernels it builds), and whether the dense checks belong to a dense model there, as on the laptop. Since 2026-12-02
+  (item 3 D) a dense model's matrices are not uploaded at all (`EngineOptions::no_weights`): the 27B's load is 2.18 GiB
+  on the laptop with 10.79 GiB left out, so a 16 GB card has the room; a MoE model loads as before (its expert checks
+  read its own router and shared expert). A use of a matrix left out stops with its name (the `no_weights guard` row).
 - **To look at: one position at 0.14-0.16 KL through the per-tile expert kernels** (`moe_gateup_q` / `moe_down_q`;
   2026-12-01, the laptop, 480 tokens of USAGE.md against ref_forward). The 35B-A3B's generation path (per tile):
   position 130 at 0.161 (mean 0.0048); its prompt with every chunk per tile (`ARC_MOE_RG_MIN=1000000`): the same

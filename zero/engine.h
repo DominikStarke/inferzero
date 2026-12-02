@@ -128,6 +128,12 @@ struct EngineOptions {
                               // dflash); true = both, picked per step by how many DFlash2 drafts were taken
   std::string kernel_dir = "zero/kernels";  // (inferzero: its own copy, with the -DXCACHE kernels)
   bool dry = false;  // only add up the GPU memory a load takes (no allocations, uploads or kernels): --ctx auto
+  // gemm_check's load (tools/gemm_check.cpp): the model's matrices are not uploaded, the rest as any load (buffers,
+  // kernels, the memory plan's choices). Its checks run on matrices of their own, so a 16 GB card's room is not taken
+  // by 11 GiB of the 27B (#117). A matrix left out is a buffer with no memory behind it: any kernel, copy or view
+  // that reaches one stops with its name (zrt::absent_buffer). A model with experts loads as before (Engine::init):
+  // its expert checks run its own layers (router, shared expert), and its room is the expert cache's 1 GiB
+  bool no_weights = false;
   // inferzero expert streaming (standard-type MoE GGUFs): routed experts read from the SSD into an LRU cache on
   // the GPU. Cache size: expert_cache_gb when > 0, else expert_cache_pct (0..100) of all experts when > 0, else
   // automatic: what is left after the rest of the model within the GPU's memory share less driver_slack().
@@ -500,6 +506,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   //  the shards' passes do not collect them themselves)
   void collect_profile_pub() { collect_profile(); }
   size_t gpu_bytes = 0;
+  size_t left_out_bytes = 0;  // (the model's matrices EngineOptions::no_weights left out, engine_load.h: gemm_check's load line)
   double load_ms = 0;
 
   Engine(const std::string& path, const EngineOptions& o) : opt(o), f_(path), path_(path) {
@@ -571,6 +578,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     ctx = (o.ctx + 15) / 16 * 16;
     adopt_mtp_file();  // (Flash Next's MTP head in a file of its own: before anything keeps a pointer into f_)
     load_hparams();
+    if (opt.no_weights && (hp.moe || hp.n_expert > 0)) opt.no_weights = false;  // (gemm_check's expert checks read the layers' own router and shared expert)
     // Flash Next precision includes attention: per-row int8 Q/K/V can amplify small errors through routing.
     if (hp.hc && (fn_precise() || fn_kv16())) opt.attn_int8 = false;
     // (Flash Next only: a qwen35 head borrowed from the base model, PR #68, has no QSA)
@@ -778,7 +786,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
             t.name != "per_layer_token_embd.weight")
           total += (double)t.nbytes;
       if (!opt.dry) loadp::begin(total);
+      leave_out_ = opt.no_weights && !opt.dry;  // (the model's own matrices only: engine_load.h upload_padded)
       load_weights();
+      leave_out_ = false;
       tp_loaded();  // (a split model: the host copies of its cut tensors freed)
       if (host_bytes_ && !opt.dry)
         zlog::eprintf("inferzero: %.2f GiB of the weights in host memory (outside the GPU share); prompt chunks of %d, "

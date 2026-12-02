@@ -354,7 +354,8 @@
   //  everything is allocated. Discrete cards; ARC_XPLACE=0 skips it, =2 prints each one (also on an iGPU: tests))
   void buffers_placement_check() {
     const int mode = xplace_mode();
-    if (mode == 0 || (zrt::integrated() && mode != 2) || opt.dry) return;
+    // (not with gemm_check's load without the matrices: they are what it would time, and they have no memory)
+    if (mode == 0 || (zrt::integrated() && mode != 2) || opt.dry || opt.no_weights) return;
     cl_kernel k = cl_.kernel(rd_prog(), "rd_block");
     struct Rel { cl_kernel k; ~Rel() { clReleaseKernel(k); } } rel{k};
     cl_mem o = buf(64);

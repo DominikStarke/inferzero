@@ -155,7 +155,13 @@ static int run(int argc, char** argv) {
   //  a 16 GB card's cases were "no room on the GPU", the A770's 35B-A3B 832 of 1,005 (#117). The expert checks run the
   //  model's own expert layers through the cache, a miss streamed in as in any run: the same values in a smaller cache)
   if (!getenv("ARC_XCACHE_GB")) eo.expert_cache_gb = 1.0;
+  // (a dense model's matrices are not uploaded: the checks never read them, and an A770's 27B still skipped 208 cases
+  //  as "no room" with its 11 GiB on the card (#117, 2026-12-02). A model with experts loads them as before)
+  eo.no_weights = true;
   Engine eng(model, eo);
+  printf("gemm_check: the load took %.2f GiB of GPU memory%s", eng.gpu_bytes / 1073741824.0,
+         eng.left_out_bytes ? "" : " (the model's matrices included)\n");
+  if (eng.left_out_bytes) printf("; the model's matrices, %.2f GiB, not uploaded\n", eng.left_out_bytes / 1073741824.0);
   const auto t0 = std::chrono::steady_clock::now();
   std::vector<Engine::GcRow> rows = eng.gemm_check(o);
   {  // (a standard MoE model (the 35B-A3B): its experts' paths too, stage 3)
