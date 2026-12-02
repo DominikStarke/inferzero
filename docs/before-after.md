@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, the tool-call constraint's step shares the call so far** (`tools/tool_constraint.h`, PR #111 by
+  catduckgnaf; `ARC_TOOL_PREFIX=0` the old check). Laptop (CPU), `test_tool_constraint` with the Qwen3.5-4B
+  vocabulary, 400 steps a call, one whole-vocabulary step before / after:
+
+  | Call | Before | After |
+  |---|---|---|
+  | Qwen, create_tasks (array of objects, 2,514 chars) | 6,254 ms | **153 ms** (41x) |
+  | Qwen, search (enum, object, anyOf) | 552 ms | 39 ms (14x) |
+  | Qwen, patch (escapes) | 638 ms | 71 ms (9x) |
+  | Gemma, create_tasks (1,210 chars) | 4,182 ms | 835 ms (5x) |
+  | Gemma, terminal | 141 ms | 33 ms (4x) |
+
+  Answers: 829,395,480 verdicts compared with the reference check, 0 different; `tool_stream_test 3000` passes.
+
 - **2026-12-02, split MoE attention by kv-head when the GPUs outnumber them** (`ARC_TP_ATT_KVSPLIT=1`, opt-in,
   multi-GPU only; PR #112 by catduckgnaf). The 35B over 3 GPUs: the first 2 GPUs hold one kv-head each with its
   q-heads, the third keeps one kv-head's shape and weights but skips the attention and adds zeros to the sum.

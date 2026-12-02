@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): faster tool-call checks
+
+- **The server checks a constrained tool call's next token 4-41x faster.** When a tool call is held to its schema,
+  each step tests the whole vocabulary against the call so far; the candidates now share the work done for the part
+  they have in common instead of each starting again from the call's beginning. The verdicts are the same: 829
+  million compared with the old check on Qwen and Gemma tool calls, none different. `ARC_TOOL_PREFIX=0` brings the
+  old check back, as a failsafe for one release. By catduckgnaf (PR #111).
+
 ## 2026-12-02 (unreleased): the 35B's attention over 3 GPUs
 
 - **`ARC_TP_ATT_KVSPLIT=1` (opt-in): a MoE model's attention split by kv-head when there are more GPUs than
