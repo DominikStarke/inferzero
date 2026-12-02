@@ -88,7 +88,11 @@ the iGPU path unchanged by discrete-only work.
    (layers 6-17) run once instead of three times, verified by the full model (the same text); it pays only if the
    acceptance rate beats the draft's cost (about a third of a token), opt-in until the number decides.
    **Copy drafting with no drafter file, for every model** (the user, 12-02: taken out, then after discussing it,
-   "keep it in"): copy (n-gram) drafting from the context whatever is loaded. Today the server drafts only with a
+   "keep it in"; "it should work with or without mtp"): copy (n-gram) drafting from the context whatever is loaded,
+   one feature in both cases: with an MTP head or a drafter, a copied step drafts from the context and the drafter
+   drafts the others (today's `--copy-draft`); without one, copied steps draft from the context and the other steps
+   decode one token as usual. The same switch and launcher option either way, so a user never has to know whether
+   the file has MTP. Today the server drafts only with a
    drafter (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`; about 40 places assume `has_mtp`, and the
    verification buffers exist only with a drafter), so a file without an MTP head or drafter never drafts. What it's
    for: code editing and agents, where answers repeat the context (on top of MTP, 11-21: a code edit +39 % on the 4B,
