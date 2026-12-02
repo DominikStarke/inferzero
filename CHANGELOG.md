@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-02 (unreleased): Inkling 2 on B-series
+## 2026-12-02 (unreleased): two fixes from users' runs
 
 - **`gemm_check` no longer reports the SwiGLU-in-the-up-GEMM rows as errors with two-pass activations** (#117: 12 `not ok`
   on a Pro B50 with Gemma 4 26B). The engine never takes that fused form there (Gemma 4, `ARC_H8_Q2`); the rows now
@@ -8,6 +8,8 @@
 - **A GPU that runs out of memory while the expert cache fills no longer stops the load** (#118: GPU 2 of three Pro
   B50s with Flash Next). The cache gives back its last piece, says so in one line, and the model runs with the slots
   it filled; the answers are the same.
+
+## 2026-12-02 (unreleased): Inkling 2 on B-series
 
 - **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
   B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
