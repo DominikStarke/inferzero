@@ -932,8 +932,10 @@
     // (built once a model (a member: kernel() keeps it until the engine goes): ink_k's options with the query heads a KV
     //  head)
     // (ARC_INK_ATTN_DEC_KB=N, 2026-12-02: the keys' K / V rows loaded N at a time before their steps (ops_inkling.cl
-    //  IAD_KB), the same sums in the same order; 1 a key at a time as before. Being measured: the default follows)
-    static const int kb_env = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 1;
+    //  IAD_KB), the same sums in the same order: bit for bit at 1 / 2 / 4 / 8. Default 4: the laptop's 125H, Inkling 2
+    //  Mini UD-IQ4_XS, ink_attn_dec a token 1 -> 4: after 512 11.5 -> 8.5-8.9 ms, 4,096 29.2 -> 19.7, 16,384 45.0 -> 32.1;
+    //  8 spills (2,656 bytes) and is slower. =1 a key at a time as before)
+    static const int kb_env = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 4;
     if (!ink_adk_)
       ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
                              std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env), "ink_attn_dec");
