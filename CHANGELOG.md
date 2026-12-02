@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-02 (unreleased): two Qwen kernels no longer spill registers
+
+- **`gdn_conv` and `attn_prep` fit their registers.** Every Qwen 3.5 / 3.6 / 3.8 model runs both on every token, and
+  drivers reported them spilling: `gdn_conv` 1.0-1.7 KB a thread and `attn_prep` 0.2-0.6 KB on the laptop's Core Ultra
+  5 125H, Alchemist, the Arc 140T and Arrow Lake (#117). `gdn_conv` now reads each channel's four conv weights where
+  it uses them instead of holding all of them; `attn_prep` takes each RoPE partner value in its own step instead of
+  all 16 first. The laptop's driver now reports 0 for both (the 4B's spill scan: 0 of 61 kernel forms spill, 3
+  before). The same sums in the same order: the logits bit for bit as before.
+
 ## 2026-12-02 (unreleased): gemm_check without a dense model's weights
 
 - **`gemm_check` no longer puts a dense model's matrices on the GPU.** Its checks run on matrices of their own, so

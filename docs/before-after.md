@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `gdn_conv` and `attn_prep` without register spills** (`zero/kernels/ops.cl` `gdn_conv`: each channel's
+  four conv taps read as a float4 where its sum takes them, not all eight channels' taps held; `zero/kernels/ops_attn.cl`
+  `attn_prep`: each RoPE partner value shuffled in its own step, by every lane, not 16 shuffled first). The drivers'
+  reports before: `gdn_conv` 1,024 bytes a thread (`-DCT=1`) and 1,600 (`-DCONV_UPD`) on the laptop's 125H, 1,536-1,728
+  on Alchemist, the 140T and Arrow Lake (#117); `attn_prep` 224 on the laptop, 544-576 on those. Laptop, the 4B's
+  `runz --spill-scan` (the driver's count): 3 of 61 kernel forms spill before, 0 after (the eight taps as float4s, a
+  first try, still spilled 768: at 16 lanes a float takes 2 of Xe-LPG's 128 32-byte registers, so the taps alone took 64).
+  - Answers: golden base / short = baseline on the 4B, 27B, 35B and Inkling 2 Mini.
+  - Speed, the laptop's 4B, the same runz with main's kernels then these, 999-token prompt (chunk 512) + 128 generated,
+    two rounds: prompt 708.5 / 732.0 before, 747.5 / 716.4 after tok/s; generation 20.14 / 20.74 before, 20.73 / 20.75
+    after: no change beyond noise. The other families' spill scans and speed not measured yet.
+
 - **2026-12-02, `gemm_check` without a dense model's matrices on the GPU** (`EngineOptions::no_weights`, set by
   `tools/gemm_check.cpp`: `upload_padded` registers each matrix of the model's load as a buffer with no memory,
   `zrt::absent_buffer`; no resident W8 or repacked Q8_0 copy; `h8_e2e_check`, `buffers_placement_check` and

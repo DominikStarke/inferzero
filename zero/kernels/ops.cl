@@ -425,13 +425,13 @@ __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global cons
   const int m0 = get_global_id(1) * CT, hg = get_global_id(0) / SG, lane = get_sub_group_local_id();
   const int c0 = hg * 128 + lane * 8;
   if (m0 >= M_valid) return;
-  // taps: cw [c][4] -> w[i] = the 4 taps of channel c0 + i. (Loaded once, as float4s: the two float16 loads and the
-  //  four float8 tap vectors built from them were both live, and the kernel spilled 1,024 bytes a thread, 1,600 with
-  //  CONV_UPD, on the Core Ultra 5 125H (Xe-LPG, driver 32.0.101.9175), as the driver reports it. The same products
-  //  and sums in the same order, below)
-  float4 w[8];
-#pragma unroll
-  for (int i = 0; i < 8; ++i) w[i] = vload4(0, cw + (size_t)(c0 + i) * 4);
+  // taps: cw [c][4], the 4 taps of channel c0 + i read where channel i's sum takes them (GDN_TAP below). (Before,
+  //  two float16 loads and the four float8 tap vectors built from them were all live, and the kernel spilled 1,024
+  //  bytes a thread, 1,600 with CONV_UPD, on the Core Ultra 5 125H (Xe-LPG, driver 32.0.101.9175), as the driver
+  //  reports it; 1,728 / 1,536 on Alchemist and Arrow Lake (#117). The eight taps held as float4s still spilled 768:
+  //  with 32-byte registers a float takes 2 of the 128 at 16 lanes, so the taps alone were 64. The same products and
+  //  sums in the same order)
+  __global const float* cwp = cw + (size_t)c0 * 4;
   float8 h[3];
 #pragma unroll
   for (int t = 0; t < 3; ++t) {
@@ -449,7 +449,11 @@ __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global cons
     if (m >= M_valid) break;
     const float8 x = xs[j];
     float8 acc;
-#define GDN_TAP(s, i) acc.s = w[i].x * h[0].s + w[i].y * h[1].s + w[i].z * h[2].s + w[i].w * x.s
+#define GDN_TAP(s, i)                                                     \
+  {                                                                       \
+    const float4 wi = vload4(i, cwp);                                     \
+    acc.s = wi.x * h[0].s + wi.y * h[1].s + wi.z * h[2].s + wi.w * x.s;   \
+  }
     GDN_TAP(s0, 0); GDN_TAP(s1, 1); GDN_TAP(s2, 2); GDN_TAP(s3, 3);
     GDN_TAP(s4, 4); GDN_TAP(s5, 5); GDN_TAP(s6, 6); GDN_TAP(s7, 7);
 #undef GDN_TAP

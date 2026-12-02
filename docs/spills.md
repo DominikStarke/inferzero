@@ -31,7 +31,8 @@ lines, 50 kernel and GPU pairs. What it shows:
 - **Xe-LP (Iris Xe):** `gemm` up to 23 KB, `h8r_*` 13-14.5 KB, `gdn_recur` 7.3 KB, `attn_fa` 5 KB. These are
   256-register forms, and Xe-LP has no 256-register mode (`zero/clrt.h`, near line 609), so the forms Xe-LP takes need
   their own budget, not Xe-LPG's.
-- **Every Qwen model on every family:** `gdn_conv` 1.0-1.9 KB and `attn_prep` 0.2-0.6 KB.
+- **Every Qwen model on every family:** `gdn_conv` 1.0-1.9 KB and `attn_prep` 0.2-0.6 KB. Both fitted on 2026-12-02:
+  the laptop's driver reports 0 for both (the 4B's spill scan: 0 of 61 forms); the other families' scans to come.
 - **The experts on every family:** `moe_gateup_q` / `moe_down_q` at 8 and 16 tokens a tile 0.8-1.8 KB, `moe_rg` 0.3-0.8
   KB.
 - **Generation:** `gemv_mt` 1.0-1.6 KB on the B70, a token's own GEMV.
