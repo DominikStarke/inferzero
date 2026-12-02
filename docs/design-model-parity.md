@@ -84,15 +84,11 @@ the iGPU path unchanged by discrete-only work.
    Inkling takes it), docs/multi-gpu.md (the layer split's list without Inkling), CONTRIBUTING.md 3.3 (Inkling as the
    example while it misses most rows). Every refusal says what works instead.
 2. Float experts as Q8_0 records for every MoE model (Inkling's `float_to_q8` path, shared).
-3. Copy drafting in front of DSpark (Inkling), and **drafting with no drafter file for every model** (the user,
-   2026-12-02: "no additional drafter file"; a contributor on Discord built such a drafter):
-   - copy (n-gram) drafting from the context whatever is loaded. Today the server drafts only with a drafter
-     (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`), so a model without an MTP head or drafter file never
-     drafts, though verification (`verify` / `verify_batch`) needs no drafter. Greedy text equal with and without;
-     tg A B B A on code-editing and quoting prompts, where copies are long;
-   - Inkling 2's self-draft, to measure: draft a token with its loop core (layers 6-17) run once instead of three
-     times, verified by the full model (the same text). It pays only if the acceptance rate beats the draft's cost
-     (about a third of a token); the number decides, opt-in until then.
+3. Copy drafting in front of DSpark (Inkling). Inkling 2's self-draft, to measure: draft a token with its loop core
+   (layers 6-17) run once instead of three times, verified by the full model (the same text); it pays only if the
+   acceptance rate beats the draft's cost (about a third of a token), opt-in until the number decides.
+   (Copy drafting with no drafter file for every model was added 12-02 and taken out the same day, the user: "Copy
+   drafting without a drafter file. -> take this out".)
 4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry; Inkling 2's entry
    in the Linux launcher's catalog (Windows has one; on Linux it is reachable only with `--model FILE`, found 12-02).
 
