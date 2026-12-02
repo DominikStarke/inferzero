@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02 (unreleased): checks from the GEMM inventory's table B
+
+- **Five failsafes and fixes from the GEMM inventory's audit (table B).** The XMX result cache is kept apart for the
+  Arc 140T preset, so a run with the preset no longer reuses the plain device's answer; a streamed layer whose weights
+  are not 512-byte aligned stops with a message instead of reading the wrong rows; a weight larger than its staging
+  buffer stops with a message before decoding past the buffer's end; a kernel's spill warning is said once per build
+  options and device, not once per name; and an OpenCL error goes through the log and the GPU failsafe's exit code
+  like a Level Zero one. Inkling's chunk line is printed once, and not in a dry memory plan. Bit-identical: the logits
+  of the 4B, 27B, 35B and Inkling 2 Mini as before, and `gemm_check --quick` passes. The inventory gains the steering
+  switches table H left out (93 rows, each with its fate).
+
 ## 2026-12-02 (unreleased): Inkling 2's prompts on integrated GPUs
 
 - **Inkling 2 reads prompts of 1,024 tokens and more up to 1.5x faster on integrated GPUs.** Its prompt chunk is 4,096

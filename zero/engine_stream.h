@@ -632,6 +632,12 @@
         if (L.rgu.raw) {  // (+kRawSlack: the GEMV's block reads run past a row's end, up to BBP + 63 bytes for an odd
                           //  superblock count, as upload_padded allows)
           cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};
+          // (the 512-byte alignment the comment above promises, checked: table B finding 2, 2026-12-02; the views'
+          //  block reads assume it, and zrt's sub-buffers check only the bounds)
+          if (reg.origin % 512)
+            throw std::runtime_error("layer " + std::to_string(L.il) + ": the router / shared-expert view at row " +
+                                     std::to_string(row0) + " starts at byte " + std::to_string(reg.origin) +
+                                     ", not 512-byte aligned");
           cl_int err;
           w.raw = clCreateSubBuffer(L.rgu.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
           CL_CHECK(err);

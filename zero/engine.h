@@ -678,7 +678,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       XmxKnown got;
       {
         std::lock_guard<std::mutex> g(xmx_mu);
-        XmxKnown& kn = xmx_by_dev[cl_.device_id];
+        // (keyed by the 140T preset too, 2026-12-02, table B finding 1: xmx_check skips its speed check when p140_ is on,
+        //  so on a 140T the first model of a server decided XMX for every later model, with or without the speed check)
+        XmxKnown& kn = xmx_by_dev[cl_.device_id + (p140_ ? "|p140" : "")];
         if (kn.xmx < 0) {
           int& xmx_known = kn.xmx;
           int& x2d_known = kn.x2d;
@@ -1997,10 +1999,16 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       wh = stage_h_[w.role];
       // (still decoded from the previous chunk otherwise; the 140T preset's H8 chunks leave the rotated form there)
       if (stage_owner_[w.role] != &w || stage_h8_[w.role]) {
+        // (the staging buffers were sized for every weight of this role (stage_need_*, ensure_stage): checked, not
+        //  assumed, before writing into them; table B finding 3, 2026-12-02)
+        if (w8_bytes_q(w.N, w.K) > stage_have_q_[w.role] || w8_bytes_h(w.N, w.K) > stage_have_h_[w.role])
+          throw std::runtime_error(std::string("gemm ") + name + ": its decoded W8 form (" + std::to_string(w.N) + " x " +
+                                   std::to_string(w.K) + ") is larger than the staging buffers of its role " +
+                                   std::to_string(w.role));
         decode_w8(w, wq, wh);
         stage_owner_[w.role] = &w;
         stage_h8_[w.role] = false;
-      stage_packed_[w.role] = false;
+        stage_packed_[w.role] = false;
       }
     }
     if (x16_ && x16_matmul(name, w, wq, wh, Mp, C, ldc, c_off, a, act32)) return;  // (zero/xe2/engine_xe2.h)
