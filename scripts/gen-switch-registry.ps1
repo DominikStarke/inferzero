@@ -84,7 +84,7 @@ $rules = @(
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|G4_RG_GU|G4_RTILE|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^(XCACHE_GB|XRAM_|XBUF|XBUILD_|XCOPY|XPF_MIN|XPLACE|XSTAGE|XTMP_DAYS|XWARM|XLIST_SYNC|ZERO_NO_STREAM|XSPLIT|XALL|XCPU|XDEEP_MIN)', 'the expert cache and its file', 'no'),
-  @('^(TP_)', 'multi-GPU', 'no'),
+  @('^(TP_|GPU_ORDER)', 'multi-GPU', 'no'),
   @('^(DIST_KEEP)', 'packaging and setup', 'no'),
   @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT)', 'drafting', 'no'),
   @('^(NPU)', 'the NPU', 'yes'),
@@ -99,7 +99,7 @@ $rules = @(
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM)', 'memory and the memory plan', 'no'),
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
-  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
+  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
 # fates no rule gives, from the review of 502ad96 (a fresh reader against the code, 2026-12-01): name without ARC_ ->
 # fate. A rerun keeps them; a name here that no program reads any more fails -Check (remove its line)
@@ -150,7 +150,7 @@ $overrides = @{
   # (what users set: never hidden or retired)
   NPU = $useropt; LOG_DIR = $useropt; LOG_LEVEL = $useropt; DATA_DIR = $useropt; MODEL_DIRS = $useropt; HF_RATE = $useropt
   DRIVER_RESERVE_GB = $useropt; HOST_KEEP_GB = $useropt; XRAM_GB = $useropt; NO_BATCH = $useropt
-  TOOL_CONSTRAINT = $useropt; VCVARS = $useropt
+  TOOL_CONSTRAINT = $useropt; TOOL_PREFIX = $useropt; VCVARS = $useropt; GPU_ORDER = $useropt
   TP_DEVSYNC = "stays: a user option (README.md advertises it)"
 }
 # (item 7's opt-in forms: each branch's own switches, decided with its check, bit for bit or KL against f32)

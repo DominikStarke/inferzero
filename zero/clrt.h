@@ -6,6 +6,7 @@
 #pragma once
 #include "../src/app_dir.h"
 #include "../src/kcache.h"
+#include "../src/gpu_order.h"
 #include "ze_min.h"
 #include "io_beat.h"  // (g_kernel_builds: a program build counted as a split model's sign of life, ClRt::build)
 #ifdef _WIN32
@@ -1533,6 +1534,122 @@ struct ClRt {
   // The Level Zero runtime, once per process (init, before the OpenCL compiler is chosen): a second engine (the
   // server switching models, after the first one freed its memory) keeps it: the context, its command lists and
   // events, the staging buffer (all of zrt:: belongs to that context)
+  // ARC_GPU_ORDER=a,b,...: the driver's GPUs taken in this order (their numbers in the driver's own list, from 0),
+  // e.g. 1,2,0 on three cards whose first sits in a PCIe x4 slot. GPU 0 takes the largest shares of a split model,
+  // the shared expert and the head, and the server's threads work on it: the best-linked card should be GPU 0 and
+  // the slow one last. GPUs not named follow in the driver's order. Not set: a split's order from the measured host
+  // links (link_order, issue #113), else the driver's order, as before.
+  static std::vector<int>& gpu_order() {
+    static std::vector<int> ord = [] {
+      std::vector<int> o;
+      if (const char* e = getenv("ARC_GPU_ORDER")) {
+        std::stringstream ss(e);
+        std::string part;
+        while (std::getline(ss, part, ','))
+          if (!part.empty()) o.push_back(atoi(part.c_str()));
+      }
+      return o;
+    }();
+    return ord;
+  }
+  // The GPUs the program will split a model over (--gpus N), set by runz and the server from their arguments before
+  // the first engine starts: above 1, ze_start orders those GPUs by their host links (link_order). 1: one GPU, the
+  // driver's first, as before (which card runs a single-GPU model stays the user's choice, ZE_AFFINITY_MASK)
+  static int& split_gpus() {
+    static int n = 1;
+    return n;
+  }
+  // A split's GPU order from the GPUs' host links (issue #113; the ranking and its cache: src/gpu_order.h). Only the
+  // first n GPUs of the driver's list (the ones the split takes, or those ZE_AFFINITY_MASK leaves) are ordered, never
+  // others chosen: GPU 0 becomes the best-linked of them, a link within 15 % of the best a tie in the driver's order.
+  // Only for alike discrete cards (one device ID, none integrated): on unlike cards GPU 0's kind decides the kernels,
+  // so the driver's order stays. Kept in gpu_order.txt in the data folder, keyed by the driver's version and the GPUs'
+  // PCI addresses and device IDs: a later start reads it, a new driver or other GPUs time again. Each GPU's copies to
+  // and from host memory are timed alone (16 MiB, the best of 3), in a context of their own made and freed here, before
+  // GPU 0 is chosen (the engine's "links:" line comes after the model is loaded). Any failure: the driver's order
+  static void link_order(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all) {
+    const size_t n = std::min(all.size(), (size_t)std::max(1, split_gpus()));
+    if (n < 2 || !gpu_order().empty() || !gpufail::pending_probe.empty()) return;
+    std::vector<gpuorder::Gpu> g(n);
+    uint32_t id0 = 0;
+    for (size_t k = 0; k < n; ++k) {
+      ze_device_properties_t p{};
+      p.stype = ZE_STYPE_DEVICE_PROPERTIES;
+      if (zeDeviceGetProperties(all[k], &p) != ZE_RESULT_SUCCESS || p.type != 1 || (p.flags & 1u)) return;
+      if (k == 0) id0 = p.deviceId;
+      else if (p.deviceId != id0) return;  // (unlike cards: the driver's order)
+      char a[24], id[48];
+      ze_pci_address(all[k], a, sizeof a);
+      if (!a[0]) return;  // (no PCI address: nothing to key the cache on)
+      snprintf(id, sizeof id, "%s/%04x", a, p.deviceId);
+      g[k].id = id;
+    }
+    char ver[32] = "?";
+    if (zeDriverGetProperties) {
+      ze_driver_properties_t dp{};
+      dp.stype = ZE_STYPE_DRIVER_PROPERTIES;
+      if (zeDriverGetProperties(drv, &dp) == ZE_RESULT_SUCCESS) snprintf(ver, sizeof ver, "%u", dp.driverVersion);
+    }
+    const std::string file = app_dir() + PLAT_SEP "gpu_order.txt";
+    const std::string key = gpuorder::key(ver, g);
+    std::vector<int> o;
+    if (gpuorder::load(file, key, n, o)) {
+      zlog::eprintf("inferzero: GPU order %s, from the host links timed before (%s)\n", gpuorder::join(o).c_str(), file.c_str());
+    } else {
+      if (!time_host_links(drv, all, g)) { LOG_WRN("inferzero: the GPUs' host links could not be timed: the driver's order\n"); return; }
+      o = gpuorder::rank(g);
+      std::string note;
+      char b[96];
+      for (size_t k = 0; k < n; ++k) {
+        snprintf(b, sizeof b, "%sGPU %zu %s: host -> %.1f, -> host %.1f GB/s", k ? "; " : "", k, g[k].id.c_str(), g[k].h2d, g[k].d2h);
+        note += b;
+      }
+      zlog::eprintf("inferzero: GPU order %s, from the host links (%s)\n", gpuorder::join(o).c_str(), note.c_str());
+      if (!gpuorder::save(file, key, o, note)) LOG_WRN("inferzero: cannot write %s: the links are timed again next start\n", file.c_str());
+    }
+    bool same = true;  // (the driver's own order: nothing to change)
+    for (size_t k = 0; k < o.size(); ++k) same = same && o[k] == (int)k;
+    if (!same) gpu_order() = o;
+  }
+  // each of g's GPUs (all[0..g.size()-1]) timed alone: 16 MiB to it and back from host memory, the best of 3 each way
+  static bool time_host_links(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all, std::vector<gpuorder::Gpu>& g) {
+    const size_t bytes = (size_t)16 << 20;
+    ze_context_handle_t c = nullptr;
+    ze_context_desc_t cd{ZE_STYPE_CONTEXT_DESC, nullptr, 0};
+    if (zeContextCreate(drv, &cd, &c) != ZE_RESULT_SUCCESS) return false;
+    void* hm = nullptr;
+    ze_host_mem_alloc_desc_t hd{ZE_STYPE_HOST_MEM_ALLOC_DESC, nullptr, 0};
+    bool ok = zeMemAllocHost(c, &hd, bytes, 64, &hm) == ZE_RESULT_SUCCESS;
+    if (ok) memset(hm, 0, bytes);
+    for (size_t k = 0; k < g.size() && ok; ++k) {
+      // (one GPU at a time: allocations on several at once ended in the driver's abort on 3 and 4 B60s, issue #4)
+      ze_command_queue_desc_t qd{ZE_STYPE_COMMAND_QUEUE_DESC, nullptr, 0, 0, 2 /* in order */, 2 /* asynchronous */, 0};
+      ze_command_list_handle_t l = nullptr;
+      void* dm = nullptr;
+      ze_device_mem_alloc_desc_t dd{ZE_STYPE_DEVICE_MEM_ALLOC_DESC, nullptr, 0, 0};
+      ok = zeCommandListCreateImmediate(c, all[k], &qd, &l) == ZE_RESULT_SUCCESS &&
+           zeMemAllocDevice(c, &dd, bytes, 64, all[k], &dm) == ZE_RESULT_SUCCESS;
+      auto timed = [&](void* dst, const void* src) {  // (GB/s, the best of 3 after one untimed; 0: failed)
+        double best = 0;
+        for (int r = 0; r < 4 && ok; ++r) {
+          const auto t0 = std::chrono::steady_clock::now();
+          ok = zeCommandListAppendMemoryCopy(l, dst, src, bytes, nullptr, 0, nullptr) == ZE_RESULT_SUCCESS &&
+               zeCommandListHostSynchronize(l, 10ull * 1000000000ull) == ZE_RESULT_SUCCESS;
+          const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+          if (ok && r > 0 && s > 0) best = std::max(best, bytes / s / 1e9);
+        }
+        return best;
+      };
+      if (ok) g[k].h2d = timed(dm, hm);
+      if (ok) g[k].d2h = timed(hm, dm);
+      ok = ok && g[k].h2d > 0 && g[k].d2h > 0;
+      if (dm) zeMemFree(c, dm);
+      if (l) zeCommandListDestroy(l);
+    }
+    if (hm) zeMemFree(c, hm);
+    zeContextDestroy(c);
+    return ok;
+  }
   static bool ze_start() {
     if (zrt::ctx) return true;
     gpufail::check_marker();  // (a GPU hang since this computer started: no GPU work, code 3; src/gpu_fail.h)
@@ -1549,9 +1666,15 @@ struct ClRt {
     ZE_CHECK(zeDriverGet(&nd, drvs.data()));
     ze_driver_handle_t drvh = nullptr;
     for (ze_driver_handle_t d : drvs) {
-      uint32_t n = 1;
-      ze_device_handle_t x = nullptr;
-      if (zeDeviceGet(d, &n, &x) != 0 || !n) continue;
+      uint32_t n = 0;
+      if (zeDeviceGet(d, &n, nullptr) != 0 || !n) continue;
+      std::vector<ze_device_handle_t> all_x(n);
+      if (zeDeviceGet(d, &n, all_x.data()) != 0 || !n) continue;
+      // (a split with ARC_GPU_ORDER not set: its GPUs ordered by their host links, issue #113)
+      link_order(d, all_x);
+      // (the driver's first GPU, or ARC_GPU_ORDER's / the links' first)
+      const std::vector<int>& ord = gpu_order();
+      ze_device_handle_t x = !ord.empty() && ord[0] >= 0 && ord[0] < (int)n ? all_x[(size_t)ord[0]] : all_x[0];
       ze_device_properties_t p{};
       p.stype = ZE_STYPE_DEVICE_PROPERTIES;
       if (zeDeviceGetProperties(x, &p) == 0 && p.type == 1) {
@@ -1724,6 +1847,30 @@ struct ClRt {
       if (mixed)
         for (auto* o : {&same_other, &others[0], &others[1]})
           for (auto& g : *o) gpus.push_back(g.first), gpu_drv.push_back(g.second);
+      // (ARC_GPU_ORDER: GPU 0 is its first, chosen at the start; the others in its order, then the rest)
+      if (const std::vector<int>& ord = gpu_order(); !ord.empty()) {
+        uint32_t c = 0;
+        std::vector<ze_device_handle_t> all;
+        if (zeDeviceGet(zrt::driver, &c, nullptr) == 0 && c) {
+          all.resize(c);
+          if (zeDeviceGet(zrt::driver, &c, all.data()) != 0) all.clear();
+        }
+        std::vector<ze_device_handle_t> g2;
+        std::vector<ze_driver_handle_t> d2;
+        auto take = [&](ze_device_handle_t x) {
+          for (size_t k = 0; k < gpus.size(); ++k)
+            if (gpus[k] == x && std::find(g2.begin(), g2.end(), x) == g2.end()) {
+              g2.push_back(x);
+              d2.push_back(gpu_drv[k]);
+            }
+        };
+        take(zrt::dev0.dev);
+        for (int k : ord)
+          if (k >= 0 && k < (int)all.size()) take(all[(size_t)k]);
+        for (size_t k = 0, e = gpus.size(); k < e; ++k) take(gpus[k]);
+        gpus.swap(g2);
+        gpu_drv.swap(d2);
+      }
       if ((int)gpus.size() < n) {
         err = std::to_string(n) + " GPUs asked for, " + (mixed ? "the drivers have " : "the driver has ") +
               std::to_string(gpus.size()) + (mixed ? "" : " of GPU 0's kind") +

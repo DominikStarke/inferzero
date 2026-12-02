@@ -1260,6 +1260,7 @@ static int server_main(int argc, char** argv) {
                                              : " (did you mean " + best + takes(best) + "?)"));
     }
   }
+  ClRt::split_gpus() = so.gpus;  // (a split's GPUs ordered by their host links when the runtime starts, issue #113)
   if (!help) {
     // (--fast: Flash Next's fast mode, as ARC_FN_PRECISE=0, read by the engine when it first loads such a model; for
     //  the whole process, so a model switch keeps it. Precise mode is the default since 2026-11-22: --precise, as

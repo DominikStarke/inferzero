@@ -80,6 +80,52 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, a split's GPU 0 is the best-linked card** (`zero/clrt.h` `link_order`, `src/gpu_order.h`; PR #120 by
+  catduckgnaf, #113; `ARC_GPU_ORDER` the override). 3 x Arc Pro B50, Linux, driver 26.40, the driver's first card on
+  PCIe 3.0 x4 (2.8 GB/s each way), the others on x8 (5.6); Ornith 35B-A3B Q4_K_M, `--bench-pp 512 --n 64`,
+  `ARC_TP_P2P=0`:
+
+  | GPUs | Driver's order (`ARC_GPU_ORDER=0,1,2`) | From the links |
+  |---|---|---|
+  | 3 | 1,336 / 70.3 tok/s | **1,378-1,390** / 67.9-69.5 (order 1,2,0) |
+
+  Prompt +3-4 %, generation the same within noise; 2 GPUs order 1,0 (1,171 / 64.7). One GPU and iGPUs: the same
+  device as before (the link timing runs only for `--gpus` above 1 on alike discrete cards). Not run on the laptop's
+  GPU before merging (the user's call); `test_gpu_order` passes.
+
+- **2026-12-02, the tool-call constraint's step shares the call so far** (`tools/tool_constraint.h`, PR #111 by
+  catduckgnaf; `ARC_TOOL_PREFIX=0` the old check). Laptop (CPU), `test_tool_constraint` with the Qwen3.5-4B
+  vocabulary, 400 steps a call, one whole-vocabulary step before / after:
+
+  | Call | Before | After |
+  |---|---|---|
+  | Qwen, create_tasks (array of objects, 2,514 chars) | 6,254 ms | **153 ms** (41x) |
+  | Qwen, search (enum, object, anyOf) | 552 ms | 39 ms (14x) |
+  | Qwen, patch (escapes) | 638 ms | 71 ms (9x) |
+  | Gemma, create_tasks (1,210 chars) | 4,182 ms | 835 ms (5x) |
+  | Gemma, terminal | 141 ms | 33 ms (4x) |
+
+  Answers: 829,395,480 verdicts compared with the reference check, 0 different; `tool_stream_test 3000` passes.
+
+- **2026-12-02, split MoE attention by kv-head when the GPUs outnumber them** (`ARC_TP_ATT_KVSPLIT=1`, opt-in,
+  multi-GPU only; PR #112 by catduckgnaf). The 35B over 3 GPUs: the first 2 GPUs hold one kv-head each with its
+  q-heads, the third keeps one kv-head's shape and weights but skips the attention and adds zeros to the sum.
+  3 x Arc Pro B50, Linux, driver 26.40, Qwen3.6 35B-A3B UD-IQ4_XS, `--gpus 3`, main 5350391 against the PR rebased
+  on it, off and on alternated, a fresh process each:
+  - off: logits byte for byte equal to main's (`--dump-logits`, 480-token prompt, `--n 32`);
+  - KL against f32 (480 positions, near-ties < 0.08 left out), off / on: prompt 0.00397 / 0.00441, 98.5 / 98.7 %
+    same top token; decode 0.00431 / **0.00447**, 98.3 / **97.8 %** (455 of 465): under the 98 % rule, so off by
+    default;
+  - Ornith 1.5 35B-A3B Q4_K_M (earlier head): 0.00967 off, 0.00997 on; 97.2 / 97.4 %;
+  - 2 GPUs: no change (as many kv-heads as GPUs).
+
+  | Prompt | Off: prompt / generation / GiB per GPU | On |
+  |---|---|---|
+  | 4K, `--n 16` | 2,159-2,163 / 58.3-58.4 / 6.80 | 2,078-2,092 (-3.5 %) / 46.6-63.5 (noisy) / 6.52 |
+  | 64K, `--n 128` | 1,657-1,665 / 47.2-54.1 / 7.43 | **1,852 (+11 %) / 61.3-61.4 / 6.86** |
+
+  Not checked under `ARC_TP_SIM` on the laptop before merging (the user's call).
+
 - **2026-12-02, Inkling 2: two unused buffers no longer made** (`zero/engine_alloc.h` `lm_stream_alloc`: the
   layer-major residual stream `x_all_` not for Inkling, which never takes that path (`engine.h` forward); `msh_`, the
   shared expert's output, 64 bytes for Inkling, whose experts sum into `ink_mo_`; `zero/engine_slots.h`'s context

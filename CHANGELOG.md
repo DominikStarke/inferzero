@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-02 (unreleased): a split model's GPU order
+
+- **A model split over several alike cards puts the best-linked card first.** GPU 0 does the most work (the largest
+  shares, the shared expert, the head), so a card in a slow slot there slows every token. At the start the GPUs the
+  split takes are timed copying to and from host memory, and the fastest becomes GPU 0; cards within 15 % of each
+  other keep the driver's order. The result is kept in `gpu_order.txt` and timed again only when the driver or the
+  GPUs change. `ARC_GPU_ORDER=a,b,...` sets the order by hand. One GPU, and the integrated GPUs, are not touched.
+  On 3 Arc Pro B50s with the driver's first card in a PCIe x4 slot: a 512-token prompt about 3-4 % faster. By
+  catduckgnaf (PR #120, issue #113).
+
+## 2026-12-02 (unreleased): faster tool-call checks
+
+- **The server checks a constrained tool call's next token 4-41x faster.** When a tool call is held to its schema,
+  each step tests the whole vocabulary against the call so far; the candidates now share the work done for the part
+  they have in common instead of each starting again from the call's beginning. The verdicts are the same: 829
+  million compared with the old check on Qwen and Gemma tool calls, none different. `ARC_TOOL_PREFIX=0` brings the
+  old check back, as a failsafe for one release. By catduckgnaf (PR #111).
+
+## 2026-12-02 (unreleased): the 35B's attention over 3 GPUs
+
+- **`ARC_TP_ATT_KVSPLIT=1` (opt-in): a MoE model's attention split by kv-head when there are more GPUs than
+  kv-heads**, as the 35B-A3B over 3: two GPUs do the attention, one kv-head each, and the third skips it. On 3 Arc
+  Pro B50s: a 64K prompt 11 % faster, generation after it faster, 0.57 GiB less per GPU; a 4K prompt 3.5 % slower. It
+  stays off by default: the same top token as the f32 reference 97.8 % of the time, just under the 98 % the rule
+  asks. Off, the answers are the same bit for bit. By catduckgnaf (PR #112).
+
 ## 2026-12-02 (unreleased): Inkling 2's buffers
 
 - **Inkling 2 takes less GPU memory for its working buffers** (0.05-0.21 GiB, more with a long context and a big
