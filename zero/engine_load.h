@@ -67,7 +67,17 @@
     if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());
   }
 
-  cl_mem buf(size_t bytes, const void* host = nullptr) {
+  // (ARC_DUMP_BUFS=MB, logging only, 2026-12-02: each buffer of at least MB megabytes on stderr with its number, size
+  //  and the line that made it (a lambda's line for the buffers made through one: alloc_inkling's f, in its order), for
+  //  the memory plan's per-chunk lists: two runs at different --chunk give each buffer's bytes a chunk token)
+  cl_mem buf(size_t bytes, const void* host = nullptr, const std::source_location at = std::source_location::current()) {
+    static const double dump_mb = getenv("ARC_DUMP_BUFS") ? atof(getenv("ARC_DUMP_BUFS")) : -1.0;
+    static int dump_n = 0;
+    if (dump_mb >= 0 && bytes >= dump_mb * 1048576.0) {
+      const char* f = at.file_name();
+      for (const char* p = f; *p; ++p) if (*p == '/' || *p == '\\') f = p + 1;
+      zlog::eprintf("buf #%d %.3f MB %s:%u\n", dump_n++, bytes / 1048576.0, f, (unsigned)at.line());
+    }
     gpu_bytes += bytes;
     if (opt.dry) return nullptr;
     mems_.push_back(cl_.buffer(CL_MEM_READ_WRITE, bytes, host));

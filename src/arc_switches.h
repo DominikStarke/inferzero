@@ -61,6 +61,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_DS_KV32",
     "ARC_DS_LM",
     "ARC_DS_MIX1",
+    "ARC_DUMP_BUFS",
     "ARC_DUMP_PROMPT",
     "ARC_DUMP_ROUTES",
     "ARC_DUMP_ROWS",
