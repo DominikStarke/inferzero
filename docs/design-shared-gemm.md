@@ -160,6 +160,7 @@ Each strategy says:
 | `tile_xmx16` | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | Xe2 prompts |
 | `tile_xmx8` | gemm_x8.cl | 140T, Alchemist |
 | `wide_h8r` | gemm_xw.cl / gemm_xw8.cl, with H8R weights | discrete prompt GEMMs |
+| `wide_blk` | none yet (below) | XMX prompt GEMMs on the file's own weights: experts, and models H8 doesn't fit |
 | `tile_f16` | gemm_x16.cl (not exact) | opt-in |
 | `expert_small` | decode_moe.cl `moe_gateup_q` / `moe_down_q` | experts in generation and small chunks |
 | `expert_fused` | `moe_rg` (decode inside the kernel, + `RG_XMX`) | expert prompts where the decode-first copy costs too much |
@@ -169,6 +170,28 @@ Each strategy says:
 | `npu` | `npu_ffn` | ARC_NPU |
 
 Expert tiles become a batching mode of the same tile strategies, not separate code. `tile_dp4a` with `ExpertTiles` is today's `moe_gemm`. A faster tile kernel therefore speeds up dense and expert layers at once.
+
+**The two wide-tile forms on XMX cards** (the user, 2026-12-02). The wide tile (32 tokens × 64 columns a sub-group,
+twice the DPAS work per byte loaded) with the weight prefetch is the fastest prompt GEMM measured on XMX: the B60's 27B
+4K prompt went 450 (plain XMX) → 1,024 (H8) → 1,292 (+ wide tile) → 1,522 tok/s (+ prefetch). It has run only with H8,
+because its int32 accumulators run straight through K with one scale per token and one per column, applied at the end,
+and only the rotation makes one scale per token accurate enough. The third combination, the wide tile with one scale per
+token and no rotation, is ruled out: it has failed before (Gemma 4 at one scale per row: KL 0.23). So the catalog has
+two wide forms, and the planner picks between them per card, model and shape by speed and KL:
+
+| Form | Weights | Scales | Accuracy | Memory | For |
+|---|---|---|---|---|---|
+| `wide_h8r` (today's, + `WPF`) | the W8 copy, rotated (H8R) | per token, per column, at the end | the rotation's rounding: KL about twice the plain path's (the 27B 0.00112 against 0.00056; `ARC_H8_Q2`'s second pass gives it back at ~2x the time) | the W8 copy beside the file's weights, only from free room | dense prompt GEMMs where its KL passes: Qwen dense, Inkling's projections (3.17's prompt step 6), the 35B's dense layers |
+| `wide_blk` (new) | the file's own, decoded into the tile as it loads (the fused weight loader, 3.4) | per block of K (32 or 64, the file's and the plain path's), the int32 tile rescaled into f32 at each block's end | the plain path's (exact against `tile_xmx16` where the order matches; else the KL rule) | none extra | the experts (every MoE model: Inkling, the 35B, Flash Next), and dense models where H8 fails KL (Gemma 4) |
+
+- `wide_blk` keeps the wide tile's loads and the prefetch, and pays for one f32 rescale of the accumulators per block
+  inside the loop. How much of the wide tile's gain that costs is the open number, per card: built first for the 35B's
+  experts (with 3.4's fused loader and checkpoint 2), then measured against `wide_h8r` and `tile_xmx16` on the 27B's
+  dense shapes through #117's cards.
+- If `wide_blk` comes within ~10-15 % of `wide_h8r` on a card, it can take H8's place as that card's dense default
+  (more precise, no W8 copy); the planner decides it from the tuning cache, not by hand.
+- Each form has its 16-lane (`gemm_xw`) and 8-lane (`gemm_xw8`, `dpasw` on Alchemist / 140T) variant, both spill-free
+  in ocloc per family before they enter the catalog.
 
 ### 3.4 Weight loaders: one decoder per type
 
