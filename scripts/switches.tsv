@@ -5,9 +5,9 @@ ARC_140T	the wide-tile XMX GEMM and the GPU kind	yes	sweep,kind	catalog + tuner
 ARC_140T_BIG	the wide-tile XMX GEMM and the GPU kind	yes	kind	catalog + tuner
 ARC_140T_MIN	the wide-tile XMX GEMM and the GPU kind	yes	docs	catalog + tuner
 ARC_140T_RES	the wide-tile XMX GEMM and the GPU kind	yes	user,best,sweep	stays: a user option
-ARC_ARDEFS	the wide-tile XMX GEMM and the GPU kind	yes	none	retire
+ARC_ARDEFS	the wide-tile XMX GEMM and the GPU kind	yes	docs	retire
 ARC_ARG_CACHE	command submission	no	docs	registry row
-ARC_ARSG	the wide-tile XMX GEMM and the GPU kind	yes	none	retire
+ARC_ARSG	the wide-tile XMX GEMM and the GPU kind	yes	docs	retire
 ARC_ASR_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_ATTN_DEC_GRF	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_DEC_KW8	attention	yes	kind	catalog + tuner
@@ -31,7 +31,7 @@ ARC_CONV_GRF	DeltaNet	yes	docs	retire
 ARC_COPY_DRAFT	drafting	no	kind	alias of a user option (--copy-draft)
 ARC_COPY_MIN	drafting	no	kind	registry row
 ARC_COPY_NGRAM	drafting	no	kind	registry row
-ARC_CT	the prompt GEMMs	yes	none	retire
+ARC_CT	the prompt GEMMs	yes	docs	retire
 ARC_DATA_DIR	the server and its files	no	userdoc,test	stays: a user option
 ARC_DBG_MOE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_DBG_PLE	logs, profiles and the KL tools	no	kind	stays hidden: test / log / profile
@@ -44,7 +44,7 @@ ARC_DFL_P	drafting	no	docs	registry row
 ARC_DIST_KEEP	packaging and setup	no	docs	stays hidden: packaging
 ARC_DRIVER_RESERVE_GB	memory and the memory plan	no	kind,userdoc	stays: a user option
 ARC_DS_ATTN_GH	a model's own path: DeepSeek-V4.1	yes	docs	retire
-ARC_DS_ATTN_HPW	a model's own path: DeepSeek-V4.1	yes	none	catalog + tuner
+ARC_DS_ATTN_HPW	a model's own path: DeepSeek-V4.1	yes	docs	catalog + tuner
 ARC_DS_ATTN1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_IX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_KV32	a model's own path: DeepSeek-V4.1	yes	docs	registry row
@@ -65,13 +65,13 @@ ARC_ECOQOS	command submission	no	none	registry row
 ARC_EXPERTS_CHECK	tests	no	docs	stays: the failsafe
 ARC_FA_FS	attention	yes	docs	catalog + tuner
 ARC_FA_GH	attention	yes	docs	retire
-ARC_FA_GQ	attention	yes	none	catalog + tuner
+ARC_FA_GQ	attention	yes	docs	catalog + tuner
 ARC_FA_GR	attention	yes	docs	catalog + tuner
 ARC_FA_HL	attention	yes	docs	catalog + tuner
-ARC_FA_KB	attention	yes	none	catalog + tuner
+ARC_FA_KB	attention	yes	docs	catalog + tuner
 ARC_FA_QB	attention	yes	docs	catalog + tuner
-ARC_FA_ROWS	attention	yes	none	catalog + tuner
-ARC_FA_SPLIT	attention	yes	none	catalog + tuner
+ARC_FA_ROWS	attention	yes	docs	catalog + tuner
+ARC_FA_SPLIT	attention	yes	docs	catalog + tuner
 ARC_FAIL_PASS	tests	no	docs	stays hidden: test / log / profile
 ARC_FAKE_OOM	tests	no	docs	stays hidden: test / log / profile
 ARC_FIT_PARTS	memory and the memory plan	no	docs	stays hidden: test / log / profile
@@ -151,7 +151,7 @@ ARC_GEMV_SPLITK	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_SPLITK_FORCE	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_WAVE	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GEMV_WAVE_MT	the generation GEMVs and the head	yes	kind	catalog + tuner
-ARC_GPREP_GRF	the prompt GEMMs	yes	none	catalog GRF setting, the switch retired
+ARC_GPREP_GRF	the prompt GEMMs	yes	docs	catalog GRF setting, the switch retired
 ARC_GPU_FAULT_TEST	the failsafe	no	kind	stays hidden: test / log / profile
 ARC_GPU_MEM_GB	memory and the memory plan	no	kind	registry row
 ARC_GPU_ORDER	multi-GPU	no	docs	stays: a user option
@@ -195,16 +195,16 @@ ARC_HOST_KEEP_GB	memory and the memory plan	no	kind,userdoc	stays: a user option
 ARC_HOST_WEIGHTS_GB	memory and the memory plan	no	kind,test	registry row
 ARC_IGNORE_HANG	the failsafe	no	kind,userdoc	stays: the failsafe
 ARC_INK_ATTN_DEC	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
-ARC_INK_ATTN_DEC_CK	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_DEC_CK	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_KB	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
-ARC_INK_ATTN_DEC_PP	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_DEC_PP	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_SG	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PP	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
-ARC_INK_ATTN_PP_TT	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_PP_TT	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PS	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_QB	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
-ARC_INK_ATTN_QB_QPS	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
-ARC_INK_ATTN_QB_ROWS	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_QB_QPS	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_QB_ROWS	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_CHUNK_AUTO	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_CTRL_TILE	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_DOWN_TILE	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
@@ -282,7 +282,7 @@ ARC_Q3_Q2	a model's own path: Qwen3	yes	docs	registry row
 ARC_QSA	a model's own path: Flash Next	yes	user,test	stays: a user option
 ARC_QSA_ALWAYS	a model's own path: Flash Next	yes	kind	stays hidden: test / log / profile
 ARC_QSA_DENSE	a model's own path: Flash Next	yes	docs	retire (an alias of ARC_QSA=0)
-ARC_QSA_RT	a model's own path: Flash Next	yes	none	catalog + tuner
+ARC_QSA_RT	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_QSA_TOPK	a model's own path: Flash Next	yes	test	stays hidden: test / log / profile
 ARC_QWEN_DS_S	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT	attention	yes	kind	catalog + tuner
@@ -324,24 +324,24 @@ ARC_TP_SIM	tests	no	kind,test	stays hidden: test / log / profile
 ARC_TP_STAGE_PRE	multi-GPU	no	docs	registry row
 ARC_TP_SUM	multi-GPU	no	kind	registry row
 ARC_TP_TIMEOUT	the failsafe	no	kind	stays: the failsafe
-ARC_VCG	the prompt GEMMs	yes	none	retire
+ARC_VCG	the prompt GEMMs	yes	docs	retire
 ARC_VCVARS	the kernels' build and cache	no	userdoc	stays: a user option
-ARC_VGDEFS	the prompt GEMMs	yes	none	retire
+ARC_VGDEFS	the prompt GEMMs	yes	docs	retire
 ARC_VIS_EMB	tests	no	docs	stays hidden: test / log / profile
 ARC_VIS_LM	tests	no	userdoc	stays: a documented diagnostic
 ARC_VIS_LM_FORCE	tests	no	none	stays hidden: test / log / profile
-ARC_VIT_F32	the encoders (vision, audio, speech)	yes	none	registry row
+ARC_VIT_F32	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_VIT_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
-ARC_VWGY	the prompt GEMMs	yes	none	retire
+ARC_VWGY	the prompt GEMMs	yes	docs	retire
 ARC_W8_MINS	the prompt GEMMs	yes	docs	registry row
 ARC_W8_PARTIAL_GB	the prompt GEMMs	yes	sweep,kind	registry row
 ARC_W8_RESIDENT	the prompt GEMMs	yes	kind	registry row
 ARC_WAIT_STATS	the failsafe	no	kind,userdoc	stays: a documented diagnostic
-ARC_WH_ARSG	the encoders (vision, audio, speech)	yes	none	catalog + tuner
-ARC_WH_FT	the encoders (vision, audio, speech)	yes	none	catalog + tuner
-ARC_WH_GEMV	the encoders (vision, audio, speech)	yes	none	retire
-ARC_WH_Q2	the encoders (vision, audio, speech)	yes	none	registry row
-ARC_WH_RB	the encoders (vision, audio, speech)	yes	none	catalog + tuner
+ARC_WH_ARSG	the encoders (vision, audio, speech)	yes	docs	catalog + tuner
+ARC_WH_FT	the encoders (vision, audio, speech)	yes	docs	catalog + tuner
+ARC_WH_GEMV	the encoders (vision, audio, speech)	yes	docs	retire
+ARC_WH_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
+ARC_WH_RB	the encoders (vision, audio, speech)	yes	docs	catalog + tuner
 ARC_WIDE_ROWS	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_X16	the f16 GEMM	yes	sweep,kind	catalog + tuner
 ARC_X16_CG	the f16 GEMM	yes	kind	catalog + tuner

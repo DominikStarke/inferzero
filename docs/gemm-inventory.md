@@ -1000,6 +1000,110 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_GEMM_XW_WGL` | xe2/engine_xw.h:608, xe2/engine_xw.h:679 | xw_wgl_b, xw_wgl_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_WGL") ? atoi(getenv("ARC_GEMM_XW_WGL")) : -1;` | per kind |
 | `ARC_GEMM_XW_WGX` | xe2/engine_xw.h:178, xe2/engine_xw.h:179, xe2/engine_xw.h:186 (+3) | xw_big_on, xw_shape_on, xw_wgx | XMX wide-tile GEMM (gemm_xw) | `if (!getenv("ARC_GEMM_XW_WGX")) return 0;` | sweep |
 
+
+### The steering switches H left out (2026-12-02, from the switch registry)
+
+Design 6.0a point 2: table H is the GEMM-steering subset of the registry (`scripts/switches.tsv`, kept current by
+`tests/test_switch_list.ps1` and `tests/test_switch_registry.ps1`). The registry marks 93 more switches as steering a kernel
+choice than H's list of 2026-11-28 names: attention, DeltaNet, the encoders' GEMMs, the head, the 2D block loads,
+the models' own paths and the switches added since. Each with its fate from the registry:
+
+| Kind | Switch | Fate |
+|---|---|---|
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_ATTN_GH` | retire |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_ATTN_HPW` | catalog + tuner |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_ATTN1` | retire |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_IX1` | retire |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_KV32` | registry row |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_LM` | registry row |
+| a model's own path: DeepSeek-V4.1 | `ARC_DS_MIX1` | retire |
+| a model's own path: Flash Next | `ARC_FN_HCBF16` | registry row |
+| a model's own path: Flash Next | `ARC_FN_KV16` | stays hidden: test / log / profile |
+| a model's own path: Flash Next | `ARC_FN_PRECISE` | stays: a user option |
+| a model's own path: Flash Next | `ARC_HC_F32` | registry row |
+| a model's own path: Flash Next | `ARC_HC_UPQ` | catalog + tuner |
+| a model's own path: Flash Next | `ARC_HCF_NB` | catalog + tuner |
+| a model's own path: Flash Next | `ARC_HCF_ROWS` | catalog + tuner |
+| a model's own path: Flash Next | `ARC_QSA` | stays: a user option |
+| a model's own path: Flash Next | `ARC_QSA_ALWAYS` | stays hidden: test / log / profile |
+| a model's own path: Flash Next | `ARC_QSA_DENSE` | retire (an alias of ARC_QSA=0) |
+| a model's own path: Flash Next | `ARC_QSA_RT` | catalog + tuner |
+| a model's own path: Flash Next | `ARC_QSA_TOPK` | stays hidden: test / log / profile |
+| a model's own path: Gemma 4 | `ARC_G4_ATT8` | registry row |
+| a model's own path: Gemma 4 | `ARC_G4_KF16` | registry row |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_DEC` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_DEC_CK` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_DEC_KB` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_DEC_PP` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_DEC_SG` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_PP` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_PP_TT` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_PS` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_QB` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_QB_QPS` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_ATTN_QB_ROWS` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_CHUNK_AUTO` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_CTRL_TILE` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_DOWN_TILE` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_MOE_GEMM` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Inkling 2 | `ARC_INK_MOE_GEMM_MIN` | decide in item 7: an opt-in form, kept or deleted with its check |
+| a model's own path: Qwen3 | `ARC_Q3_KF32` | registry row |
+| attention | `ARC_ATTN_DEC_GRF` | catalog + tuner |
+| attention | `ARC_ATTN_DEC_KW8` | catalog + tuner |
+| attention | `ARC_ATTN_DEC_SG` | catalog + tuner |
+| attention | `ARC_ATTN_DEC_SMAX` | catalog + tuner |
+| attention | `ARC_ATTN_FX` | catalog + tuner |
+| attention | `ARC_ATTN_FX_DEFS` | catalog + tuner |
+| attention | `ARC_ATTN_FX_GRF` | catalog + tuner |
+| attention | `ARC_ATTN_FX_PF` | catalog + tuner |
+| attention | `ARC_ATTN_FX_PFD` | catalog + tuner |
+| attention | `ARC_ATTN_FX_WG` | catalog + tuner |
+| attention | `ARC_ATTN_XMX` | catalog + tuner |
+| attention | `ARC_FA_FS` | catalog + tuner |
+| attention | `ARC_FA_GH` | retire |
+| attention | `ARC_FA_GQ` | catalog + tuner |
+| attention | `ARC_FA_GR` | catalog + tuner |
+| attention | `ARC_FA_HL` | catalog + tuner |
+| attention | `ARC_FA_KB` | catalog + tuner |
+| attention | `ARC_FA_QB` | catalog + tuner |
+| attention | `ARC_FA_ROWS` | catalog + tuner |
+| attention | `ARC_FA_SPLIT` | catalog + tuner |
+| attention | `ARC_QWEN_DS_S` | catalog + tuner |
+| attention | `ARC_QWEN_DSPLIT` | catalog + tuner |
+| attention | `ARC_QWEN_DSPLIT_FROM` | catalog + tuner |
+| attention | `ARC_QWEN_PS` | retire |
+| DeltaNet | `ARC_CONV_GRF` | retire |
+| DeltaNet | `ARC_GDN_CHUNK` | catalog + tuner |
+| DeltaNet | `ARC_GDN_FUSE` | stays hidden: test / log / profile |
+| DeltaNet | `ARC_GDN_FUSE2` | catalog + tuner |
+| DeltaNet | `ARC_GDN_L1PF` | catalog + tuner |
+| DeltaNet | `ARC_GDN_PF` | catalog + tuner |
+| the encoders (vision, audio, speech) | `ARC_ASR_Q2` | registry row |
+| the encoders (vision, audio, speech) | `ARC_VIT_F32` | registry row |
+| the encoders (vision, audio, speech) | `ARC_VIT_Q2` | registry row |
+| the encoders (vision, audio, speech) | `ARC_WH_ARSG` | catalog + tuner |
+| the encoders (vision, audio, speech) | `ARC_WH_FT` | catalog + tuner |
+| the encoders (vision, audio, speech) | `ARC_WH_GEMV` | retire |
+| the encoders (vision, audio, speech) | `ARC_WH_Q2` | registry row |
+| the encoders (vision, audio, speech) | `ARC_WH_RB` | catalog + tuner |
+| the experts | `ARC_MOE_GU_MC` | decide in item 7: an opt-in form, kept or deleted with its check |
+| the experts | `ARC_MOE_GU2` | decide in item 7: an opt-in form, kept or deleted with its check |
+| the generation GEMVs and the head | `ARC_GEMV_GRF` | catalog + tuner |
+| the generation GEMVs and the head | `ARC_HEAD_Q` | registry row |
+| the generation GEMVs and the head | `ARC_HEAD_Q4` | registry row |
+| the prompt GEMMs | `ARC_CT` | retire |
+| the prompt GEMMs | `ARC_GEMM_2D` | catalog + tuner |
+| the prompt GEMMs | `ARC_GEMM_2D_PF` | catalog + tuner |
+| the prompt GEMMs | `ARC_GPREP_GRF` | catalog GRF setting, the switch retired |
+| the prompt GEMMs | `ARC_TIGHT_SMALL` | registry row |
+| the prompt GEMMs | `ARC_VCG` | retire |
+| the prompt GEMMs | `ARC_VGDEFS` | retire |
+| the prompt GEMMs | `ARC_VWGY` | retire |
+| the prompt GEMMs | `ARC_WIDE_ROWS` | catalog + tuner |
+| the wide-tile XMX GEMM and the GPU kind | `ARC_ARDEFS` | retire |
+| the wide-tile XMX GEMM and the GPU kind | `ARC_ARSG` | retire |
+| the wide-tile XMX GEMM and the GPU kind | `ARC_X8_W` | catalog + tuner |
+
 ## I. Dead paths
 
 A form is a deletion candidate only if all three hold:
