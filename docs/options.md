@@ -50,9 +50,9 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 
 ## More precise prompt reading (`ARC_H8_Q2=1`)
 
-- **What it does:** Reads the prompt with a second int8 pass that carries what the first one rounds away, so the prompt is read much closer to full precision. About half the prompt speed on GPUs without XMX, less of a slowdown on XMX cards. Generation is unchanged. It runs wherever H8 does (B-series, Alchemist, the 140T, Lunar Lake / Panther Lake).
+- **What it does:** Reads the prompt with a second int8 pass that carries what the first one rounds away, so the prompt is read much closer to full precision. About half the prompt speed on GPUs without XMX, less of a slowdown on XMX cards. Generation is unchanged. It runs wherever H8 does (B-series, Alchemist, the 140T, Lunar Lake / Panther Lake, Meteor Lake / Arrow Lake-S).
 - **Default:** off.
-- **Best for:** b-series, alchemist, igpu-140t, igpu-xe2, dense.
+- **Best for:** b-series, alchemist, igpu-140t, igpu-xe2, igpu-xe-lpg, dense.
 - **Cost:** slower but more precise.
 - **Output:** slightly different, checked against f32 (KL).
 - **Measured:** the laptop (no XMX), the 27B on 480 tokens against f32: KL 0.00112 -> 0.00061 (plain 0.00056), top token 467 -> 474 of 480; its 4K prompt 117 -> 62 tok/s.
@@ -172,3 +172,23 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Output:** the same, bit for bit.
 - **Measured:** a B390's 35B 16K prompt 1,166 -> 1,714 tok/s (cjm801, #75) and 1,362-1,411 -> 1,692 (kludged, #74); the logits the same at each chunk.
 - **More:** [docs/before-after.md](before-after.md), stable.
+
+## Prompts without H8 (`ARC_H8=0`)
+
+- **What it does:** Prompts read without the H8 rotation on Meteor Lake / Arrow Lake-S iGPUs, as before 2026.11.26.03: faster for short prompts on models whose weights are decoded per prompt (the 9B), slower for long ones.
+- **Default:** on: Qwen3.5 dense on Core Ultra 100 / 200S (since 2026.11.26.03).
+- **Best for:** igpu-xe-lpg, dense.
+- **Cost:** long prompts 2-5 % slower.
+- **Output:** slightly different, checked against f32 (KL).
+- **Measured:** a Core Ultra 5 125H, 4K prompt: the 4B 852-896 -> 841-867 tok/s, KL against f32 0.0017 -> 0.0122 (one markdown position flipped); the 9B 462-476 -> 455-461, under 1K tokens 16-29 % faster, KL 0.00168 -> 0.00109. jac2424's Arrow Lake-S (#97): H8 on 4K +3.9 %, 512 +4.1 %.
+- **More:** [docs/xe2-tuning.md](xe2-tuning.md), stable.
+
+## Expert file through the OS file cache (`ARC_XBUF=1`)
+
+- **What it does:** A mixture-of-experts model's expert file read through the operating system's file cache, so experts missed by the GPU's cache and the RAM tier come from RAM instead of the SSD. Chosen at load: on when those two cannot hold every expert and RAM is left over.
+- **Default:** automatic: on when the GPU's expert cache + RAM tier can't hold every expert and >= 16 GiB of RAM stays free after the tier and 8 GiB; 1 / 0 force it.
+- **Best for:** moe, multi-gpu.
+- **Cost:** RAM the OS file cache uses (pageable).
+- **Output:** the same, bit for bit.
+- **Measured:** 4 Pro B60s, DeepSeek-V4.1-Flash Q8_K_XL: an 8K prompt 63-64 -> 96 tok/s, generation 16.3-16.5 -> 15.8-15.9 (manoreken2, PR #100); 2 A770s with the 35B, whose experts fit the cards and the RAM tier: no gain (hansong80).
+- **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.

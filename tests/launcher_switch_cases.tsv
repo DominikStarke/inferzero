@@ -36,3 +36,4 @@ dense;mtp;h8	igpu-xe-lpg	1	1	-	gemv_gu	-
 dense;mtp;h8	igpu-xe-lpg	1	1	-	batch	-
 dense;mtp;h8	igpu-xe-lpg	1	1	-	h8_exact	needs Lunar Lake / Panther Lake
 dense;mtp;h8	igpu-xe2	1	1	-	h8_exact	-
+dense;mtp;h8	igpu-xe-lp	1	1	-	batch	needs Arc A-series, Arc B-series, Arc 140T, Lunar Lake / Panther Lake or Meteor Lake / Arrow Lake-S

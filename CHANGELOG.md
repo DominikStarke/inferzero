@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02 (unreleased): no command lists on Iris Xe / UHD
+
+- **The contributor kit no longer tries `ARC_BATCH=64` on Iris Xe and UHD iGPUs (Xe-LP), and the launchers no longer
+  offer it there.** On an i7-1355U's Iris Xe under Linux (runtime 26.05) a token's kernels sent as recorded command
+  lists never finished: the GPU hung for the kit's full 30-minute limit, twice (#130). The kernel the hang record names,
+  the 9B's output layer (`gemv_v`), is only the list's last one: it runs in every other set there, and the offline
+  compiler builds it without spills on Tiger, Alder and Raptor Lake. `ARC_BATCH` was never on by default there; the
+  option listed no GPU kinds, so the kit's spill scan took it on every PC. It now lists every kind but Xe-LP.
+  `docs/options.md` regenerated (two options it had missed).
+
 ## 2026-12-02 (unreleased): `runz --bench-pp` with a short generation
 
 - **`runz <model> --bench-pp N --n 16` (or fewer tokens) no longer stops with "context overflow"** on the first run
