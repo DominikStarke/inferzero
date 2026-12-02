@@ -10,10 +10,10 @@
     if (!attn_in_ready_) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
     attn_in_ready_ = false;
     const bool own_kv = L.kv_src < 0;
-    matmul("gemm_q", L.wq, Mp, big_, ldq, 0, 0, a_in);
+    linear("gemm_q", L.wq, Mp, big_, ldq, 0, 0, a_in);
     if (own_kv) {
-      matmul("gemm_k", L.wk, Mp, big_, ldq, nh * hd, 0, a_in);
-      if (L.has_v) matmul("gemm_v", L.wv, Mp, big_, ldq, (nh + nkv) * hd, 0, a_in);
+      linear("gemm_k", L.wk, Mp, big_, ldq, nh * hd, 0, a_in);
+      if (L.has_v) linear("gemm_v", L.wv, Mp, big_, ldq, (nh + nkv) * hd, 0, a_in);
     }
     const std::string kdef = kf16_ ? " -DK_F16" : "";  // (ARC_G4_KF16: f16 K rows, written and read in f16)
     const std::string hdo = "-DHD=" + std::to_string(hd) + sb_opt(hd) + " -DRT_TABLE" + kdef;  // (the RoPE table always passed)
@@ -164,7 +164,7 @@
       set_args(k_swiglu_, 0, o_, K, MM, TT, aq_, asc_, absum_, a_out, fused, gelu);
       run_rows_quant("attn_gate_quant", K, T, Mp);
     }
-    matmul("gemm_o", L.wo, Mp, big_, E, 0, 0, a_out);
+    linear("gemm_o", L.wo, Mp, big_, E, 0, 0, a_out);
     if (T <= 8) {  // + the FFN input norm (layer_gemma_ffn skips its own)
       add_norm_quant(L.post_attn, T, Mp, 1.0f, L.ffn_norm, true, act32_for(false));
       ffn_in_ready_ = true;
@@ -179,15 +179,15 @@
     if (!ffn_in_ready_) rmsnorm_quant(x_, 0, L.ffn_norm, E, Mp, T, a_in);
     ffn_in_ready_ = false;
     if (!npu_gemma_ffn(L, T, Mp, a_in)) {  // (--npu: the NPU's shares of the matmuls, zero/npu/engine_npu.h)
-      matmul("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
-      matmul("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
+      linear("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
+      linear("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
       const int a_dn = act32_for(false);
       {
         int gelu = 1, FF = F, MM = Mp, TT = T, fused = 0;  // (gelu(gate) * up, quantized for the down projection)
         set_args(k_swiglu_, 0, big_, FF, MM, TT, aq_, asc_, absum_, a_dn, fused, gelu);
         run_rows_quant("swiglu_quant", F, T, Mp);
       }
-      matmul("gemm_down", L.down, Mp, big_, E, 0, 0, a_dn);
+      linear("gemm_down", L.down, Mp, big_, E, 0, 0, a_dn);
     }
     if (hp.moe) {
       // Gemma 4 26B-A4B (llama.cpp gemma4): ffn = rmsnorm(mlp) * post_ffw_norm_1 + rmsnorm(experts(rmsnorm(x) *
@@ -225,7 +225,7 @@
       add_rmsnorm(L.post_ffw, T, 1.0f);
       quant_rows(x_, E, Mp, T, a_p);
     }
-    matmul("gemm_ple_gate", L.ple_gate, Mp, ple_g_, hp.n_ple, 0, 0, a_p);
+    linear("gemm_ple_gate", L.ple_gate, Mp, ple_g_, hp.n_ple, 0, 0, a_p);
     {
       if (!k_ple_gate_) k_ple_gate_ = kernel("ops", "", "ple_gate_quant");
       int il = L.il, nl = hp.n_layer, MM = Mp, TT = T, a32 = a_p;
@@ -233,7 +233,7 @@
       size_t gws[2] = {16, (size_t)Mp}, lws[2] = {16, 1};
       run("ple", k_ple_gate_, 2, gws, lws);
     }
-    matmul("gemm_ple_proj", L.ple_proj, Mp, big_, E, 0, 0, a_p);
+    linear("gemm_ple_proj", L.ple_proj, Mp, big_, E, 0, 0, a_p);
     if (T <= 8 && next) {
       add_norm_quant(L.ple_post, T, Mp, L.out_scale, next->attn_norm, true, act32_for(false));
       attn_in_ready_ = true;

@@ -2323,7 +2323,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   void ple_inputs(int T, int Mp) {
     const int E = hp.n_embd, NP = hp.n_ple * hp.n_layer, a32 = act32_for(false);
     quant_rows(x_, E, Mp, T, a32);
-    matmul("gemm_ple_model", ple_model_proj_, Mp, ple_, NP, 0, 0, a32);
+    linear("gemm_ple_model", ple_model_proj_, Mp, ple_, NP, 0, 0, a32);
     if (!k_ple_comb_) k_ple_comb_ = kernel("ops", "", "ple_combine");
     int nl = hp.n_layer, TT = T;
     float pre = 1.0f / std::sqrt((float)E), eps = hp.eps, post = 1.0f / std::sqrt(2.0f);
@@ -2497,7 +2497,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     cur_T_ = n;
     if (hp.ds41) {  // DeepSeek-V4.1: the streams collapsed with the last FFN site's pre, then the output norm
       ds_collapse(ds_mixF_, 0, normw, r0, n, 16);
-      matmul(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
@@ -2508,7 +2508,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         CL_CHECK(clEnqueueCopyBuffer(cl_.queue, x_, hout, (size_t)r0 * W4, 0, (size_t)n * W4, 0, nullptr, nullptr));
       }
       hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0);
-      matmul(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
@@ -2520,7 +2520,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
-    matmul(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }

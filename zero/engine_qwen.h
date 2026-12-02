@@ -19,7 +19,7 @@
     cl_mem bigc = big_, zc = z_, gbc = gb_;
     if (cur_T_ == 1 && L.qz.raw) {
       if (!hp.hc) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      matmul("gemm_qkvz", L.qz, Mp, qz_out_, 0, 0, false, a_in);
+      linear("gemm_qkvz", L.qz, Mp, qz_out_, 0, 0, false, a_in);
       bigc = qz_out_;
       zc = qz_z_;
       if (L.qz_ab) gbc = qz_ab_;
@@ -30,8 +30,8 @@
         H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
         if (!hp.hc) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.qkv);
         npu = npu_qkv_start(L, T, Mp);  // (ARC_NPU=1: the NPU's share of attn_qkv, zero/npu/engine_npu.h)
-        if (!npu) matmul("gemm_qkv", L.qkv, Mp, big_, C, 0, false, a_in);
-        matmul("gemm_z", L.z, Mp, z_, Di, 0, false, a_in);
+        if (!npu) linear("gemm_qkv", L.qkv, Mp, big_, C, 0, false, a_in);
+        linear("gemm_z", L.z, Mp, z_, Di, 0, false, a_in);
       }
       gdn_ab_input(L, Mp, a_in);
       if (npu) npu_qkv_finish(L, Mp);
@@ -126,7 +126,7 @@
   bool qsa_prepare(Layer& L, int T, int Mp, int a_in) {
     if (hp.qsa_off) return false;  // (Flash Next with full attention: dense, see engine_setup.h)
     const int ldx = (1 + hp.qsa_heads) * hp.qsa_dim;
-    matmul("qsa_ix", L.ix, Mp, qsa_ixo_, ldx, 0, 0, a_in);
+    linear("qsa_ix", L.ix, Mp, qsa_ixo_, ldx, 0, 0, a_in);
     if (spec_) CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_ixo_, L.ixsv, 0, 0, (size_t)T * ldx * 4, 0, nullptr, nullptr));
     return qsa_seq(L, 0, T, pos);
   }
@@ -284,13 +284,13 @@
     const int a_in = act32_for(false);
     if (!L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
       rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      matmul("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
       rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
-      matmul("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
-      matmul("gemm_k", L.wk, Mp, big_, ldq, nh * hd, false, a_in);
-      matmul("gemm_v", L.wv, Mp, big_, ldq, (nh + nkv) * hd, false, a_in);
+      linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear("gemm_k", L.wk, Mp, big_, ldq, nh * hd, false, a_in);
+      linear("gemm_v", L.wv, Mp, big_, ldq, (nh + nkv) * hd, false, a_in);
     }
     const std::string kdef = kf16_ ? " -DK_F16" : "";  // (f16 K rows, see kf16_)
     cl_kernel kp = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + sb_opt(hd) + " -DRT_TABLE" + kdef,
@@ -353,7 +353,7 @@
     }
     const int a_out = act32_for(true);
     quant_rows(o_, nh * hd, Mp, T, a_out);
-    matmul("gemm_o", L.wo, Mp, x_, E, 0, 1, a_out);
+    linear("gemm_o", L.wo, Mp, x_, E, 0, 1, a_out);
   }
 
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
@@ -381,17 +381,17 @@
     const int a_in = act32_for(false);
     if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn)
       if (!hp.hc) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      matmul("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
       if (!hp.hc) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
-      matmul("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
-      matmul("gemm_k", L.wk, Mp, big_, ldq, nh * hd * 2, false, a_in);
-      matmul("gemm_v", L.wv, Mp, big_, ldq, nh * hd * 2 + nkv * hd, false, a_in);
+      linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear("gemm_k", L.wk, Mp, big_, ldq, nh * hd * 2, false, a_in);
+      linear("gemm_v", L.wv, Mp, big_, ldq, nh * hd * 2 + nkv * hd, false, a_in);
     }
     if (!batch_.empty()) {  // a batched pass: each sequence's rows with its slot's caches and position (T <= 8)
       const cl_mem qi0 = qi_, qsc0 = qsc_, o0 = o_;
-      if (L.qr > 0 && !hp.qsa_off) matmul("qsa_ix", L.ix, Mp, qsa_ixo_, (1 + hp.qsa_heads) * hp.qsa_dim, 0, 0, a_in);
+      if (L.qr > 0 && !hp.qsa_off) linear("qsa_ix", L.ix, Mp, qsa_ixo_, (1 + hp.qsa_heads) * hp.qsa_dim, 0, 0, a_in);
       for (const BatchSeq& q : batch_) {
         point_to(q.slot);
         float eps = hp.eps, theta_scale = std::pow(hp.rope_base, -2.0f / hp.n_rot), kq_scale = 1.0f / std::sqrt((float)hd);
@@ -497,20 +497,20 @@
     const int fused = cur_T_ > 8 && E <= 8192 && !q2mm_ && !h8_q2() && L.up.N ? 1 : 0;  // (two passes: no fused epilogue)
     if (!fused) rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
     if (!L.up.N) {  // (gate and up stacked, rows [gate | up] as below: one matmul; Qwen3 dense, see load_weights)
-      matmul("gemm_gateup", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
+      linear("gemm_gateup", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
     } else if (fused) {
       H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
       rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate);
       // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/xe2/engine_xw.h)
-      if (!xw_gu_matmul(L.gate, L.up, Mp, big_, F, a_in)) {
-        matmul("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
-        matmul("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
+      if (!linear_gu(L.gate, L.up, Mp, big_, F, a_in, true)) {
+        linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
+        linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
       }
-    } else if (gemv_gu(L.gate, L.up, Mp, big_)) {  // (one token, ARC_GEMV_GU=1: both in one launch, the same rows)
+    } else if (linear_gu(L.gate, L.up, Mp, big_, 2 * F, a_in, false)) {  // (one token, ARC_GEMV_GU=1: both in one launch, the same rows)
     } else {
       H8Share sh(this);
-      matmul("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
-      matmul("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
+      linear("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
+      linear("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
     }
     const int a_dn = act32_for(false);
     if (fused && L.down.K == F && h8_swi_ok(L.down, Mp)) {  // (the down GEMM's rotation reads big_ itself, engine_h8.h h8_takes)

@@ -431,12 +431,12 @@ class AudioQwen3A : public GemmaAudioEncoder {
         e_.aq_ = vaq_;
         e_.asc_ = vasc_;
         e_.absum_ = vab_;
-        e_.matmul("q3a_gemm", w.q8, Mp, out, ldc, c_off, acc ? 1 : 0, true);
+        e_.linear("q3a_gemm", w.q8, Mp, out, ldc, c_off, acc ? 1 : 0, true);
         if (!e_.q2mm_) {  // (an engine in two-pass mode adds the residual's pass itself, at the same offsets)
           e_.aq_ = e_.from(vaq_, q2_off_[0]);
           e_.asc_ = e_.from(vasc_, q2_off_[1]);
           e_.absum_ = e_.from(vab_, q2_off_[2]);
-          e_.matmul("q3a_gemm", w.q8, Mp, out, ldc, c_off, 1, true);
+          e_.linear("q3a_gemm", w.q8, Mp, out, ldc, c_off, 1, true);
         }
         e_.aq_ = a0;
         e_.asc_ = s0;

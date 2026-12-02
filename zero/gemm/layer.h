@@ -33,8 +33,21 @@ void linear(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int
   gemm_run(op);
 }
 
-// Runs one product with today's code for its kind
-void gemm_run(const gemm::GemmOp& op) {
+// The FFN's gate and up in one launch where a form takes them (today's xw_gu_matmul for a prompt chunk, fused: gate's
+// output and silu(gate) * up in C[:, 0..ldc); gemv_gu for one token: gate's rows at C, up's at C + gate's N). false:
+// not taken, and the caller runs its two linear calls as before
+bool linear_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C, int ldc, bool act32, bool fused,
+               const std::source_location from = std::source_location::current()) {
+  if (!gemm_shared()) return fused ? xw_gu_matmul(g, u, Mp, C, ldc, act32) : gemv_gu(g, u, Mp, C, from);
+  gemm::GemmOp op;
+  op.op = gemm::OpKind::GateUp;
+  op.name = "gemm_gate_up", op.w = &g, op.w2 = &u, op.Mp = Mp, op.C = C, op.ldc = ldc, op.act32 = act32, op.fused = fused;
+  op.from = &from;
+  return gemm_run(op);
+}
+
+// Runs one product with today's code for its kind; false: a GateUp form not taken (linear_gu)
+bool gemm_run(const gemm::GemmOp& op) {
   if (plan_on() && !gemm_said_) {  // (ARC_GEMM_PLAN=1: once an engine, the layer's GPU kind and its catalog)
     gemm_said_ = true;
     const gemm::Catalog& c = gemm_catalog();
@@ -45,7 +58,10 @@ void gemm_run(const gemm::GemmOp& op) {
   switch (op.op) {
     case gemm::OpKind::Dense:
       matmul(op.name, *op.w, op.Mp, op.C, op.ldc, op.c_off, op.acc, op.act32, *op.from);
-      return;
+      return true;
+    case gemm::OpKind::GateUp:
+      return op.fused ? xw_gu_matmul(*op.w, *op.w2, op.Mp, op.C, op.ldc, op.act32)
+                      : gemv_gu(*op.w, *op.w2, op.Mp, op.C, *op.from);
     default:
       throw std::logic_error(std::string("gemm_run: ") + op.name + ": this product's kind is not on the layer yet");
   }

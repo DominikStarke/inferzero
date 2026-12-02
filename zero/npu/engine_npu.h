@@ -471,8 +471,8 @@ bool npu_gemma_ffn(Layer& L, int T, int Mp, int a_in) {
     ze_graph_handle_t gr = npu_graph_gu16(npu_height(Mp));
     clFinish(cl_.queue);
     if (!npu_->start(gr)) throw std::runtime_error("ARC_NPU: NPU start failed");
-    matmul("gemm_gate", N.gate, Mp, big_, 2 * F, 0, 0, a_in);
-    matmul("gemm_up", N.up, Mp, big_, 2 * F, F, 0, a_in);
+    linear("gemm_gate", N.gate, Mp, big_, 2 * F, 0, 0, a_in);
+    linear("gemm_up", N.up, Mp, big_, 2 * F, F, 0, a_in);
     const auto tw = std::chrono::steady_clock::now();
     if (!npu_->wait()) throw std::runtime_error("ARC_NPU: NPU run failed");
     npu_wait_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
@@ -484,8 +484,8 @@ bool npu_gemma_ffn(Layer& L, int T, int Mp, int a_in) {
       run("npu_put", npu_put_, 2, gws, nullptr);
     }
   } else {
-    matmul("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
-    matmul("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
+    linear("gemm_gate", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
+    linear("gemm_up", L.up, Mp, big_, 2 * F, F, 0, a_in);
   }
   if (N.down.on) {  // (gelu(gate) * up as f16 rows for the NPU's share of ffn_down, started before the GPU's)
     int FF = F;
@@ -501,10 +501,10 @@ bool npu_gemma_ffn(Layer& L, int T, int Mp, int a_in) {
     run_rows_quant("swiglu_quant", F, T, Mp);
   }
   if (N.down.on) {
-    matmul("gemm_down", N.down.gpu, Mp, big_, E, 0, 0, a_dn);
+    linear("gemm_down", N.down.gpu, Mp, big_, E, 0, 0, a_dn);
     npu_finish16(0, Mp, N.down, big_, E, 0);
   } else {
-    matmul("gemm_down", L.down, Mp, big_, E, 0, 0, a_dn);
+    linear("gemm_down", L.down, Mp, big_, E, 0, 0, a_dn);
   }
   return true;
 }
@@ -548,7 +548,7 @@ bool npu_qkv_start(Layer& L, int T, int Mp) {
     run("npu_norm16", npu_norm16_, 1, gws, lws);
   }
   npu_start16(1, Mp, m, L.il);
-  matmul("gemm_qkv", m.gpu, Mp, big_, hp.conv_dim(), 0, false, act32_for(false));
+  linear("gemm_qkv", m.gpu, Mp, big_, hp.conv_dim(), 0, false, act32_for(false));
   return true;
 }
 void npu_qkv_finish(Layer& L, int Mp) { npu_finish16(1, Mp, npu_layers_[L.il].qkv, big_, hp.conv_dim(), 0); }
@@ -608,8 +608,8 @@ bool npu_ffn(Layer& L, int T, int Mp) {
   const int a_in = act32_for(false);
   if (!N.on) {  // (no gate / up share, ARC_NPU_SHARE=0: layer_ffn's gate / up; the down share below)
     rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
-    matmul("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
-    matmul("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
+    linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
+    linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
   } else {
   {  // the FFN norm: int8 per 32 for the GPU's GEMMs as always, and its f32 rows for the NPU's quantization
     float eps = hp.eps;
@@ -629,8 +629,8 @@ bool npu_ffn(Layer& L, int T, int Mp) {
   ze_graph_handle_t gr = npu_graph(npu_height(Mp));
   clFinish(cl_.queue);  // (the int8 rows and weight rows written before the NPU reads them)
   if (!npu_->start(gr)) throw std::runtime_error("ARC_NPU: NPU start failed");
-  matmul("gemm_gate", N.gate, Mp, big_, F, 0, 0, a_in);
-  matmul("gemm_up", N.up, Mp, big_, F, 0, 2, a_in);
+  linear("gemm_gate", N.gate, Mp, big_, F, 0, 0, a_in);
+  linear("gemm_up", N.up, Mp, big_, F, 0, 2, a_in);
   const auto tw = std::chrono::steady_clock::now();
   if (!npu_->wait()) throw std::runtime_error("ARC_NPU: NPU run failed");
   npu_wait_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
@@ -657,10 +657,10 @@ bool npu_ffn(Layer& L, int T, int Mp) {
     run("swiglu_quant", k_swiglu_, 2, gws, lws);
   }
   if (N.down.on) {
-    matmul("gemm_down", N.down.gpu, Mp, x_, E, 0, true, a_dn);
+    linear("gemm_down", N.down.gpu, Mp, x_, E, 0, true, a_dn);
     npu_finish16(0, Mp, N.down, x_, E, 1);
   } else {
-    matmul("gemm_down", L.down, Mp, x_, E, 0, true, a_dn);
+    linear("gemm_down", L.down, Mp, x_, E, 0, true, a_dn);
   }
   return true;
 }

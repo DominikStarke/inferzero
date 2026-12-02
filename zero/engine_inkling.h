@@ -754,7 +754,7 @@
     const int a32 = 1;  // (per-32 scales: the activations of a reference check)
     if (!(reuse && ink_q_x_ == x && ink_q_k_ == m.K)) quant_rows(x, m.K, Mp, T, a32);
     ink_q_x_ = x, ink_q_k_ = m.K;
-    matmul(name, m.w, Mp, y, m.N, 0, 0, a32 != 0);
+    linear(name, m.w, Mp, y, m.N, 0, 0, a32 != 0);
   }
   void ink_rmsnorm(cl_mem x, int xstride, cl_mem w, cl_mem out, int T) {
     cl_kernel kk = ink_k("ink_rmsnorm");

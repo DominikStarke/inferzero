@@ -364,7 +364,7 @@ class VisionGemma4V : public GemmaImageEncoder {
         size_t g[2] = {256, (size_t)Mp}, lw[2] = {256, 1};
         e_.run("vit_gemm", kq, 2, g, lw);
         e_.cur_T_ = nv;
-        e_.matmul("vit_gemm", w.q8, Mp, e_.from(C, (size_t)r0 * ldc * 4), ldc, c_off, acc ? 1 : 0, true);
+        e_.linear("vit_gemm", w.q8, Mp, e_.from(C, (size_t)r0 * ldc * 4), ldc, c_off, acc ? 1 : 0, true);
       }
       e_.cur_T_ = saved;
       return;

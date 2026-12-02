@@ -64,7 +64,9 @@ function Invoke-Runz([string[]]$a) {
   return $o
 }
 
-$keep = @("ARC_DATA_DIR", "ZE_AFFINITY_MASK")
+# (ARC_GEMM_SHARED, the shared GEMM layer's gate during its migration, is kept as the caller set it: the same counts are
+#  checked with the layer off and on, docs/plan-2026-11-30.md item 4)
+$keep = @("ARC_DATA_DIR", "ZE_AFFINITY_MASK", "ARC_GEMM_SHARED")
 $saved = @{}
 foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ARC_|INFERZERO_|ZE_)" })) {
   if ($keep -contains $v.Name) { continue }

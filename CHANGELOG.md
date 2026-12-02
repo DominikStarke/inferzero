@@ -8,6 +8,11 @@
   code unchanged either way, so every result stays bit for bit the same; the model files move onto it in the next
   branches. `ARC_GEMM_PLAN=1` with the switch on names the GPU kind and its catalog once. The switch is registered and
   goes at Phase 4.
+- **The dense products on the layer.** Every model file's dense matrix (Qwen, Gemma 4, Flash Next, DeepSeek-V4.1,
+  Inkling's, the drafters', the NPU path's GPU share), the encoders' (Qwen3-VL, Gemma 4's vision, Qwen3-ASR's text
+  model) and gemm_check's now call `linear`, and the FFN's gate and up in one launch (`xw_gu_matmul`, `gemv_gu`)
+  `linear_gu`. Bit for bit with the switch off and on. `tests\test_launch_budget.ps1` keeps the caller's
+  `ARC_GEMM_SHARED`, so the launch counts can be checked with the layer off and on.
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 

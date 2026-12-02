@@ -16,11 +16,11 @@
     CL_CHECK(clEnqueueWriteBuffer(cl_.queue, d_cat_, CL_TRUE, 0, (size_t)Em * 4, x_host_.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hsrc, d_cat_, 0, (size_t)Em * 4, (size_t)Em * 4, 0, nullptr, nullptr));
     quant_rows(d_cat_, 2 * Em, 16, 1, 1);
-    matmul("draft", d_pre_, 16, d_x_, E, 0, 0, true);
+    linear("draft", d_pre_, 16, d_x_, E, 0, 0, true);
     for (auto& D : dl_) gemma_draft_layer(D, P);
     rmsnorm_quant(d_x_, 0, d_norm_, E, 16, 1, 1);
-    matmul("draft", d_lm_, 16, logits_, hp.n_vocab, 0, 0, true);
-    matmul("draft", d_post_, 16, d_h_, Em, 0, 0, true);
+    linear("draft", d_lm_, 16, logits_, hp.n_vocab, 0, 0, true);
+    linear("draft", d_post_, 16, d_h_, Em, 0, 0, true);
     cur_T_ = saved_T;
   }
   void gemma_draft_layer(DraftLayer& D, int P) {
@@ -28,7 +28,7 @@
     Layer& TL = layers_[D.swa ? hp.n_layer - 2 : hp.n_layer - 1];
     const int nkv = TL.nkv, hpg = nh / nkv;
     rmsnorm_quant(d_x_, 0, D.attn_norm, E, 16, 1, 1);
-    matmul("draft", D.wq, 16, big_, nh * hd, 0, 0, true);
+    linear("draft", D.wq, 16, big_, nh * hd, 0, 0, true);
     {
       cl_kernel k = kernel("ops", "-DHD=" + std::to_string(hd) + sb_opt(hd), "attn_prep_g");
       float eps = hp.eps, base = D.swa ? d_base_swa_ : d_base_, qscale = 1.0f;
@@ -44,18 +44,18 @@
     // keys P - n_swa + 1 .. P - 1 (sliding) or 0 .. P - 1 (global): query row at P - 1 with a window one shorter
     attn_decode_rows("draft", TL, TL.cap, nkv, hpg, hd, P - 1, 1, D.swa ? d_swa_ - 1 : 0, nh);
     quant_rows(o_, nh * hd, 16, 1, 1);
-    matmul("draft", D.wo, 16, big_, E, 0, 0, true);
+    linear("draft", D.wo, 16, big_, E, 0, 0, true);
     draft_add_norm(D.post_attn, 1.0f);
     rmsnorm_quant(d_x_, 0, D.ffn_norm, E, 16, 1, 1);
-    matmul("draft", D.gate, 16, big_, 2 * F, 0, 0, true);
-    matmul("draft", D.up, 16, big_, 2 * F, F, 0, true);
+    linear("draft", D.gate, 16, big_, 2 * F, 0, 0, true);
+    linear("draft", D.up, 16, big_, 2 * F, F, 0, true);
     {
       int gelu = 1, FF = F, MM = 16, TT = 1, a32 = 1, fused = 0;
       set_args(k_swiglu_, 0, big_, FF, MM, TT, aq_, asc_, absum_, a32, fused, gelu);
       size_t gws[2] = {256, 16}, lws[2] = {256, 1};
       run("draft", k_swiglu_, 2, gws, lws);
     }
-    matmul("draft", D.down, 16, big_, E, 0, 0, true);
+    linear("draft", D.down, 16, big_, E, 0, 0, true);
     draft_add_norm(D.post_ffw, D.out_scale);
   }
   // d_x_ = (d_x_ + rmsnorm(big_) * w) * s (one row)
@@ -307,7 +307,7 @@
     const int a32 = act32_for(false);
     if (hp.hc) hc_mean(T);
     quant_rows(hp.hc ? hco_ : x_, hp.n_embd, Mp, T, a32);
-    matmul("dfl_fc", dfl_fc_[li], Mp, from(dfl_acc_[v], (size_t)r * hp.n_embd * 4), hp.n_embd, 0, li > 0 ? 1 : 0, a32);
+    linear("dfl_fc", dfl_fc_[li], Mp, from(dfl_acc_[v], (size_t)r * hp.n_embd * 4), hp.n_embd, 0, li > 0 ? 1 : 0, a32);
   }
   // the context K / V of rows r0 .. r0 + n of accumulator v (positions p0 ..) into every drafter layer's ring
   void dfl_commit(int v, int r0, int n, int p0, cl_mem src = nullptr) {
@@ -328,8 +328,8 @@
       float eps = dfl_eps_, ts = std::pow(dfl_theta_, -2.0f / 128);
       int pp = p0 + c0, kw = KW, R = dfl_R_;
       for (auto& D : dfl_l_) {
-        matmul("dfl_ctx", D.k, Mp, dfl_ck_, KW, 0, 0, a32);
-        matmul("dfl_ctx", D.v, Mp, dfl_cv_, KW, 0, 0, a32);
+        linear("dfl_ctx", D.k, Mp, dfl_ck_, KW, 0, 0, a32);
+        linear("dfl_ctx", D.v, Mp, dfl_cv_, KW, 0, 0, a32);
         {
           cl_kernel k = kernel("ops", "", "dfl_norm_rope");
           set_args(k, 0, dfl_ck_, kw, D.kn, eps, pp, ts);
@@ -431,12 +431,12 @@
     for (auto& D : dfl_l_) {
       // attention, wrapped in the conv: prepare (input), finish (output) with the second half of its dynamic kernel
       dfl_norm(dfl_x_, 0, D.in_norm, B, dfl_h_);
-      matmul("dfl", D.akp, 16, dfl_dyn_, ldd, 0, 0, true);
+      linear("dfl", D.akp, 16, dfl_dyn_, ldd, 0, 0, true);
       dfl_conv(dfl_h_, D.abase, 0, dfl_t_, B);
       quant_rows(dfl_t_, E, 16, B, 1);
-      matmul("dfl", D.q, 16, dfl_q_, QW, 0, 0, true);
-      matmul("dfl", D.k, 16, dfl_k_, KW, 0, 0, true);
-      matmul("dfl", D.v, 16, dfl_v_, KW, 0, 0, true);
+      linear("dfl", D.q, 16, dfl_q_, QW, 0, 0, true);
+      linear("dfl", D.k, 16, dfl_k_, KW, 0, 0, true);
+      linear("dfl", D.v, 16, dfl_v_, KW, 0, 0, true);
       {
         cl_kernel k = kernel("ops", "", "dfl_norm_rope");
         int ld = QW, p0 = start;
@@ -460,22 +460,22 @@
         run("dfl", k, 2, gws, lws);
       }
       quant_rows(dfl_o_, QW, 16, B, 1);
-      matmul("dfl", D.o, 16, dfl_t_, E, 0, 0, true);
+      linear("dfl", D.o, 16, dfl_t_, E, 0, 0, true);
       dfl_conv(dfl_t_, D.abase, 1, dfl_h_, B);
       dfl_add(dfl_x_, dfl_h_, B);
       // MLP, wrapped the same way
       dfl_norm(dfl_x_, 0, D.post_norm, B, dfl_h_);
-      matmul("dfl", D.mkp, 16, dfl_dyn_, ldd, 0, 0, true);
+      linear("dfl", D.mkp, 16, dfl_dyn_, ldd, 0, 0, true);
       dfl_conv(dfl_h_, D.mbase, 0, dfl_t_, B);
       quant_rows(dfl_t_, E, 16, B, 1);
-      matmul("dfl", D.gate, 16, dfl_gu_, 2 * F, 0, 0, true);
-      matmul("dfl", D.up, 16, dfl_gu_, 2 * F, F, 0, true);
+      linear("dfl", D.gate, 16, dfl_gu_, 2 * F, 0, 0, true);
+      linear("dfl", D.up, 16, dfl_gu_, 2 * F, F, 0, true);
       {
         int FF = F, MM = 16, TT = B, a32 = 1, fused = 0, gelu = 0;
         set_args(k_swiglu_, 0, dfl_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused, gelu);
         run_rows_quant("dfl", F, B, 16);
       }
-      matmul("dfl", D.down, 16, dfl_t_, E, 0, 0, true);
+      linear("dfl", D.down, 16, dfl_t_, E, 0, 0, true);
       dfl_conv(dfl_t_, D.mbase, 1, dfl_h_, B);
       dfl_add(dfl_x_, dfl_h_, B);
     }
@@ -483,8 +483,8 @@
     const int nd = B - 1;
     cur_T_ = nd;
     dfl_norm(dfl_x_, 1, dfl_norm_, nd, nullptr);
-    matmul("dfl_head", lm_head_, 16, logits_, V, 0, 0, true);
-    matmul("dfl", dfl_hproj_, 16, dfl_hp_, dfl_rank_, 0, 0, true);
+    linear("dfl_head", lm_head_, 16, logits_, V, 0, 0, true);
+    linear("dfl", dfl_hproj_, 16, dfl_hp_, dfl_rank_, 0, 0, true);
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_FALSE, 0, (size_t)nd * V * 4, dfl_lg_.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, dfl_hp_, CL_TRUE, 0, (size_t)nd * dfl_rank_ * 4, dfl_hph_.data(), 0, nullptr, nullptr));
     cur_T_ = saved;
@@ -572,7 +572,7 @@
     }
     x_ = mtp_x_;
     pos = p0;
-    matmul("mtp_eh_proj", eh_proj_, Mp, x_, E, 0, 0, true);
+    linear("mtp_eh_proj", eh_proj_, Mp, x_, E, 0, 0, true);
     layer_attn(mtp_, n, Mp);
     if (hp.moe) layer_moe(mtp_, n, Mp);
     else layer_ffn(mtp_, n, Mp);
@@ -629,7 +629,7 @@
     x_ = mtp_x_;
     pos = p0;
     cur_T_ = R;
-    matmul("mtp_eh_proj", eh_proj_, MpR, x_, E, 0, 0, true);  // (row r * hc + s -> stream s of residual row r)
+    linear("mtp_eh_proj", eh_proj_, MpR, x_, E, 0, 0, true);  // (row r * hc + s -> stream s of residual row r)
     cur_T_ = n;
     Layer& L = mtp_;
     hc_mix(L.hc_norm[0], L.hc_down[0], L.hc_up[0], n, Mp, act32_for(false), 0);
@@ -642,8 +642,8 @@
     if (logits) {
       cur_T_ = 1;
       hc_mix(mtp_hc_norm_, mtp_hc_down_, mtp_hc_up_, 1, 16, 1, n - 1);
-      if (draft_head_on()) matmul("lm_head_draft", draft_head_, 16, logits_, draft_head_.N, 0, 0, true);  // (ARC_MTP_VOCAB)
-      else matmul("lm_head", lm_head_, 16, logits_, n_logits(), 0, 0, true);
+      if (draft_head_on()) linear("lm_head_draft", draft_head_, 16, logits_, draft_head_.N, 0, 0, true);  // (ARC_MTP_VOCAB)
+      else linear("lm_head", lm_head_, 16, logits_, n_logits(), 0, 0, true);
     }
     x_ = saved_x;
     pos = saved_pos;
