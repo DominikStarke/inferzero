@@ -115,6 +115,10 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 // Work-group = 16 consecutive tokens of one head group, so their K/V streams hit in L1.
 // K/V rows beyond pos must be finite (the cache is zero-initialized); ctx must be a multiple of 16.
 // GQ (q heads per sub-group) must divide nh/nkv. grid (16, nh/GQ, M).
+// (-DFA_U1, a test form through ARC_ATTN_FA_DEFS: the score and P.V loops one step at a time instead of two, so one
+//  key / value row of 16 floats per lane is live instead of two; the same fma chains in the same order. GQ 4 spills
+//  2,592 B per thread under Linux on the A750, 140T and ARL-S (#117): with 32-byte registers its 64 output floats
+//  per lane take half the file. The owners' spill scans and timings decide a default)
 #ifndef GQ
 #define GQ 4
 #endif
@@ -166,7 +170,11 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #pragma unroll
     for (int r = 0; r < GQ; ++r) s[r] = 0.0f;
     __global const half* krow = kb + (size_t)(t0 + lane) * 256;
+#ifdef FA_U1
+#pragma unroll 1
+#else
 #pragma unroll 2
+#endif
     for (int c = 0; c < 16; ++c) {
       const float16 kv = vload_half16(0, krow + 16 * c);
 #pragma unroll
@@ -204,7 +212,11 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
       mx[r] = mn;
       s[r] = p;
     }
+#ifdef FA_U1
+#pragma unroll 1
+#else
 #pragma unroll 2
+#endif
     for (int j = 0; j < 16; ++j) {
       const float16 vv = vload_half16(0, vb + (size_t)(t0 + j) * 256 + 16 * lane);
 #pragma unroll

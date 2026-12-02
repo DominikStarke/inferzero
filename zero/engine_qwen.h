@@ -359,7 +359,7 @@
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
     const bool split = T <= 8 && pos0 + T > 128;
     const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
-    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "");
+    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "") + attn_fa_defs();
     cl_kernel k = kernel("ops", defs, "attn_fa");
     int cap = ctx, nh = hp.n_head, nkv = hp.n_head_kv, pp = pos0, tt = T;
     int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);

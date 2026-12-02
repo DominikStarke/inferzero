@@ -374,6 +374,12 @@
   std::string sb_opt(int hd) const { return " -DSB=" + std::to_string(hp.swa_rings ? hd / 64 : 1); }
 
   int gq() const { return gq_div(hp.n_head / hp.n_head_kv, 4); }
+  // (ARC_ATTN_FA_DEFS: further -D options for attn_fa's test forms, -DFA_U1 (kernels/ops_attn.cl, docs/spills.md);
+  //  read each call, as attnfx_defs does)
+  static std::string attn_fa_defs() {
+    const char* e = getenv("ARC_ATTN_FA_DEFS");
+    return e ? std::string(" ") + e : std::string();
+  }
   // the largest number of q heads <= cap that divides hpg: a sub-group of the attention kernels holds GQ consecutive
   // q heads and reads the kv head of the first (hpg 5 with GQ 4 gave heads 5-7 kv head 0)
   static int gq_div(int hpg, int cap) {

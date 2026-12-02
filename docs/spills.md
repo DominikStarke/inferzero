@@ -39,6 +39,14 @@ lines, 50 kernel and GPU pairs. What it shows:
   (2026-12-02, opt-in) build the rotation in two other shapes with the same words and scales bit for bit, and their
   spill scans pick the one to keep. ocloc 26.40 (a hint only: it said 1,472 for a form the laptop's driver builds with
   0) gives form 2 0 on dg2-g10 and arl-h, form 1 the default's 1.2-1.6 KB.
+- **Float attention with 4 q heads a sub-group under Linux:** `attn_fa -DGQ=4` 2,592 bytes on the A750, the 140T and
+  ARL-S. Flash Next takes it in its precise mode, and any Qwen model with `--attn-f32`. `ARC_ATTN_FA_DEFS=-DFA_U1`
+  (2026-12-02, opt-in) runs its score and P.V loops one step at a time instead of two, with the same results bit for
+  bit; ocloc 26.40 gives it 0 scratch messages on mtl-h, arl-s and dg2-g10, against 121-125 for the default.
+- **Gemma 4's global layers on the 140T (Windows):** `attn_fa_gh -DHD=512 -DHPG=8 -DFS=8 -DGR=2` 672 bytes. Two
+  switches that already exist give the same results bit for bit with fewer output floats a lane: `ARC_FA_GR=1` (one
+  query row a work-group) and `ARC_FA_HL=4` (4 of the 8 q heads a work-group). ocloc 26.40 arl-h: 0 for both, 91
+  scratch messages for the default. The owner's spill scan and the 26B's prompt time pick one.
 - **The experts on every family:** `moe_gateup_q` / `moe_down_q` at 8 and 16 tokens a tile 0.8-1.8 KB, `moe_rg` 0.3-0.8
   KB.
 - **Generation:** `gemv_mt` 1.0-1.6 KB on the B70, a token's own GEMV.

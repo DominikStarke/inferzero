@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): a test form of the float attention for Linux's spill
+
+- **`ARC_ATTN_FA_DEFS=-DFA_U1` builds `attn_fa` without its two-way loop unrolls.** Under Linux the A750, the Arc
+  140T and Arrow Lake-S report it spilling 2,592 bytes a thread (#117). That is the attention of Flash Next's precise
+  mode and of `--attn-f32`. This form keeps one key or value row a lane in registers instead of two; the arithmetic is
+  the same, in the same order, so the logits are the same bit for bit. Opt-in, for the owners' spill scans and
+  timings; the default is unchanged.
+
 ## 2026-12-02 (unreleased): the fused H8 norm for wider rows on Meteor Lake and Arrow Lake
 
 - **On Xe-LPG iGPUs the norm and H8's rotation now run as one kernel for the 9B too.** It was on only for rotation

@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `attn_fa -DFA_U1` (through `ARC_ATTN_FA_DEFS`, new), a test form** (`zero/kernels/ops_attn.cl`: the
+  score loop over 16 dim chunks and the P.V loop over 16 keys at `#pragma unroll 1` instead of 2; the fma chains and
+  their order unchanged; `zero/engine_setup.h` `attn_fa_defs()`, appended to `k_attn_` and the QSA forms). For Linux's
+  2,592 bytes a thread at GQ 4 on the A750, 140T and ARL-S (#117): Flash Next's precise mode and `--attn-f32`.
+  - ocloc 26.40, `-cl-intel-256-GRF-per-thread -DGQ=4`: the default 121 scratch messages (mtl-h, arl-s) and 125
+    (dg2-g10), `-DFA_U1` 0 on all three; ~1,375 -> ~1,027 instructions (mtl-h).
+  - Laptop (driver 9175): the 4B with `--attn-f32`, golden's base / short A2484731F3D6AE69 / F30733D5978FECCE with
+    and without the form; its spill scan 0 of 60 forms either way (`attn_fa` 0 in both). Golden 4B / 27B / 35B /
+    Inkling = baseline. The QSA forms (`-DFA_QSA`) were not run here: the local Flash Next file stops at load
+    ("unsupported QSA block size", the GGUF's header, with or without the form).
+  - `attn_fa_gh` on the 140T (672 bytes, Windows): no new form. `ARC_FA_GR=1` and `ARC_FA_HL=4` already give the same
+    results with fewer output floats a lane; ocloc 26.40 arl-h 0 for both, 91 scratch messages for the default.
+  - To be measured by the owners: the spill scans, and Flash Next's prompt time with and without (`attn_fa`), the
+    Gemma 4 26B's with `ARC_FA_GR=1` / `ARC_FA_HL=4` on the 140T (`attn_fa_gh`).
+
 - **2026-12-02, the fused H8 norm on Xe-LPG for rotation blocks of 1,024, in form 2** (`zero/engine_h8.h`
   `h8_norm_env`: `h8_dp4a_ && hb > 0`, was `hb <= 512`; `h8n_form_defs(hb)`: form 2 where `h8_dp4a_` and HB 1,024
   unless `ARC_H8N_FORM` is set). The rule came from ocloc mtl's 42 scratch messages at HB 1,024 (2026-11-26); the
