@@ -134,7 +134,7 @@ No model file names a kernel.
 | Trait | Where it comes from | Why it matters |
 |---|---|---|
 | Matrix unit: none / DPAS 8-lane / DPAS 16-lane, and `dpasw` | device properties (Level Zero / OpenCL extensions) | the 125H has none; the 140T and Alchemist have 8-lane; Xe2 has 16-lane |
-| Sub-group sizes | device properties | 8 or 16; sets the tile shapes |
+| Sub-group sizes | device properties | 8, 16 or 32; sets the tile shapes. **SIMD32 on Xe3 iGPUs** (the B390, Panther Lake; the user, 2026-12-02: "make sure to use simd32 for xe3 igpu"): every strategy that doesn't use DPAS (GEMVs, the experts' generation kernels, the decode attention, norms, the prologue / epilogue kernels) has a 32-lane form there, and the planner takes it where it measures faster on a B390; DPAS tiles stay 16-lane, the width the matrix unit takes. Today every kernel asks for 16 (or 8) |
 | Register file: bytes per register and 128 / 256 modes | the device's EU properties | Xe-HPG's 32-byte registers hold half as much |
 | Cores (Xe cores / EUs), threads per EU, clock | device properties | how many tiles fill the GPU |
 | SLM per work-group, L2 / L3 size | device properties | the staging size of a tile |

@@ -559,6 +559,10 @@
   // (8-lane GPUs, Alchemist and the 140T: gemm_x8.cl -DMOE_TILES with ARC_MOE_X8=1, where XMX is on and its tile
   //  checks passed (moe_x8_ok_, xmx_check); ARC_XMX_TRY=2 / 3 its DP4a stand-ins, as gemm_kernel's)
   cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false) {
+    // (Q8_16, NVFP4 exact per 16 (QTYPE 9), has no XMX tile form and no XMX check: never on XMX (engine_moe.h asks
+    //  for it with xmx 0); asked for there, a bug: stop rather than run an unchecked tile)
+    if (qtype == 9 && (xmx < 0 ? xmx_ : xmx != 0))
+      throw std::logic_error("moe_gemm_kernel: the Q8_16 expert tile (QTYPE 9) asked for on XMX, which has no form of it");
     if (cl_.sg8 && (xmx < 0 ? xmx_ && moe_x8_ok_ : xmx != 0) && moe_x8_env()) {
       static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
       return kernel("x8", xe2_moe_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
@@ -590,6 +594,9 @@
     return on;
   }
   bool moe_x8_ok_ = true;
+  // (16 lanes: the native Q8_0 form's MoE tile (QTYPE 8) passed xmx_check on XMX. False until it has, so XMX forced on
+  //  without the check (ARC_XMX_FORCE) keeps those tiles on DP4a; engine_moe.h)
+  bool moe_q8_xmx_ok_ = false;
   // ARC_MOE_DPASW=1 (2026-11-24, opt-in): the split DPAS (dpasw, a fused EU pair) in the 8-lane expert kernels, gemm_x8's
   // tiles (-DX8_DPASW) and moe_rg's 8-lane form (-DRG_DPASW): a work-group's two sub-groups share the token operand, each
   // reading half. Discrete 8-lane cards only (Alchemist; the big tile's ARC_GEMM_XW_DPASW gained 3.6 % on an A770, #45).
@@ -806,6 +813,37 @@
       } catch (const std::exception& e) {
         if (!cl_.sg8) throw;  // (16 lanes: as before, the outer handler keeps DP4a for everything)
         bad += std::string(" moe-x8 does not build (") + e.what() + ")";
+      }
+      // (16 lanes: the native Q8_0 form's tile (QTYPE 8), which ARC_INK_MOE_GEMM gives the per-32 expert types (Q8_0,
+      //  Q5_0, IQ4_NL, and NVFP4 with ARC_NVFP4_FOLD=1), checked as 100 / 101 are. A difference or a build failure keeps
+      //  DP4a for those tiles alone (moe_q8_xmx_ok_) and XMX for the rest. 2026-12-02, the Researcher: it ran on XMX
+      //  unchecked. 8 lanes: the native types never reach XMX (engine_moe.h), nothing to compare)
+      if (!cl_.sg8 && mode == 0) {
+        const std::string bad_before_q8 = bad;
+        try {
+          for (int acc : {0, 2}) {
+            auto make = [&](int x) { return moe_gemm_kernel(GGML_Q8_0, x); };
+            check(std::string("8/moe") + (acc ? "/swiglu" : ""), make, [&](cl_kernel k) {
+              int MM = M, NN = N, KK = K, ldc = N, ac = acc, e0 = 0, e1 = 2, um = acc ? 1 : 0, us = acc ? 0 : 1;
+              set_args(k, 0, bq, bh, ba, bs, bb, bc, MM, NN, KK, ldc, ac, bt, bts, e0, e1, bm, um, bw, us);
+              size_t gws[2] = {(size_t)N, 3}, lws[2] = {16, 1};  // (3 tile groups for 4 tiles: one loops)
+              run("xmx_check", k, 2, gws, lws);
+            });
+          }
+        } catch (const std::exception& e) {
+          bad += std::string(" 8/moe does not build (") + e.what() + ")";
+        }
+        // (ARC_XMX_Q8_TEST=1: a test of this fallback, as ARC_SELF_CHECK=2 is of the self check's warning: the cases
+        //  counted as differing; ARC_XMX_TRY=3's wrong stand-in does not reach the tile kernels)
+        if (getenv("ARC_XMX_Q8_TEST") && atoi(getenv("ARC_XMX_Q8_TEST")) == 1) bad += " (a test: ARC_XMX_Q8_TEST=1)";
+        moe_q8_xmx_ok_ = bad == bad_before_q8;
+        if (moe_q8_xmx_ok_)
+          LOG_DBG("inferzero: the native Q8_0 form's MoE tiles on XMX: the same results as DP4a bit for bit\n");
+        else
+          zlog::eprintf("inferzero: the MoE expert tiles of the native Q8_0 form (ARC_INK_MOE_GEMM's per-32 types) DIFFER "
+                        "on XMX from DP4a (%s ): DP4a kept for them, XMX for the rest (please report)\n",
+                        bad.substr(bad_before_q8.size()).c_str());
+        bad = bad_before_q8;
       }
       if (cl_.sg8 && moe_x8_env() && mode == 0) {
         moe_x8_ok_ = bad == bad_before_moe;

@@ -37,6 +37,11 @@
   bool p140_take(const GpuWeight& w, int Mp) const {
     return p140_ && (!w.wq || p140_res_) && w.gemm_qtype >= 100 && w.gemm_qtype <= 103 && Mp >= p140_min(p140_res_) && Mp % 32 == 0 && w.N % 32 == 0;
   }
+  // ---- Inkling 2 on Alchemist (discrete, 8-lane XMX: A770 / A750 / A580), 2026-12-02: ARC_INK_ATTN_PP, ARC_INK_ATTN_DEC,
+  // ARC_INK_DOWN_TILE, ARC_INK_CTRL_TILE, ARC_MOE_GU2 and ARC_INK_MOE_GEMM on by default, each as its =1 (#117: two A770s,
+  // pp4096 / tg128, defaults against the six on: lact-lab, Windows, UD-IQ4_XS 252 / 10.7 -> 836 / 18.5; casteng, Linux,
+  // GSQ IQ3_S 312 / 11.8 -> 868 / 23.6). =0 turns each off. B-series keeps its defaults until its owners measure
+  bool ink_alch() const { return hp.inkling && cl_.sg8 && xmx_ && !zrt::integrated(); }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never

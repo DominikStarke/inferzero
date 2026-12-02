@@ -262,6 +262,29 @@ Every row is the Xe-LPG kind only. On every other kind each form is "unproven: p
 | 8-lane XMX expert tiles | 1.9x / 3.2x slower than our own DP4a | none measured yet: the 8-lane XMX tile is slower than DP4a, so DP4a is the bar | QUEUE.md |
 | Arc 140T prompt GEMM | ~33 % of its XMX int8 peak | none measured yet (no oneDNN run on a 140T): the peak is the bar | CONTRIBUTING.md |
 
+### ExpertTiles: XMX for Inkling's per-32 expert types (notes for the layer, 2026-12-02)
+
+Today `ARC_INK_MOE_GEMM` decodes the per-32 expert types (Q8_0, Q5_0, IQ4_NL; NVFP4 with `ARC_NVFP4_FOLD=1`) into
+the native Q8_0 form (QTYPE 8) and NVFP4 exactly per 16 into Q8_16 (QTYPE 9), `zero/engine_moe.h`. Where they run:
+- 8 lanes (Alchemist, the 140T): both on DP4a. `gemm_x8.cl`'s tiles take the W8 / H8 layouts only. So the A770
+  owners' Inkling numbers on #117 (836 / 868 tok/s at 4K with `ARC_INK_MOE_GEMM`) have every expert tile on DP4a.
+- 16 lanes (B-series): QTYPE 8 on XMX (`gemm.cl -DMOE_TILES -DXMX`), checked at start since 2026-12-02 (`xmx_check`'s
+  `8/moe` cases; a difference keeps DP4a for those tiles alone). QTYPE 9 never: it has no XMX form, and
+  `moe_gemm_kernel` stops if asked for it.
+
+What XMX for them would take, in this order:
+- **(a) The per-32 types in a W8 layout:** `decode_w8` writes them as W8 100 / 101 (int8 codes and a per-32 scale, no
+  mins) instead of the native Q8_0 form. Then `gemm_x8`'s tiles take them as they take the 35B's W8 experts
+  (`ARC_MOE_X8`, checked at start for 100 / 101). The values are the native form's (one scale a 32-block), so the
+  result equals today's folded DP4a one wherever `xmx_check` holds DPAS and DP4a bit for bit. For NVFP4 it is the
+  fold, whose KL passes (prompt 480: 0.00414 / max 0.142 / 98.5 %, before-after's NVFP4 rows). This gives the A770
+  XMX for Inkling's experts. One caution from the table above: the 8-lane XMX expert tile measured 1.9x / 3.2x slower
+  than DP4a on the 35B, so (a) pays only with a faster 8-lane tile.
+- **(b) NVFP4 exactly per 16 on XMX:** a W8 variant with two scales a 32-block, the DPAS over K = 32 split into two
+  K = 16 halves with their own scales (or the scales applied per 16 after two half-depth DPAS). A new layout and tile
+  form.
+- **(c) 16 lanes:** the tile exists. Each new form gets its `xmx_check` cases, as QTYPE 8's since 2026-12-02.
+
 ## B. Every guard and invariant
 
 Two kinds of row:
