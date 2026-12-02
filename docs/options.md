@@ -81,6 +81,17 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Measured:** a split 27B: the 512-token prompt 1,028 -> 1,481 tok/s, but the 4K prompt slower (manoreken2, #4).
 - **More:** [docs/multi-gpu.md](multi-gpu.md), stable.
 
+## Speed (on) or context (off) (`--fit speed`)
+
+- **What it does:** What --ctx auto puts first when the GPU's memory is short. Auto (the default): the faster form (the decoded weights resident, every weight on the GPU) when it leaves at least 75 % of the most context any form gives. Speed: the faster form whenever it fits. Context: the most context, the faster form only where it gives as much; on an integrated GPU part of the weights in host memory for more context (serverz --fit weights: on a discrete card too, over PCIe).
+- **Default:** auto: the faster form when it leaves at least 75 % of the most context.
+- **Best for:** igpu-xe-lpg, igpu-xe2, igpu-140t, b-series, alchemist, dense.
+- **Cost:** speed: less context where memory is short; context: short prompts slower there.
+- **Output:** the same, bit for bit.
+- **Measured:** the laptop (20.4 GiB iGPU share, before the auto rule): the 4B at an 8.5 GiB cap 4,096 tokens resident against 147,456 or more just in time at 8; the 27B at 15.5 GiB 8,192 with every weight on the GPU, 102,400 at 15 with 2.6 GiB in host memory.
+- **Note:** not with --budget (it decides the resident weights itself).
+- **More:** [CHANGELOG.md](../CHANGELOG.md), stable.
+
 ## Multi-GPU sums (`ARC_TP_P2P=1`)
 
 - **What it does:** A split model's sums: 1 straight from GPU to GPU, 0 through host memory, prompt: direct for prompts only.

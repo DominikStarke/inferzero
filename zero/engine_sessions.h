@@ -454,6 +454,8 @@
   std::map<std::string, cl_kernel> kcache_;
   std::vector<cl_program> progs_;  // released with the engine
   std::unique_ptr<XCache> xc_;     // streamed experts (null: experts on the GPU, as in the former OpenCL engine)
+  size_t xroom_ = 0;               // (expert_room_bytes: the staging and margin the automatic cache size left beside it)
+  double w8_plan_bytes_ = 0;       // (w8_resident_bytes: plan_weights' decoded copy of the layer matrices)
   bool stream_ = false;            // experts streamed (also set in dry runs, where xc_ stays null)
   uint64_t stream_bytes_ = 0;      // all routed experts in the GPU form
   std::vector<cl_mem> mems_;       // every buffer and sub-buffer, released with the engine
@@ -748,7 +750,7 @@
     //  server's --ctx auto probe and the real load agree on it. The room then only says how many of a tight model's
     //  weights go to RAM. Deciding it by the smaller room let a model just under the old line come out not tight:
     //  every weight on the card and 4,096-token chunks, out of memory)
-    tight_ = disc ? total > budget - keep_old : total > 0.85 * budget;
+    tight_ = opt.tight || (disc ? total > budget - keep_old : total > 0.85 * budget);
     if (getenv("ARC_HOST_KEEP_GB") && disc && keep < keep_auto - 0.05 * GiB && !opt.dry && tight_)
       zlog::eprintf("inferzero: warning: ARC_HOST_KEEP_GB leaves %.2f GiB of room on the GPU, below the automatic %.2f: "
                     "its buffers may not fit and the GPU may page (issue #37)\n", keep / GiB, keep_auto / GiB);

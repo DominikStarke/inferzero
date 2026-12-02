@@ -512,8 +512,10 @@ Add-Span (New-Head "Speed and accuracy")
 # one row a switch: its check box (three states when the engine picks the default: the square is "automatic"),
 # the reason when it does not apply, and (i)
 $script:swRows = [ordered]@{}
-foreach ($o in $script:catalog) {
-  if ((Test-SwValue $o) -or @(Get-SwChoices $o).Count -or $o.id -eq "split_layer") { continue }  # (fields and groups of their own)
+# (-Advanced: the row sits in the Advanced part, shown only while Advanced is open: the main path asks only for the
+#  model and picks the rest, the user, 2026-12-02. The fit choice is one: Auto is the default there)
+$script:advSw = @("fit")
+function Add-SwRow($o, [switch]$Advanced) {
   $row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.AutoSize = $true; $row.WrapContents = $true
   $row.Margin = New-Object System.Windows.Forms.Padding(0)
   $cb = New-Check $o.title; $cb.Tag = $o.id
@@ -525,7 +527,12 @@ foreach ($o in $script:catalog) {
   [void]$row.Controls.Add($cb); [void]$row.Controls.Add($why); [void]$row.Controls.Add((New-InfoMark $tip))
   $cb.Add_CheckStateChanged({ param($s) if (-not $script:swFilling) { Set-Switch $s.Tag $s.CheckState } })
   Add-Span $row
-  $script:swRows[$o.id] = @{ box = $cb; why = $why; row = $o; auto = $auto; panel = $row }
+  $script:swRows[$o.id] = @{ box = $cb; why = $why; row = $o; auto = $auto; panel = $row; adv = [bool]$Advanced }
+}
+foreach ($o in $script:catalog) {
+  if ((Test-SwValue $o) -or @(Get-SwChoices $o).Count -or $o.id -eq "split_layer") { continue }  # (fields and groups of their own)
+  if ($script:advSw -contains $o.id) { continue }  # (added under Advanced below)
+  Add-SwRow $o
 }
 $naChk = New-Check ""; $naChk.ForeColor = $Pal.sub
 $naChk.Add_CheckedChanged({ Update-Switches })
@@ -565,7 +572,7 @@ $chgLbl = New-Label "nothing"; $chgLbl.ForeColor = $Pal.sub; $chgLbl.MaximumSize
 $resetBtn = New-Button "Reset" 70
 $resetBtn.AccessibleName = "Reset the switches to the defaults"
 $chgRow = Add-Opt "Changed from the defaults" $chgLbl; [void]$chgRow.Controls.Add($resetBtn)
-$advChk = New-Check "Advanced (port, network, slots, presets, speech, ...)"
+$advChk = New-Check "Advanced (speed or context, port, network, slots, presets, speech, ...)"
 $advChk.Margin = New-Object System.Windows.Forms.Padding((S 3), (S 12), (S 3), (S 4))
 Add-Span $advChk
 
@@ -601,6 +608,7 @@ Update-Api
 [void](Add-Opt "API address" $apiPanel "for other apps; API key: anything; model: the id in the list" -Advanced)
 [void](Add-Opt "Conversations at once" $slotsBox "-Slots: each its own KV cache; the context is shared out (auto)" -Advanced)
 [void](Add-Opt "GPUs (one model split)" $gpusBox "-Gpus: the cards a split model uses (Multi-GPU above sets it)" -Advanced)
+foreach ($id in $script:advSw) { $o = Get-SwRow $script:catalog $id; if ($o) { Add-SwRow $o -Advanced } }
 [void](Add-Opt "Decoded weights kept (GB)" $budgetBox "0 = chosen with the context" -Advanced)
 [void](Add-Opt "MTP drafts per step" $draftBox -Advanced)
 [void](Add-Opt "Thinking budget (tokens)" $thinkBox "-1 = no limit" -Advanced)
@@ -660,7 +668,12 @@ function Update-NetWarn {
 }
 $netChk.Add_CheckedChanged({ Update-NetWarn })
 $portBox.Add_ValueChanged({ Update-NetWarn })
-function Show-Advanced([bool]$on) { $opt.SuspendLayout(); foreach ($r in $script:advRows) { $r[0].Visible = $on; $r[1].Visible = $on }; $opt.ResumeLayout() }
+function Show-Advanced([bool]$on) {
+  $opt.SuspendLayout(); foreach ($r in $script:advRows) { $r[0].Visible = $on; $r[1].Visible = $on }
+  # (the switches under Advanced: shown with it, unless they do not apply here, Update-Switches' rule)
+  foreach ($r in $script:swRows.Values) { if ($r.adv) { $r.panel.Visible = $on -and ($r.box.Enabled -or $naChk.Checked) } }
+  $opt.ResumeLayout()
+}
 $advChk.Add_CheckedChanged({ Show-Advanced $advChk.Checked })
 Show-Advanced $false
 
@@ -845,7 +858,7 @@ function Update-Switches {
       elseif ($r.auto) { $cb.CheckState = "Indeterminate" }
       else { $cb.CheckState = $(if ((Get-OptDefault $o) -eq "on") { "Checked" } else { "Unchecked" }) }
       $cb.Enabled = -not $why
-      $r.panel.Visible = (-not $why) -or $naChk.Checked
+      $r.panel.Visible = ((-not $why) -or $naChk.Checked) -and (-not $r.adv -or $advChk.Checked)
       if ($why) { $na++ }
       $r.why.Text = $(if ($why) { $why } elseif ($script:autoWhy[$id]) { "best measured: " + $script:autoWhy[$id] } elseif ($cb.CheckState -eq "Indeterminate") { "automatic" } else { "" })
       $state = switch ("$($cb.CheckState)") { "Checked" { "on" } "Unchecked" { "off" } default { "automatic" } }
@@ -1033,6 +1046,7 @@ function Update-Fit {
   # (weights kept in RAM, serverz --list-models memory.host_weights: a model larger than a discrete card's memory, or a
   #  tight iGPU share; generation reads them over PCIe on a card, so it is slower)
   $hostTxt = if ($mm.host_weights -and [double]$mm.host_weights -gt 0) { "; {0:N1} GiB of the weights in RAM (slower generation)" -f ([double]$mm.host_weights / 1GB) } else { "" }
+  if ($mm.w8_resident -and [double]$mm.w8_resident -gt 0) { $hostTxt += "; uses {0:N1} GiB of {1} to make prompts faster (change in Advanced)" -f ([double]$mm.w8_resident / 1GB), $(if ($mm.integrated) { "RAM" } else { "GPU memory" }) }
   $auto = $ctx -eq "auto" -or -not $script:over.ContainsKey("ctx")
   if (-not $auto -and $ctx -notmatch '^\d+$') { $fitLbl.Text = "context: a number of tokens, or auto"; $fitLbl.ForeColor = $Pal.bad; return }
   if ($auto) {
@@ -1190,6 +1204,11 @@ function Show-Detail {
     $L.Add(("  = left for the context        {0,12}" -f (GiB ($budget - $mm.weights - $mm.mtp - $mm.buffers))))
     $L.Add(("  context per 1,000 tokens      {0,12}" -f ("{0:N1} MiB" -f ($mm.context_per_1k / 1MB))))
     $L.Add(("  -> {0:N0} tokens (KV {1}; multiples of 4,096, at most the max context length)" -f $m.ctx, (GiB $mm.context)))
+    # (serverz --list-models memory.w8_resident: decoded W8 copies kept beside the model file for faster prompts, part
+    #  of the weights above; said plainly so the memory they take is never read as a leak, the user, 2026-12-02)
+    if ($mm.w8_resident -and [double]$mm.w8_resident -gt 0) {
+      $L.Add(("  W8 resident for faster prompts: {0} of {1} (a speed choice, not a leak; --budget 0 frees it)" -f (GiB $mm.w8_resident), $(if ($mm.integrated) { "system RAM" } else { "GPU memory" })))
+    }
   } elseif ($m.supported) {
     $L.Add(""); $L.Add("(no memory details yet: Refresh list)")
   }

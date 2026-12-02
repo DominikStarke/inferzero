@@ -47,6 +47,13 @@
   double w8_partial_bytes() const { return w8_part_bytes_; }  // (layer matrices' resident W8 of a just-in-time model)
   bool tight() const { return tight_; }                  // (plan_tight: weights over 85 % of an iGPU's share)
   size_t host_weight_bytes() const { return host_bytes_; }  // (weights in host memory: plan_tight)
+  // (the room the automatically sized expert cache leaves beside it: the expert staging area (host USM) and 0.1 GiB,
+  //  size_expert_cache. The server's memory line said "left 0.78" for it on Inkling 2 Mini, read as an over-plan of
+  //  0.70 GiB; item 3 C, 2026-12-02. 0 without streamed experts or with a cache size asked)
+  size_t expert_room_bytes() const { return xroom_; }
+  // (the resident decoded W8 copy of a dense model's layer matrices, bytes (0: decoded just in time, or a MoE model):
+  //  the server's start line says it, the user's rule of 2026-12-02 ("user must be aware of this"), item 3 C)
+  double w8_resident_bytes() const { return w8_resident && !hp.moe ? w8_plan_bytes_ : 0.0; }
   // (a sliding-window model's KV, shared with plan_tight's estimate so the two do not drift (the Researcher's review of
   //  71d3fa0): the bytes a head and position, the int8 rows with their scales (one f32 per 64 values, for K and V)
   //  and attn_fa_g's float rows (f32 or f16 K, f16 V); and a sliding layer's ring length for a chunk and margin)

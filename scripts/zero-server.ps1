@@ -235,6 +235,8 @@ function Opt-Effect {
     $c = $optChoice[$k]
     if ($c -eq "off") {
       if ($o.kind -eq "env" -and $o.off -ne "") { $envs[$o.name] = $o.off; $words += "$($o.title): off" }
+      # (a flag with an off value: that value, as fit's --fit context; item 3 C, 2026-12-02)
+      elseif ($o.kind -eq "flag" -and $o.off -ne "") { $flags += @($o.name, $o.off); $words += "$($o.title): off" }
       continue
     }
     $val = if ($c -eq "on") { $o.on } else { $c }

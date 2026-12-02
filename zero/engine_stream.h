@@ -280,6 +280,7 @@
       const uint64_t tp_sums = tp_on() ? (uint64_t)max_chunk * (uint64_t)hp.n_embd * 10 : 0;
       const uint64_t used = gpu_bytes + xc_->stage_bytes + (uint64_t)(0.1 * GiB) + snapshot_bytes() * std::max(opt.slots, 1) + opt.stream_reserve + tp_sums;
       want = limit > used ? limit - used : 0;
+      xroom_ = xc_->stage_bytes + (uint64_t)(0.1 * GiB);  // (the room left beside the cache: the server's memory line)
       zlog::eprintf("inferzero: memory limit %.2f GiB (GPU share %.2f - %.1f for the driver), model + buffers %.2f GiB\n",
               limit / GiB, share / GiB, driver_slack() / GiB, used / GiB);
     }

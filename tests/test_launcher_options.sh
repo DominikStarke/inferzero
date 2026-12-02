@@ -57,6 +57,16 @@ OPTC=([split_layer]=on)
 server_cmd /m.gguf 0
 case "${CMD[*]}" in *"--split layer"*) r=0;; *) r=1;; esac; ok $r "split_layer on -> --split layer (a word in on: its value, not a placeholder)"
 [ ${#OPT_ENV[@]} -eq 0 ]; ok $? "no env from flags"
+# (a flag with an off value: fit off -> --fit context, on -> --fit speed, the default none; item 3 C)
+OPTC=([fit]=off)
+server_cmd /m.gguf 0
+case "${CMD[*]}" in *"--fit context"*) r=0;; *) r=1;; esac; ok $r "fit off -> --fit context"
+OPTC=([fit]=on)
+server_cmd /m.gguf 0
+case "${CMD[*]}" in *"--fit speed"*) r=0;; *) r=1;; esac; ok $r "fit on -> --fit speed"
+OPTC=()
+server_cmd /m.gguf 0
+case "${CMD[*]}" in *"--fit"*) r=1;; *) r=0;; esac; ok $r "fit at its default -> no --fit (auto)"
 
 # the unit carries the env options
 OPTC=([batch]=on)

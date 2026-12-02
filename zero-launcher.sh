@@ -358,7 +358,9 @@ opt_effect() {  # the choices as OPT_ENV (NAME=value), OPT_FLAGS (serverz argume
     c=${OPTC[$id]}; kind=$(opt_col "$id" kind); name=$(opt_col "$id" name)
     on=$(opt_col "$id" on); off=$(opt_col "$id" off); title=$(opt_col "$id" title)
     if [ "$c" = off ]; then
-      if [ "$kind" = env ] && [ -n "$off" ]; then OPT_ENV+=("$name=$off"); OPT_WORDS+=("$title: off"); fi
+      if [ "$kind" = env ] && [ -n "$off" ]; then OPT_ENV+=("$name=$off"); OPT_WORDS+=("$title: off")
+      # (a flag with an off value: that value, as fit's --fit context; item 3 C, 2026-12-02)
+      elif [ "$kind" = flag ] && [ -n "$off" ]; then OPT_FLAGS+=("$name" "$off"); OPT_WORDS+=("$title: off"); fi
       continue
     fi
     v=$c; [ "$c" = on ] && v=$on
@@ -712,6 +714,9 @@ tui_items() {  # KEY: the right pane's items (draft, img, attn, the switches; th
   for id in "${CT_IDS[@]}"; do
     sw_value "$id" && continue
     sw_choices "$id" >/dev/null && continue
+    # (fit: an advanced choice, in the options screen (o) only; the main path picks Auto. The user, 2026-12-02: the
+    #  main path asks only for the model, every other option under Advanced, as the Windows launcher)
+    [ "$id" = fit ] && continue
     sw_reason_v "$id"; why=$SW_WHY
     if [ -n "$why" ]; then TUI_NA=$((TUI_NA + 1)); [ "$TUI_SHOWNA" = 1 ] || continue; fi
     TUI_ITEMS+=("$id")

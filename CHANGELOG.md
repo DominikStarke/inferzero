@@ -66,6 +66,39 @@
   all 16 first. The laptop's driver now reports 0 for both (the 4B's spill scan: 0 of 61 kernel forms spill, 3
   before). The same sums in the same order: the logits bit for bit as before.
 
+## 2026-12-02 (unreleased): the memory plan under every share size
+
+- **`--fit auto|speed|context|weights`: what `--ctx auto` puts first when memory is short.** Auto, the new default,
+  keeps the faster form (decoded weights resident, every weight on the GPU) when it leaves at least 75 % of the most
+  context any form gives, and the most context otherwise. Speed is the rule before, with the two fixes below. Context
+  gives the most context; weights does the same and also puts part of the weights in RAM on a discrete card (over
+  PCIe, slower generation). The launchers have it as Auto / Speed / Context under Advanced (the Windows launcher's
+  Advanced part, the Linux launcher's options screen), kept with the profile; the main path keeps Auto. On the laptop's
+  iGPU: the 4B at an 8.5 GiB share gets 180,224 tokens under auto where the old rule took 4,096; the 27B at 15.5 GiB
+  gets 110,592 (2.32 GiB of its weights in RAM, generation 2.5 % slower) where it took 8,192.
+- **A large `--ctx` loads through the memory tiers in every mode.** A dense model given a context the resident form
+  cannot hold takes the fastest form that holds it (resident, the default budget, just in time, part of the weights in
+  host memory) and says which: 131,072 and 262,144 tokens load and answer on the 4B, 9B, 27B and 35B at 8, 12 and 16
+  GiB in every mode, with a "does not fit ... expect paging" warning where no form holds it on the GPU.
+- **Resident decoded weights are never silent.** The server's start line says how many GiB they take, where (system
+  RAM on an iGPU, GPU memory on a card), that they are there for faster prompts and not a leak, and that `--budget 0`
+  frees them. The Windows launcher's model details and fit line show the same figure (`serverz --list-models`:
+  `memory.w8_resident`, `memory.integrated`).
+- **`--ctx auto` no longer loads more than it planned.** Where it chose the weights decoded just in time because keeping
+  them decoded on the GPU left no room for context, the load still kept them decoded: the 4B under an 8 GiB share
+  planned 147,456 tokens and took 9.04 GiB. The load now takes the plan's own choice: 6.32 GiB.
+- **A model that loads with less memory no longer gets refused with more.** The 27B loaded on a 12.5 GiB share (part
+  of its weights in host memory) and on 15.5 GiB, but was refused from 13 to 15: its weights were under the line where
+  part of them goes to host memory, yet left no context. Now that case puts part of them in host memory: 73,728 to
+  102,400 tokens there.
+- **The server's memory line names the room a streamed-expert model keeps beside its expert cache** ("expert staging"):
+  Inkling 2 Mini's said "left 0.78", which read as memory planned and not used.
+- **The start log no longer shows another model's plan.** Two `--ctx auto:` lines of the model list's scan were
+  printed at the info level, so a 35B start said "1.05 GiB of the weights in host memory" (the 4B's); they are now
+  printed only for the model being loaded, as the scan's other lines (issue #39).
+- Every model runs as before (their logits bit for bit); what changes is which form and context `--ctx auto` and a
+  large `--ctx` pick.
+
 ## 2026-12-02 (unreleased): gemm_check without a dense model's weights
 
 - **`gemm_check` no longer puts a dense model's matrices on the GPU.** Its checks run on matrices of their own, so

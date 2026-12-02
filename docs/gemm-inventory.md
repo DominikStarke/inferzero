@@ -682,9 +682,16 @@ uncounted buffer the layer must add (first suspects: the JIT decode areas, H8's 
   usage report too is for after Phase 0.
 - **The plan against the load:** equal on the 4B, 9B and 27B. Two models plan high, which is safe but costs context:
   the 35B by 0.09 GiB, Inkling by 0.70 GiB. So Inkling's `--ctx auto` picks less context than fits.
+  **Checked 2026-12-02 (item 3 C): Inkling's is not an over-plan.** Its expert cache is sized to fill the share less
+  the expert staging area (0.68 GiB of host USM) and a 0.1 GiB margin, and the plan counts that room; the memory line
+  showed it as "left 0.78". Its buffers are the same in the dry plan and the load, buffer by buffer (`ARC_DUMP_BUFS=8`,
+  the KV caches apart, which follow the context). The line now names it: "expert staging 0.78 + left 0.00".
 - **The 27B's plan line says "left -0.59":** its parts (kept free 1.17 + snapshots 0.29 + encoders 1.39 + weights
   10.94 + buffers 1.69 + context 5.53 = 21.01) exceed the 20.42 GiB device, yet the load fits (18.16 real). The
   printed line and the fit check count the encoders or the kept-free room differently. To look at after Phase 0.
+  **Fixed 2026-12-01 (checked 2026-12-02):** the "kept free 1.17" came from a ctx-auto.txt row saved under an older
+  plan; since the m27 key such rows are worked out again. Under a 20 GiB cap the line now reads kept free 0.50 ...
+  left 0.04, its parts summing to the device.
 - **Still to do:** the discrete cards, from the kit.
 
 **The laptop under a cap** (`ARC_GPU_MEM_GB`, serverz `--ctx auto`, main 089a927): context chosen, GiB loaded, the W8
@@ -706,6 +713,11 @@ Two findings for after Phase 0 (not changed):
   GiB of the weights in host memory, so 2.28 GiB are left for context. At 16 all weights go on the GPU and 1.07 GiB is
   left. That's by design (`plan_tight` only when the model nearly fills the share), but it's a policy choice for the
   user: context or GPU-resident weights at that size.
+
+**Item 3 C, 2026-12-02** (the sweep of every 0.5 GiB from 4 to 20, `docs/before-after.md`): the 4B over its cap at 7.5
+and 8 GiB (the plan just in time, the load resident) and the 27B refused at 13-15 GiB are fixed. The 9B could not be
+checked (not on the laptop). The context still drops where the faster form starts to fit (the 4B at 8.5, the 27B at
+15.5): the policy choice above, waiting on the user.
 
 ## G. Launches and start-up
 
