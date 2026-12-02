@@ -80,6 +80,35 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, Inkling 2 on B-series (B580, Pro B50 / B60 / B70 / B65): four switches on by default; the decode
+  attention on every GPU; Alchemist's GU2 for generation only** (`zero/xe2/engine_xe2.h` `ink_bseries`: a discrete
+  card with 16-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`, `ARC_INK_CTRL_TILE` and
+  `ARC_INK_MOE_GEMM` as their `=1`; `ARC_INK_DOWN_TILE` and `ARC_MOE_GU2` stay off there; `=0` turns each off; the
+  start lines say "B-series"). hb12za45b-collab's Pro B70, Linux, Inkling 2 Mini Q4_K, release 2026.12.01.03, issue
+  #117 ([results](https://github.com/rizagp/inferzero/issues/117#issuecomment-7319564587) and the next comment),
+  pp4096 / tg128 tok/s:
+
+  | | pp4096 | tg128 |
+  |---|---|---|
+  | Defaults before | 448 | 17.3 |
+  | `ARC_INK_ATTN_PP=1` alone | 657 | 17.3 |
+  | `ARC_INK_ATTN_DEC=1` alone | 448 | 39.6 |
+  | `ARC_INK_CTRL_TILE=1` alone | 474 | 17.3 |
+  | `ARC_INK_MOE_GEMM=1` alone | 562 | 17.2 |
+  | `ARC_INK_DOWN_TILE=1` alone | 448 | 17.3 (neutral: off) |
+  | `ARC_MOE_GU2=1` alone | 422 | 17.3 (-6 % prompt: off) |
+  | **The four (now the default)** | **1,062** | **39.4** |
+  | The four + DOWN_TILE + GU2 | 1,059.5 | - |
+  | The four, after a 32K prompt | 527 | 29.8 |
+
+  - `gemm_check` on that card: 1,187 ok, 0 not ok.
+  - The decode attention is on by default on every GPU kind now (iGPUs and Alchemist before). It costs its parts
+    buffer, 6.4 MB on Inkling 2 Mini, where it was off.
+  - Alchemist: `ARC_MOE_GU2` back to the iGPUs' rule (chunks of up to 8 rows). In prompt chunks the per-tile form with
+    it was 6 % slower on the B70; on Alchemist the expert GEMM (on by default) takes the prompt's experts anyway.
+  - Answers: the switches' own forms, KL-checked on the laptop when they were added. The iGPU path is untouched:
+    golden base / short on Inkling as before.
+
 - **2026-12-02, Inkling 2 on Alchemist (A770 / A750 / A580): six switches on by default** (`zero/xe2/engine_xe2.h`
   `ink_alch`: a discrete card with 8-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
   `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM`, each as its `=1`; `=0` turns each
