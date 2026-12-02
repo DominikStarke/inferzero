@@ -493,7 +493,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   srv.model_bytes_ = gguf_bytes(model);
   srv.whisper_props_ = so.whisper_props;
   srv.speech_reserve_ = so.whisper_bytes;
-  srv.gpus_ = L->tp ? so.gpus : 1;  // (a split that fell back to one GPU says 1)
+  // (a split that fell back to one GPU says 1; a layer split says its GPUs too: it said 1 before 2026-12-03)
+  srv.gpus_ = (L->tp || L->pp) ? so.gpus : 1;
+  srv.split_ = L->tp ? "tensor" : L->pp ? "layer" : "";
   std::string mmproj = so.mmproj;
   if (!eng.hp.gemma && mmproj != "-") {
     // Qwen vision (dense and MoE): --mmproj, or the model's own mmproj-*.gguf next to it (model_mmprojs) with a

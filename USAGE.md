@@ -94,19 +94,23 @@ server processes (times on the 27B; how the caches work: [docs/server.md, "Run t
 
 ## 3. Managing the server
 
-**Through the window:** double-click `zero-launcher.cmd` in the project folder. The window shows:
+**Through the window:** double-click `zero-launcher.cmd` in the project folder. Select a model and press **Start**:
+everything else is picked for you. The window shows:
 - every model and its variants in the Hugging Face cache (MTP, images, auto context, GPU memory at that context,
   file size, its id for Pi's `/model`, compatible or not); the running one is green;
-- for the selected model: what it supports and how the auto context is counted (GPU memory minus 0.5 GiB for the
-  driver, snapshots, encoders, weights, MTP block and buffers, then the rest divided by the memory needed per 1,000
-  tokens, at most the model's max context length);
-- the server option fields: the main ones are shown directly (context, MTP drafts, thinking budget, prompt cache,
-  access from other computers); the rest (port, chunk, image tokens, W8 weights, cache folders and sizes,
-  `--no-swap`, f32 attention) appear after ticking "Show advanced options";
-- under the context field, **GPU memory**: whether the options as set fit (green) or may not (red): the model's
-  weights, buffers and encoders plus the context asked (per conversation slot) plus speech to text, against the GPU
-  memory less the driver's share. An estimate (the same as `zero-server start ... -DryRun`); with `auto` the server
-  makes it fit itself;
+- for the selected model, a plain summary of what Start will do: the GPU, the context, the memory, how much RAM (GPU
+  memory on a card) it keeps to make prompts faster, and what was picked (drafting, images, the best measured settings
+  for this PC). Once the server runs, the same place says where to open the chat and the API's addresses (OpenAI
+  `/v1`, Anthropic `/v1/messages`, Ollama);
+- **Advanced** (closed by default) holds every other option: drafting, images, attention, multi-GPU (the GPUs, the
+  split, the GPU order, the layer shares), the speed and accuracy switches (Fit among them), the context, **Decoded
+  weights kept** (automatic, off, or a number of GB), API only, port, network, presets, chunk, image tokens, cache
+  folders and sizes, speech to text, logging;
+- in Advanced, **GPU memory**: whether the options as set fit (green) or may not (red): the model's weights, buffers
+  and encoders plus the context asked (per conversation slot) plus speech to text, against the GPU memory less the
+  driver's share. An estimate (the same as `zero-server start ... -DryRun`); with `auto` the server makes it fit
+  itself. A context larger than fits is served through the memory tiers (the decoded weights made just in time,
+  smaller buffers, part of the weights in RAM), which the line says, and refused only when even that is short;
 - three tabs: **Running server** (model, filled context, a GPU memory bar and the memory per part, number of
   requests, the last prompt and answer speed, the share of MTP drafts accepted, the `serverz.exe` command line),
   **Selected model**, and **Log** (the server's log, live, with Copy);
@@ -774,7 +778,15 @@ Kept decoded weights take memory, on purpose: about 0.7 GiB per billion paramete
 make prompts faster (not a leak). On an integrated GPU that is system RAM, so a big model can make inferzero look
 large in Task Manager. The server's start log says how much; the 9B on the laptop: "W8 resident for faster prompts:
 6.61 GiB of system RAM (the GPU's share) hold the decoded weights, beside the model's 5.71 GiB". The launcher's
-model details show the same figure. `--budget 0` frees it: prompts then decode the weights each time.
+model details and its summary show the same figure, and `/health` gives it (`w8_resident_bytes`). `--budget 0` frees
+it: prompts then decode the weights each time. In the launchers: Advanced > Decoded weights kept > off (Windows; or
+`zero-server start -BudgetGb 0`), `--budget off` or the menu's Advanced on Linux.
+
+`/health` also says what a running server was started with, so a launcher's choices can be checked on it: `model`,
+`n_ctx` (the context in tokens), `fit` (auto, speed, context or weights), `gpus`, `split` (tensor or layer, when the
+model is split) and `webui` (false with API only). The 9B: `{"status":"ok","w8_resident_bytes":7092273032,
+"w8_in":"system-ram","model":"qwen3.5-9b","n_ctx":262144,"fit":"auto","gpus":1,"webui":true}`. `w8_in` says where
+kept weights go (system RAM on an integrated GPU), also when none are kept.
 
 `zero-pi --ctx N` sets a context, `zero-pi --ctx auto` goes back to the automatic one (restarting a server that runs a
 fixed context). `--chunk 1024` frees 1.1 GiB on the 27B for more context (118,784 at 18.3 GiB; prompts of ~11K

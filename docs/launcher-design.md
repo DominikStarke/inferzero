@@ -1,5 +1,67 @@
 # The launchers' redesign: one entry per model, its options as switches
 
+## Two levels (built 2026-12-03, plan item 3's launcher pass)
+
+The user, 2026-12-02: "regular users will have problems setting inferzero if its like this even with complete options
+in the launcher". Both launchers now have two levels:
+
+- **The main path asks only for the model.** The rest is picked: Fit auto, the chunk, the GPU order and split, the
+  decoded weights kept, the drafting and images, the best measured settings for this PC.
+- **A plain summary** of what Start will do, under the model:
+  - Windows: the GPU, the context, the memory, "Uses X GiB of RAM to make prompts faster (change in Advanced)" and
+    what was picked;
+  - Linux: the same lines, except the memory, which the bash launcher cannot estimate; the ready line says it.
+- **After the start**, where to open the chat and the API's addresses (OpenAI `/v1`, Anthropic `/v1/messages`,
+  Ollama). Windows says them under the summary and in the Running server tab, Linux in its "ready" lines.
+- **Advanced**, closed by default, holds every other option:
+  - the switches of the sections below, Fit among them;
+  - the context, Decoded weights kept (automatic, off = `--budget 0`, or GB), API only (#102), the GPUs, the GPU order
+    (#120) and, on Windows, the layer shares;
+  - on Windows, also the fields that were there before (port, network, presets, speech, logging).
+
+Each user-facing change since the last pass, and where it is offered:
+
+| Change | Windows | Linux | Stays a switch because |
+|---|---|---|---|
+| Fit (auto / speed / context, item 3 C) | Advanced, a switch with its tip | Advanced, a switch | |
+| The resident W8 figure | summary, Running server tab, Selected model tab | ready line | |
+| Decoded weights off (`--budget 0`) | Advanced > Decoded weights kept > off (`-BudgetGb 0`) | Advanced > Decoded weights kept; `--budget off` | |
+| A large `--ctx` through the memory tiers | Advanced > Context; the fit line says which tier | Advanced > Context steps to 512K; `--ctx N` | |
+| Inkling 2's chunk on iGPUs (4,096) | automatic; Advanced > Prompt chunk (512 = the old path) | automatic; `--chunk N` | `ARC_INK_CHUNK_AUTO=0`: the old path's failsafe; `--chunk 512` does the same |
+| API only (#102) | Advanced > API only; the summary says "API only" | Advanced > API only; `--no-webui` | |
+| GPU order (#120) | Advanced > GPU order (`-GpuOrder`) | `--gpu-order` (the tip says it) | |
+| Layer split shares (`--tensor-split`) | Advanced > Layer shares (`-TensorSplit`) | `-- --tensor-split a,b` | |
+| Attention by kv-head over 3+ GPUs (#112) | a switch, greyed below 2 GPUs or for dense models | the same | |
+| The tool-call check's share (#111) | none: on by default, nothing to choose | none | `ARC_TOOL_PREFIX=0`: a failsafe for one release |
+
+`/health` reports the choices on a running server: `model`, `n_ctx`, `fit`, `gpus`, `split` (when split), `webui`
+and the decoded weights kept (`w8_resident_bytes`, `w8_in`). It is used by the checks below and by the Linux ready line.
+
+**The checks, from the menu to a running server.** The Windows launcher's self-test
+(`zero-launcher.ps1 -SelfTest x.png`):
+
+- it selects a model and sets switches and fields as by hand (`ARC_SELFTEST_MODEL`, `_OPTS`, `_FIELDS`);
+- with `ARC_SELFTEST_START=1` it presses Start;
+- it prints the server log's start lines, `/health`, one chat answer, `GET /` and the running panel's addresses;
+- then it stops the server.
+
+The Linux menu's choices reach the server command and its environment (`tests/test_zero_launcher.sh`).
+
+Run on the laptop (Core Ultra 5 125H), 2026-12-03, each case from the launcher to a running server and stopped again:
+
+| Case | Windows (PowerShell 7 and 5.1, the window) | Linux (WSL, `zero-launcher.sh`) | `/health` and the rest |
+|---|---|---|---|
+| Default, nothing chosen | 9B: Start only | 4B: `--model 4b` | W8 resident (6.61 / 3.41 GiB said in the start line), `fit` auto, chat answered, `GET /` 200 |
+| Decoded weights off | 9B, Advanced > off | 9B, `--budget off` | `w8_resident_bytes` 0, "just-in-time weights" in the start line |
+| Fit speed / context | 4B, the Fit switch on / off | 4B, `--opt fit=on` / `off` | `fit` speed / context |
+| API only | 4B, Advanced > API only | 4B, `--no-webui` | `webui` false, `GET /` 404, chat answered; Windows greys Open web UI |
+| A 262K context | Inkling 2 Mini, Advanced > Context 262144 (the fit line: more than the GPU holds) | the same, with `--gpu-order 0` | `n_ctx` 262144, chunk 4096; its 24 tokens were reasoning |
+| The full-screen menu | | 4B: Advanced opened, Decoded weights kept off, API only on, Enter | `--budget 0` and `--no-webui` reached the server |
+
+The laptop has one GPU, so the split options were checked with `zero-server start ... -DryRun`. `-Gpus 2 -GpuOrder 1,0`
+gives `--gpus 2` and `ARC_GPU_ORDER=1,0`. `-SplitLayer -TensorSplit 3,1` gives `--split layer --tensor-split 3,1`. The
+35B with `-Gpus 3 -Opt kv_split` gives `ARC_TP_ATT_KVSPLIT=1`. `-GpuOrder 1,x` is refused with the expected form.
+
 **Built 2026-11-22** (QUEUE row 15, step 3), with the user's three decisions below taken as recommended: one row
 per file with Drafting and Images as switches, the full-screen arrow-key menu on Linux, Advanced collapsed. Where the
 build differs from this proposal:

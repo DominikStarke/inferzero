@@ -52,6 +52,7 @@ param(
   [switch]$Fast,
   [switch]$SplitLayer,
   [string]$TensorSplit = "",
+  [string]$GpuOrder = "",  # (ARC_GPU_ORDER for the server: which card is GPU 0, 1, ...; empty: measured from the links, #120)
   [double]$ExpertRamGb = -1,
   [double]$ExpertCacheGb = 0,
   [double]$ExpertCachePct = 0,
@@ -75,7 +76,7 @@ param(
   [int]$ThinkBudget = 8192,
   [int]$ImageMinTokens = 0,
   [int]$ImageMaxTokens = 0,
-  [double]$BudgetGb = 0,
+  [double]$BudgetGb = -1,  # (-1: not given, the memory plan chooses; 0: none kept, decoded just in time)
   [switch]$AttnF32,
   [switch]$PreserveThinking,
   [switch]$NoPrefixCache,
@@ -187,7 +188,7 @@ $presetKeys = @("Model", "Ctx", "Chunk", "SessionCacheGb", "Port", "NoMtp", "Vis
   "NoPrecise", "Fast", "SplitLayer", "TensorSplit", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb",
   "ExpertCachePct", "MtpModel", "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui", "LogFile", "LogVerbosity", "Whisper", "WhisperDevice", "Asr", "WhisperMaxMinutes", "AsrSlots", "MtpDrafts", "DFlash", "DriverReserveGb",
   "ThinkBudget", "ImageMinTokens", "ImageMaxTokens", "BudgetGb", "AttnF32", "PreserveThinking", "NoPrefixCache",
-  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Drafter", "DSpark")
+  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Drafter", "DSpark", "GpuOrder")
 function Preset-Path([string]$n) {
   $n = "$n".Trim()
   if ($n -notmatch '^[\w][\w .-]{0,63}$') { throw "-Preset: a name of letters, digits, spaces, dots and dashes (got '$n')" }
@@ -560,6 +561,8 @@ Options for start / restart:
   -SplitLayer                    with -Gpus: each GPU a range of the layers (serverz --split layer), for a model one
                                  card cannot hold (Qwen dense and the 35B-A3B; not Flash Next, Gemma or DeepSeek)
   -TensorSplit <a,b,..>          with -SplitLayer: each GPU's share of the layers (GPU 0's first; default equal)
+  -GpuOrder <a,b,..>             the cards' order for a split, GPU 0 first, by the driver's numbers (ARC_GPU_ORDER;
+                                 default: measured, the best-linked card first, kept in gpu_order.txt)
   -Slots <N>                     hold N conversations at once (default 1): two Pi sessions each keep their own
                                  KV cache and states and take turns step by step (a prompt piece, a token), so
                                  neither waits for the other's whole answer; while both write, their next tokens
@@ -620,9 +623,10 @@ Options for start / restart:
                                  models never get it
   -ThinkBudget <N>              default reasoning budget in tokens (default 8192; requests can override it)
   -ImageMinTokens / -ImageMaxTokens <N>  tokens per image (defaults: Qwen 256..2048, Gemma 4 12B 1120..2048)
-  -BudgetGb <GB>                 keep decoded weights resident when the model and its decoded copy fit in GB
-                                 (default 9; with -Ctx auto: when that still leaves 128K tokens of context, or the
-                                 trained context if smaller; serverz --help all says the rest)
+  -BudgetGb <GB>                 keep decoded weights resident when the model and its decoded copy fit in GB: faster
+                                 prompts for that much more GPU memory (system RAM on an integrated GPU). Not given:
+                                 chosen with the context (-Opt fit=...). 0: none kept, decoded just in time (less memory,
+                                 slower prompts). serverz --help all says the rest
   -AttnF32                       f32 attention (tests)
   -PreserveThinking              earlier turns keep their reasoning (Qwen3.6 35B; Qwen3.8 27B always does)
   -NoPrefixCache                 do not keep system prompts on disk;  -PrefixCacheGb <N>  their disk space (8)
@@ -1386,7 +1390,7 @@ if (($Whisper -and $Whisper -ne "off") -or ($Asr -and $Asr -ne "off")) {
 }
 if ($ImageMinTokens -gt 0) { $extra += @("--image-min-tokens", $ImageMinTokens) }
 if ($ImageMaxTokens -gt 0) { $extra += @("--image-max-tokens", $ImageMaxTokens) }
-if ($BudgetGb -gt 0) { $extra += @("--budget", $BudgetGb) }
+if ($BudgetGb -ge 0) { $extra += @("--budget", $BudgetGb.ToString([Globalization.CultureInfo]::InvariantCulture)) }  # (0 too: none kept, the launchers' Off)
 if ($AttnF32) { $extra += "--attn-f32" }
 if ($PreserveThinking) { $extra += "--preserve-thinking" }
 if ($NoPrefixCache) { $extra += "--no-prefix-cache" }
@@ -1412,9 +1416,14 @@ if ($LogVerbosity) { $extra += @("--log-verbosity", $LogVerbosity) }
 # (the chosen speed / accuracy options: flags here, environment variables just before the server starts; both in the
 #  key, so a changed choice restarts a running server)
 $optFx = Opt-Effect
+# (-GpuOrder: ARC_GPU_ORDER for the server, in the key with the other environment choices; the launcher pass, 2026-12-03)
+if ($GpuOrder) {
+  if ($GpuOrder -notmatch '^\d+(,\d+)*$') { throw "-GpuOrder: the cards by the driver's numbers, GPU 0 first (e.g. 1,2,0; got $GpuOrder)" }
+  $optFx.envs["ARC_GPU_ORDER"] = $GpuOrder
+}
 # (-BudgetGb wins over an options.json budget=N: --budget once, the launcher spec A5, 2026-11-22)
 $ofl = @($optFx.flags)
-if ($BudgetGb -gt 0) {
+if ($BudgetGb -ge 0) {
   $keep = @()
   for ($q = 0; $q -lt $ofl.Count; $q++) { if ($ofl[$q] -eq "--budget") { $q++; continue }; $keep += $ofl[$q] }
   $ofl = $keep
@@ -1429,7 +1438,7 @@ if ($TensorSplit) { $extra += @("--tensor-split", $TensorSplit) }
 $extraKey = "$($extra -join ' ')|think $ThinkBudget$(if ($optFx.envs.Count) { '|env ' + (($optFx.envs.Keys | ForEach-Object { "$_=$($optFx.envs[$_])" }) -join ' ') })"
 # (compared with the running server's only when given: zero-pi's plain start keeps a server started with other options)
 $extraGiven = @("MtpDrafts", "DFlash", "DSpark", "DriverReserveGb", "ThinkBudget", "ImageMinTokens", "ImageMaxTokens", "BudgetGb", "AttnF32", "PreserveThinking", "NoPrefixCache",
-  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Slots", "Gpus", "NoStream", "Npu", "Precise", "NoPrecise", "Fast", "SplitLayer", "TensorSplit", "Whisper", "WhisperDevice", "Asr", "AsrSlots", "WhisperMaxMinutes", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb", "ExpertCachePct", "MtpModel", "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui",
+  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Slots", "Gpus", "NoStream", "Npu", "Precise", "NoPrecise", "Fast", "SplitLayer", "TensorSplit", "GpuOrder", "Whisper", "WhisperDevice", "Asr", "AsrSlots", "WhisperMaxMinutes", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb", "ExpertCachePct", "MtpModel", "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui",
   "LogFile", "LogVerbosity" | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count -gt 0
 # the running server is kept unless an option given now differs from what it runs with (empty / 0 = not given)
 $same = $running -eq $m.alias -and (-not $Ctx -or ($st -and "$($st.ctx)" -eq $ctxArg)) -and

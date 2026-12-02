@@ -13,6 +13,8 @@
 # Options: --port N (8090), --host H (127.0.0.1), --ctx N (a context of N tokens; default auto, the largest that fits),
 # --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model FILE, an Inkling 2 .gguf: its DSpark drafter;
 # auto, the default: the dspark-*.gguf next to it or in its Hugging Face repository; --no-dspark = off),
+# --budget auto|off|N (the decoded weights kept to make prompts faster: auto, the default, as many as fit; off: none,
+# less memory and slower prompts; N GiB), --gpu-order a,b (a split's cards, GPU 0 first; default: measured),
 # --think-budget N (8192; -1 no limit), --session-cache-gb N (8; 0 off),
 # --chunk N (default: the server's), --no-auto (not scripts/best-setups.tsv's best measured settings for this PC),
 # --no-browser, --no-webui (API only, no web UI: /v1/*, /health, /props; for use from other machines behind a reverse
@@ -690,6 +692,9 @@ tui_cache() {
     TUI_DDEF[$k]=$(tui_draft_default "$k")
     TUI_DESC[$k]=$(m_field "$k" 1); TUI_GB[$k]=$(m_field "$k" 3); TUI_RAM[$k]=$(m_field "$k" 5)
   done
+  # (the summary's GPU, by lspci's name of the first Intel GPU, and the discrete cards for the GPUs choice: once)
+  TUI_GPU=$(lspci 2>/dev/null | grep -Ei 'vga|display|3d' | grep -i intel | head -1 | sed 's/^[^:]*:[^:]*: *//; s/Intel Corporation *//; s/ *(rev [0-9a-f]*)$//')
+  TUI_NDISC=$(sw_discrete); [ "${TUI_NDISC:-0}" -ge 0 ] 2>/dev/null || TUI_NDISC=0
 }
 tui_cut_v() { local s=$1 n=$2; if [ ${#s} -le "$n" ]; then printf -v TUI_CUT '%-*s' "$n" "$s"; else TUI_CUT="${s:0:$((n - 1))}~"; fi; }  # (tui_cut into TUI_CUT)
 tui_draft_choices() {  # KEY: off mtp both dflash, the ones this model has (cached for the menu: TUI_DCH)
@@ -707,21 +712,27 @@ tui_state() {  # KEY: SW_* for that model with its Drafting
 }
 tui_cut() { local s=$1 n=$2; [ ${#s} -le "$n" ] && printf '%-*s' "$n" "$s" || printf '%s~' "${s:0:$((n - 1))}"; }
 tui_wrap() { printf '%s\n' "$1" | fold -s -w "${2:-78}" | sed 's/^/ /'; }  # TEXT [WIDTH]
-tui_items() {  # KEY: the right pane's items (draft, img, attn, the switches; the ones that do not apply folded)
+tui_items() {  # KEY: the right pane's items: the summary and Advanced; open, every option (the ones that do not apply folded)
   local k=$1 id why
-  TUI_ITEMS=(draft img); TUI_NA=0
+  TUI_NA=0
+  # (two levels, the user, 2026-12-02 / 12-03, as the Windows launcher: the main path asks only for the model and
+  #  shows what Start will do (s_*: the GPU, the context, the memory, what was picked); every other option is under
+  #  Advanced, closed by default)
+  if [ "${TUI_ADV:-0}" != 1 ]; then TUI_ITEMS=(s_gpu s_ctx s_mem s_pick adv); return 0; fi
+  TUI_ITEMS=(adv draft img)
   [ -n "${CT_title[qsa]+x}" ] && TUI_ITEMS+=(attn)
   for id in "${CT_IDS[@]}"; do
     sw_value "$id" && continue
     sw_choices "$id" >/dev/null && continue
-    # (fit: an advanced choice, in the options screen (o) only; the main path picks Auto. The user, 2026-12-02: the
-    #  main path asks only for the model, every other option under Advanced, as the Windows launcher)
-    [ "$id" = fit ] && continue
     sw_reason_v "$id"; why=$SW_WHY
     if [ -n "$why" ]; then TUI_NA=$((TUI_NA + 1)); [ "$TUI_SHOWNA" = 1 ] || continue; fi
     TUI_ITEMS+=("$id")
   done
+  # (the values of a start: the context, the decoded weights kept, API only, the GPUs; --gpu-order, --tensor-split
+  #  and the rest stay on the command line, said in their tips)
+  TUI_ITEMS+=(ctx budget api gpus)
   [ $TUI_NA -gt 0 ] && TUI_ITEMS+=(na)
+  return 0
 }
 tui_item_line() { tui_item_line_v "$@"; printf '%s' "$TUI_LINE"; }  # KEY ITEM: its line in the right pane (44 columns)
 tui_item_line_v() {  # KEY ITEM: tui_item_line's line in TUI_LINE, without a subshell (the draw's rows, #81)
@@ -745,8 +756,25 @@ tui_item_line_v() {  # KEY ITEM: tui_item_line's line in TUI_LINE, without a sub
       sw_reason_v qsa; why=$SW_WHY
       if [ -n "$why" ]; then TUI_LINE="[-] Attention  $why"
       else case "${OPTC[qsa]:-}" in on) TUI_LINE='Attention  default (Sparse) Full';; off) TUI_LINE='Attention  default Sparse (Full)';; *) TUI_LINE='Attention  (default) Sparse Full';; esac; fi;;
+    s_gpu) if [ "${GPUS:-0}" -gt 1 ]; then TUI_LINE="GPUs: the model split over $GPUS"; else TUI_LINE="GPU: ${TUI_GPU:-the Intel GPU}"; fi;;
+    s_ctx) if [ -n "${CTX:-}" ] && [ "$CTX" != auto ]; then TUI_LINE="Context: $CTX tokens"; else TUI_LINE='Context: the largest that fits'; fi;;
+    s_mem) case "${BUDGET:-}" in
+             off) TUI_LINE='Decoded weights kept: off (less memory)';;
+             '') TUI_LINE='Memory: planned at start (see the tip)';;
+             *) TUI_LINE="Decoded weights kept: up to $BUDGET GiB";;
+           esac;;
+    s_pick)
+      d=${TUI_DRAFT[$k]:-${TUI_DDEF[$k]-$(tui_draft_default "$k")}}
+      case "$d" in off) l='no drafting';; mtp) l='MTP drafting';; both) l='MTP+DF drafting';; dflash) l='DFlash2 drafting';; *) l="";; esac
+      if sw_has "${TUI_WORDS[$k]-$(m_words "$k")}" vision; then [ "${TUI_IMG[$k]:-1}" = 1 ] && l+=', images on' || l+=', images off'; fi
+      TUI_LINE="Picked: $l";;
+    adv) [ "${TUI_ADV:-0}" = 1 ] && TUI_LINE='[x] Advanced (Space closes it)' || TUI_LINE='[ ] Advanced: every other option';;
+    ctx) TUI_LINE="Context  ${CTX:-auto}";;
+    budget) TUI_LINE="Decoded weights kept  ${BUDGET:-auto}";;
+    api) [ "${API_ONLY:-0}" = 1 ] && TUI_LINE='[x] API only (no web UI)' || TUI_LINE='[ ] API only (no web UI)';;
+    gpus) if [ "${TUI_NDISC:-0}" -lt 2 ]; then TUI_LINE='[-] GPUs  needs 2 or more GPUs'; else TUI_LINE="GPUs  $([ "${GPUS:-0}" -gt 1 ] && printf '%s' "$GPUS" || printf 1) of $TUI_NDISC"; fi;;
     # (the a key itself only in the keys line at the bottom: it was in both places, #81, d-dorok)
-    na) [ "$TUI_SHOWNA" = 1 ] && TUI_LINE="    the $TUI_NA that do not apply, shown" || TUI_LINE="    $TUI_NA more that do not apply, folded";;
+    na)[ "$TUI_SHOWNA" = 1 ] && TUI_LINE="    the $TUI_NA that do not apply, shown" || TUI_LINE="    $TUI_NA more that do not apply, folded";;
     *)
       sw_reason_v "$it"; why=$SW_WHY
       if [ -n "$why" ]; then TUI_LINE="[-] ${CT_title[$it]}  $why"
@@ -759,6 +787,15 @@ tui_tip() {  # KEY ITEM: the focused item's tip, for the lines under the lists
     img) printf 'Images: the image encoder is loaded (it takes GPU memory from the context). Off: --no-mmproj, a longer context.';;
     attn) printf '%s %s' "${CT_tip[qsa]}" "$(sw_tipline qsa)";;
     na) printf 'Options that do not apply to this model or this PC, each with the reason.';;
+    s_gpu) printf 'The GPU the server runs on. With 2 or more Arc cards, Advanced splits a model over them (GPUs); the best-linked card is GPU 0, measured once (--gpu-order a,b sets the order by hand).';;
+    s_ctx) printf 'The context: the longest conversation the server holds. By default the largest that fits next to the model (Fit: auto). Advanced sets a number; a larger one than fits keeps part of the weights in RAM or decodes them just in time (slower), and the start line says which.';;
+    s_mem) printf 'The server plans the memory when it starts: the model, the context, and the decoded weights it keeps to make prompts faster (in RAM on an integrated GPU, not a leak). The ready line says how much. Advanced: Decoded weights kept off frees it (slower prompts).';;
+    s_pick) printf 'What this model starts with: its drafting (fast guesses checked by the model, the same text sooner) and images; best measured settings for this PC are said when it starts (--no-auto: none). Advanced changes them.';;
+    adv) printf 'Every other option: drafting, images, the speed and accuracy switches (Fit among them), the context, the decoded weights kept, API only, the GPUs. Enter starts with what is chosen either way.';;
+    ctx) printf 'Context in tokens: auto (the largest that fits), or Space steps 32K, 64K, 128K, 256K, 512K (--ctx N for any number). Past what fits, the server makes room through the memory tiers (decoded weights just in time, smaller buffers, weights in RAM) and says which; it refuses only when even that is short.';;
+    budget) printf 'Decoded weights kept: auto (as many as fit beside the context: faster prompts for that much more memory, RAM on an integrated GPU), off (none kept: less memory, slower prompts; serverz --budget 0). --budget N for a number of GiB.';;
+    api) printf 'API only: the OpenAI-compatible API (/v1), /health and /props answer; no web UI. For use from other machines behind a reverse proxy (TLS, a key), see USAGE.md. serverz --no-webui.';;
+    gpus) printf 'One model split over several Arc cards (serverz --gpus N): by tensors by default, by layers with Multi-GPU by layers on (-- --tensor-split a,b sets each card'"'"'s share). The best-linked card is GPU 0; --gpu-order a,b sets the order by hand (ARC_GPU_ORDER).';;
     *) printf '%s: %s %s' "${CT_title[$2]}" "${CT_tip[$2]}" "$(sw_tipline "$2")";;
   esac
 }
@@ -774,6 +811,10 @@ tui_changed() {  # KEY: what was changed from the defaults
     if [ "$id" = qsa ]; then [ "$c" = on ] && x+=("Attention: Sparse") || x+=("Attention: Full")
     elif [ "$c" = off ]; then x+=("${CT_title[$id]}: off"); else x+=("${CT_title[$id]}"); fi
   done
+  [ -n "${CTX:-}" ] && [ "$CTX" != auto ] && x+=("Context: $CTX")
+  [ -n "${BUDGET:-}" ] && x+=("Decoded weights kept: $BUDGET")
+  [ "${API_ONLY:-0}" = 1 ] && x+=("API only")
+  [ "${GPUS:-0}" -gt 1 ] && x+=("$GPUS GPUs")
   if [ ${#x[@]} -eq 0 ]; then printf 'nothing'; else (IFS=';'; printf '%s' "${x[*]}" | sed 's/;/; /g'); fi
 }
 # (#81, d-dorok: "use the whole terminal", "mark what differs from the defaults", "stack the panes in a narrow
@@ -787,7 +828,11 @@ tui_changed_item() {  # KEY ITEM: 0 when the item differs from its default
     draft) [ -n "${TUI_DRAFT[$k]+x}" ] && [ "${TUI_DRAFT[$k]}" != "${TUI_DDEF[$k]-$(tui_draft_default "$k")}" ];;
     img) [ "${TUI_IMG[$k]:-1}" = 0 ];;
     attn) [ -n "${OPTC[qsa]+x}" ];;
-    na) return 1;;
+    ctx) [ -n "${CTX:-}" ] && [ "$CTX" != auto ];;
+    budget) [ -n "${BUDGET:-}" ];;
+    api) [ "${API_ONLY:-0}" = 1 ];;
+    gpus) [ "${GPUS:-0}" -gt 1 ];;
+    na|adv|s_*) return 1;;
     *) [ -n "${OPTC[$it]+x}" ];;
   esac
 }
@@ -815,6 +860,8 @@ tui_draw() {
   local k=${TUI_KEYS[$TUI_SEL]} i left right lines=() rows tip
   [ -n "${TUI_NAME[$k]+x}" ] || tui_cache  # (a draw before tui() opened the menu: the tests)
   tui_state "$k"; tui_items "$k"
+  # (Advanced closed: the summary's lines are not choices, the focus stays on Advanced, where Space opens it)
+  [ "${TUI_ADV:-0}" = 1 ] || TUI_FOC=$((${#TUI_ITEMS[@]} - 1))
   # (a tall terminal: the options that do not apply shown too, with their reasons, until the user chooses with a; #81)
   if [ "${TUI_NA_SET:-0}" = 0 ] && [ "$TUI_SHOWNA" = 0 ] && [ "$TUI_NA" -gt 0 ] &&
      [ $((${#TUI_ITEMS[@]} + TUI_NA)) -le $(( ${TUI_H:-24} - 14 )) ] && [ "${TUI_W:-80}" -ge 80 ]; then
@@ -872,13 +919,14 @@ tui_draw() {
     tui_cut_v "Models  (* downloaded)$mmore" $((W - 4)); lines+=("   $TUI_CUT")
     for ((i = ms; i < ms + mrows; i++)); do model_row $i $((W - 2)); lines+=(" $TUI_ROW"); done
     lines+=("$sep")
-    tui_cut_v "Options$more" $((W - 4)); lines+=("   $TUI_CUT")
+    tui_cut_v "$([ "${TUI_ADV:-0}" = 1 ] && printf Options || printf 'What Enter starts')$more" $((W - 4)); lines+=("   $TUI_CUT")
     for ((i = 0; i < orows; i++)); do opt_row $((i + off)) $((W - 2)); lines+=(" $TUI_ROW"); done
   else
     local LW=$((W / 3)); [ $LW -lt 32 ] && LW=32; [ $LW -gt 44 ] && LW=44
     local RW=$((W - LW - 3))
     rows=$nk; [ "$orows" -gt "$rows" ] && rows=$orows
-    tui_cut_v "Models" $((LW - 2)); lines+=("   ${TUI_CUT}Options for the selected model$more")
+    local rh='Options for the selected model'; [ "${TUI_ADV:-0}" = 1 ] || rh='What Enter starts'
+    tui_cut_v "Models" $((LW - 2)); lines+=("   ${TUI_CUT}$rh$more")
     for ((i = 0; i < rows; i++)); do
       left=""; right=""
       [ $i -lt "$nk" ] && { model_row $i "$LW"; left=$TUI_ROW; }
@@ -913,6 +961,12 @@ tui_toggle() {  # the focused item: Space
     img) sw_has "$(m_words "$k")" vision && { [ "${TUI_IMG[$k]:-1}" = 1 ] && TUI_IMG[$k]=0 || TUI_IMG[$k]=1; };;
     attn) [ -z "$(sw_reason qsa)" ] && case "${OPTC[qsa]:-}" in on) OPTC[qsa]=off;; off) unset 'OPTC[qsa]';; *) OPTC[qsa]=on;; esac;;
     na) TUI_NA_SET=1; [ "$TUI_SHOWNA" = 1 ] && TUI_SHOWNA=0 || TUI_SHOWNA=1;;
+    adv) [ "${TUI_ADV:-0}" = 1 ] && TUI_ADV=0 || TUI_ADV=1;;
+    s_*) ;;  # (the summary: what Start will do; Advanced changes it)
+    ctx) case "${CTX:-}" in ''|auto) CTX=32768;; 32768) CTX=65536;; 65536) CTX=131072;; 131072) CTX=262144;; 262144) CTX=524288;; *) CTX="";; esac;;
+    budget) case "${BUDGET:-}" in '') BUDGET=off;; *) BUDGET="";; esac;;
+    api) [ "${API_ONLY:-0}" = 1 ] && API_ONLY=0 || API_ONLY=1;;
+    gpus) [ "${TUI_NDISC:-0}" -ge 2 ] || return 0; if [ "${GPUS:-0}" -ge "$TUI_NDISC" ]; then GPUS=1; elif [ "${GPUS:-0}" -le 1 ]; then GPUS=2; else GPUS=$((GPUS + 1)); fi;;
     *)
       [ -n "$(sw_reason "$it")" ] && return
       d=$(sw_default "$it")
@@ -926,7 +980,8 @@ tui_help() {
   say "   up / down     move in the list that has the > mark"
   say "   tab           switch between the models and the selected model's options"
   say "   1-9           choose a model by its number"
-  say "   space         turn the focused switch on or off, or step a choice (Drafting, Attention)"
+  say "   space         on Advanced: open or close every other option (closed: the summary of what Enter starts)"
+  say "                 turn the focused switch on or off, or step a choice (Drafting, Attention, Context, GPUs)"
   say "                 [x] on   [ ] off   [~] the engine picks   [-] does not apply (the reason next to it)"
   say "                 * next to an option: changed from its default; * next to a model: downloaded"
   say "   a             show or hide the options that do not apply"
@@ -942,7 +997,7 @@ tui_help() {
 tui() {  # returns 0 after the server ran or on q; the key to start is in TUI_START
   local key rest saved
   TUI_KEYS=(); local e; for e in "${CATALOG[@]}"; do TUI_KEYS+=("${e%%|*}"); done
-  TUI_SEL=0; TUI_FOC=0; TUI_PANE=models; TUI_SHOWNA=0; TUI_START=""
+  TUI_SEL=0; TUI_FOC=0; TUI_PANE=models; TUI_SHOWNA=0; TUI_START=""; TUI_ADV=0
   local lp; lp=$(cat "$STATE_DIR/launcher-last" 2>/dev/null)
   for ((e = 0; e < ${#TUI_KEYS[@]}; e++)); do [ "${TUI_KEYS[$e]}" = "$lp" ] && TUI_SEL=$e; done
   saved=$(stty -g 2>/dev/null)
@@ -1078,6 +1133,16 @@ server_cmd() {  # PATH MTP: fills CMD (the menu's Drafting and Images: SEL_DRAFT
   [ "${API_ONLY:-0}" = 1 ] && ! extra_has --no-webui && CMD+=(--no-webui)
   [ "${GPUS:-0}" -gt 1 ] && CMD+=(--gpus "$GPUS")
   opt_effect
+  # (--budget / the menu's Decoded weights kept: off is --budget 0 (none kept, just in time), N a budget; it takes the
+  #  place of an options.json budget, as zero-server -BudgetGb; one after -- wins over both. The launcher pass, 2026-12-03)
+  if [ -n "${BUDGET:-}" ] && ! extra_has --budget; then
+    local f=() i
+    for ((i = 0; i < ${#OPT_FLAGS[@]}; i++)); do [ "${OPT_FLAGS[$i]}" = --budget ] && { i=$((i + 1)); continue; }; f+=("${OPT_FLAGS[$i]}"); done
+    OPT_FLAGS=("${f[@]}")
+    [ "$BUDGET" = off ] && CMD+=(--budget 0) || CMD+=(--budget "$BUDGET")
+  fi
+  # (--gpu-order a,b: ARC_GPU_ORDER for the server, which card is GPU 0 of a split, #120)
+  [ -n "${GPU_ORDER:-}" ] && OPT_ENV+=("ARC_GPU_ORDER=$GPU_ORDER")
   CMD+=("${OPT_FLAGS[@]}")
   CMD+=("${EXTRA[@]}")
 }
@@ -1105,7 +1170,9 @@ run_server() {
       local api=0
       { [ "${API_ONLY:-0}" = 1 ] || extra_has --no-webui; } && api=1
       say ""
-      if [ $api = 1 ]; then say "ready: API only at ${url}v1  (Ctrl+C stops the server)"; else say "ready: $url  (Ctrl+C stops the server)"; fi
+      # (after the start: where to open the chat and the API's address, the two levels, 2026-12-03)
+      if [ $api = 1 ]; then say "ready: API only, no chat page  (Ctrl+C stops the server)"; else say "ready: open the chat at $url  (Ctrl+C stops the server)"; fi
+      say "API for other apps: ${url}v1 (OpenAI), ${url}v1/messages (Anthropic), $url (Ollama); any API key"
       # (the decoded W8 copies kept for faster prompts, /health's w8_resident_bytes: said here too, the summary of the
       #  start, so the RAM they take on an iGPU is never read as a leak; the user, 2026-12-02)
       local hj w8b w8in
@@ -1113,8 +1180,13 @@ run_server() {
       w8b=$(printf '%s' "$hj" | sed -n 's/.*"w8_resident_bytes": *\([0-9.e+]*\).*/\1/p')
       w8in=$(printf '%s' "$hj" | sed -n 's/.*"w8_in": *"\([a-z-]*\)".*/\1/p')
       if [ -n "$w8b" ] && awk -v b="$w8b" 'BEGIN { exit !(b + 0 > 0) }'; then
-        say "$(awk -v b="$w8b" -v w="$w8in" 'BEGIN { printf "uses %.1f GiB of %s to make prompts faster (decoded weights kept; not a leak; --budget 0 after -- frees it)", b / 1073741824, (w == "system-ram" ? "RAM" : "GPU memory") }')"
+        say "$(awk -v b="$w8b" -v w="$w8in" 'BEGIN { printf "uses %.1f GiB of %s to make prompts faster (decoded weights kept; not a leak; --budget off frees it)", b / 1073741824, (w == "system-ram" ? "RAM" : "GPU memory") }')"
       fi
+      # (the context it holds and how the model is split, /health's n_ctx / gpus / split, 2026-12-03)
+      local nctx gp sp
+      nctx=$(printf '%s' "$hj" | sed -n 's/.*"n_ctx": *\([0-9]*\).*/\1/p')
+      gp=$(printf '%s' "$hj" | sed -n 's/.*"gpus": *\([0-9]*\).*/\1/p'); sp=$(printf '%s' "$hj" | sed -n 's/.*"split": *"\([a-z]*\)".*/\1/p')
+      [ -n "$nctx" ] && say "context: $nctx tokens$([ "${gp:-1}" -gt 1 ] 2>/dev/null && printf '; split over %s GPUs by %s' "$gp" "${sp:-tensor}s")"
       if [ "$NO_BROWSER" != 1 ] && [ $api = 0 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v xdg-open >/dev/null; then
         # (a session of its own: Ctrl+C or a closed terminal must not take the browser with it)
         setsid xdg-open "$url" >/dev/null 2>&1 < /dev/null &
@@ -1324,13 +1396,13 @@ model_dirs() {  # ADD REMOVE
   [ -n "${ARC_MODEL_DIRS:-}" ] && say "  and ARC_MODEL_DIRS: $ARC_MODEL_DIRS"
   return 0
 }
-usage() { sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,27p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local mode="" arg_model="" arg_dl="" md_add="" md_rm=""
   PORT=8090; HOST=""; GPUS=0; NO_BROWSER=0; API_ONLY=0; YES=0; MTP=0; INSTALL_SERVICE=0; SERVICE_NAME=inferzero
   THINK=8192; SESS_GB=8; CHUNK=""; CTX=""; NO_AUTO=0  # (as zero-server's defaults on Windows: the launcher spec A2 / A3, 2026-11-22)
-  REPLACE_SERVICE=0; EXTRA=(); DSPARK=auto; DSPARK_FILE=""
+  REPLACE_SERVICE=0; EXTRA=(); DSPARK=auto; DSPARK_FILE=""; BUDGET=""; GPU_ORDER=""
   local opt_args=() a no_saved=0
   opt_load
   cat_load; SW_PC=$(sw_pc_kinds)
@@ -1354,6 +1426,8 @@ main() {
       --session-cache-gb) SESS_GB=${2:-}; shift;;
       --chunk) CHUNK=${2:-}; shift;;
       --ctx|-c) CTX=${2:-}; shift;;
+      --budget) BUDGET=${2:-}; shift; [ "$BUDGET" = auto ] && BUDGET="";;
+      --gpu-order) GPU_ORDER=${2:-}; shift;;
       --log-dir) LOG_DIR=${2:-}; shift; case "$LOG_DIR" in ''|/*) ;; *) LOG_DIR="$PWD/$LOG_DIR";; esac;;  # (absolute: serverz runs in the package folder)
       --model-dirs) mode=model_dirs;;
       --add-model-dir) md_add=${2:-}; shift; mode=model_dirs;;
@@ -1382,6 +1456,9 @@ main() {
   [[ "$SESS_GB" =~ ^[0-9]+([.][0-9]+)?$ ]] || { err "zero-launcher: --session-cache-gb: GB (0: off)"; return 2; }
   [ -z "$CTX" ] || [ "$CTX" = auto ] || [[ "$CTX" =~ ^[0-9]+$ ]] || { err "zero-launcher: --ctx: a number of tokens, or auto"; return 2; }
   [ -z "$CHUNK" ] || [[ "$CHUNK" =~ ^[0-9]+$ ]] || { err "zero-launcher: --chunk: a number of tokens"; return 2; }
+  [ -z "$BUDGET" ] || [ "$BUDGET" = off ] || [[ "$BUDGET" =~ ^[0-9]+([.][0-9]+)?$ ]] || { err "zero-launcher: --budget: auto, off or a number of GiB"; return 2; }
+  [ "$BUDGET" = 0 ] && BUDGET=off
+  [ -z "$GPU_ORDER" ] || [[ "$GPU_ORDER" =~ ^[0-9]+(,[0-9]+)*$ ]] || { err "zero-launcher: --gpu-order: the cards by number, GPU 0 first (e.g. 1,0)"; return 2; }
   [ "$REPLACE_SERVICE" = 1 ] && [ "$INSTALL_SERVICE" != 1 ] && { err "zero-launcher: --replace-service needs --install-service"; return 2; }
   case "$DSPARK" in
     auto|off) ;;

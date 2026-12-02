@@ -319,6 +319,9 @@ class Server {
   uint64_t model_bytes_ = 0;  // the model file's size (/v1/models "models": "size"), set by load_model
   Json whisper_props_;        // /props "whisper" (the speech model next to this one), set by load_model
   int gpus_ = 1;               // /props "gpus": the GPUs this model is split over (--gpus); Pi's list asks for the same
+  const char* split_ = "";     // /health "split": "tensor" or "layer" when split (load_model), else none
+  static inline bool api_only_ = false;  // /health "webui": false with --no-webui (main)
+  static inline int fit_mode_ = 0;       // /health "fit": --fit, as g_fit_mode (main; server_catalog.h comes after this class)
   size_t speech_reserve_ = 0; // /props "speech_reserve_bytes": GPU memory --ctx auto keeps for speech to text now (so.whisper_bytes;
                               // zero-server.ps1 passes it to --list-models for Pi's other models)
   // f with the engine lock, as a request's step holds it: another engine of the process (Whisper) shares the GPU
@@ -393,6 +396,14 @@ class Server {
       h.set("status", "ok");
       h.set("w8_resident_bytes", eng_.w8_resident_bytes() + eng_.w8_partial_bytes());
       h.set("w8_in", zrt::integrated() ? "system-ram" : "gpu-memory");
+      // (what the launchers chose, so each choice is seen on a running server: the model, its context, the fit
+      //  choice, the GPUs and how the model is split, and the web UI; the launcher pass, 2026-12-03)
+      h.set("model", model_id_);
+      h.set("n_ctx", eng_.ctx);
+      h.set("fit", fit_mode_ == 1 ? "speed" : fit_mode_ == 2 ? "weights" : fit_mode_ == 3 ? "context" : "auto");
+      h.set("gpus", gpus_);
+      if (*split_) h.set("split", split_);
+      h.set("webui", !api_only_);
       return rs.send(200, "application/json", h.dump());
     }
     if (rq.path == "/v1/models" || rq.path == "/models") {
@@ -1726,6 +1737,8 @@ static int server_main(int argc, char** argv) {
   remote::access().load();
   http.gate = [](HttpRequest& rq, HttpResponse& rs) { return remote::access().gate(rq, rs); };
   http.api_only = no_webui;
+  Server::api_only_ = no_webui;
+  Server::fit_mode_ = g_fit_mode;
   http.head_gate = [](const HttpRequest& rq) { return remote::access().head_gate(rq); };
   // the log's access line for every request the handler answered (docs/logging.md) and /metrics' HTTP counts:
   // polling (GETs that succeed: the web UI's and the launcher's /props, /health, /v1/models) only at -lv 3; an error
