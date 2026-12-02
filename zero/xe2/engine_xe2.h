@@ -451,6 +451,11 @@
     static const int e = getenv("ARC_XALL") ? (atoi(getenv("ARC_XALL")) != 0 ? 1 : 0) : -1;
     return e < 0 ? true : e == 1;  // (every GPU since 2026-12-03; before it, discrete cards only)
   }
+  // ARC_GEMV_MT_XMX=1: 16-lane XMX (DPAS) multi-token Q4_K GEMV (zero/kernels/gemv_xmx.cl) for 2..8 tokens.
+  bool xe2_gemv_mt_xmx() const {
+    static const int e = getenv("ARC_GEMV_MT_XMX") ? atoi(getenv("ARC_GEMV_MT_XMX")) : 0;
+    return e != 0 && cl_.xmx && !cl_.sg8;
+  }
   // the 2-8 token GEMV (gemv_mt / gemv_mt_v: MTP and DFlash2 verification, batched slots) with the default register
   // file (128) on discrete cards: a Pro B60's 27B MTP went 43.3 -> 47.1 tok/s (issue #4, 2026-11-02); ARC_GEMV_MT_GRF=256
   // as before. The iGPUs keep 256 (the 125H forced to 128: 27B MTP 11.78 -> 9.57 tok/s, 2026-11-03)

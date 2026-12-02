@@ -2019,6 +2019,16 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now
       // gemv_mt_v) 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
       const int tb = cur_T_;
+      if (w.type == GGML_Q4_K && !q2_fuse_ && head_defs(w).empty() && xe2_gemv_mt_xmx()) {
+        cl_kernel k = kernel("gemv_xmx", "-DTB=" + std::to_string(tb), "gemv_mt_xmx_q4k");
+        int N = w.N, K = w.K, M = Mp, T = cur_T_;
+        rd_bytes += raw_bytes(w);
+        set_args(k, 0, w.raw, N, K, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
+        size_t g1 = ((size_t)N + 255) / 256 * 256, l1 = 256;
+        launch_bytes(gemv_bytes(raw_bytes(w), K, N, T, a));
+        run(name, k, 1, &g1, &l1);
+        return;
+      }
       // (Qwen3-ASR's Q8_0 in two-pass mode, 2-4 rows (batched parts): gemv_mt_v, both passes over one read of the
       //  weights (gemv_mt has no -DQ2F: two launches, every matrix read twice))
       // (tiled IQ3_S, ARC_IQ3S_TILE: gemv_mt with the IQ3T decode; gemv_mt_v reads one superblock a lane)
