@@ -107,6 +107,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_GEMM_GRF",
     "ARC_GEMM_PLAN",
     "ARC_GEMM_RG",
+    "ARC_GEMM_SHARED",
     "ARC_GEMM_SPLIT",
     "ARC_GEMM_TM",
     "ARC_GEMM_WGY",

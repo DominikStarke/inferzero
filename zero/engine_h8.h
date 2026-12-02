@@ -429,7 +429,7 @@
     auto pass = [&](const std::vector<float>& x) {
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, x.size() * 4, x.data(), 0, nullptr, nullptr));
       rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, Mp, a_in);
-      matmul("h8_e2e", *w, Mp, C, N, 0, 0, a_in);
+      linear("h8_e2e", *w, Mp, C, N, 0, 0, a_in);
       std::vector<float> c((size_t)Mp * N);
       CL_CHECK(clEnqueueReadBuffer(cl_.queue, C, CL_TRUE, 0, c.size() * 4, c.data(), 0, nullptr, nullptr));
       return c;

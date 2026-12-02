@@ -564,7 +564,7 @@
     for (int rep = 0; rep < std::max(1, reps); ++rep) {
       try {
         rmsnorm_quant(x, 0, nw, Kp, Mp, T, a32);
-        matmul("gemm_check", w, Mp, C, N, 0, 0, a32);
+        linear("gemm_check", w, Mp, C, N, 0, 0, a32);
       } catch (const std::exception& e) {
         gc_log_ = nullptr;
         r.status = "ERROR";
@@ -1054,8 +1054,8 @@
           {  // (fused, as layer_ffn's prompt path)
             H8Share sh(this);
             rmsnorm_h8(x.m, 0, nw.m, E, Mp, T, a32, g.w);
-            matmul("gemm_gate", g.w, Mp, cf.m, F, 0, 0, a32);
-            matmul("gemm_up", u.w, Mp, cf.m, F, 0, 2, a32);
+            linear("gemm_gate", g.w, Mp, cf.m, F, 0, 0, a32);
+            linear("gemm_up", u.w, Mp, cf.m, F, 0, 2, a32);
           }
           std::vector<float> cfv = gc_read<float>(cf.m, (size_t)Mp * F);
           swiglu(cf.m, 1);
@@ -1063,8 +1063,8 @@
           {  // (unfused: [gate | up], swiglu_quant computes the SwiGLU)
             rmsnorm_quant(x.m, 0, nw.m, E, Mp, T, a32);
             H8Share sh(this);
-            matmul("gemm_gate", g.w, Mp, cu.m, 2 * F, 0, 0, a32);
-            matmul("gemm_up", u.w, Mp, cu.m, 2 * F, F, 0, a32);
+            linear("gemm_gate", g.w, Mp, cu.m, 2 * F, 0, 0, a32);
+            linear("gemm_up", u.w, Mp, cu.m, 2 * F, F, 0, a32);
           }
           swiglu(cu.m, 0);
           gc_cmp(fused, gc_act_bytes(F, Mp, T, a32), r);
@@ -1075,10 +1075,10 @@
           } else {
             {
               H8Src src(this, cf.m);
-              matmul("gemm_down", d.w, Mp, d1.m, E, 0, 0, a32);
+              linear("gemm_down", d.w, Mp, d1.m, E, 0, 0, a32);
             }
             swiglu(cf.m, 1);
-            matmul("gemm_down", d.w, Mp, d2.m, E, 0, 0, a32);
+            linear("gemm_down", d.w, Mp, d2.m, E, 0, 0, a32);
             const std::vector<float> a = gc_read<float>(d1.m, (size_t)T * E), b = gc_read<float>(d2.m, (size_t)T * E);
             gc_cmpf(a, b, r3);
           }
@@ -1112,9 +1112,9 @@
             rmsnorm_quant(x.m, 0, nw.m, K, Mp, T, a32);
             {
               H8Share sh(this);
-              matmul("gemm_a", a.w, Mp, ca.m, N1 + N2, 0, 0, a32);
-              matmul("gemm_b", b.w, Mp, ca.m, N1 + N2, N1, 0, a32);
-              matmul("gemm_stack", s.w, Mp, cs.m, N1 + N2, 0, 0, a32);
+              linear("gemm_a", a.w, Mp, ca.m, N1 + N2, 0, 0, a32);
+              linear("gemm_b", b.w, Mp, ca.m, N1 + N2, N1, 0, a32);
+              linear("gemm_stack", s.w, Mp, cs.m, N1 + N2, 0, 0, a32);
             }
             (void)ld;
             const size_t n = (size_t)(T == 1 ? 1 : T) * (N1 + N2);
@@ -1137,12 +1137,12 @@
           cur_T_ = 1;
           const int a32 = act32_for(false);
           rmsnorm_quant(x.m, 0, nw.m, K, tm, 1, a32);
-          if (!gemv_gu(g.w, u.w, tm, c1.m)) {
+          if (!linear_gu(g.w, u.w, tm, c1.m, 2 * N, a32 != 0, false)) {
             r.status = "not taken";
             r.note = "gemv_gu off (ARC_GEMV_GU=1 turns it on)";
           } else {
-            matmul("gemm_gate", g.w, tm, c2.m, 2 * N, 0, 0, a32);
-            matmul("gemm_up", u.w, tm, c2.m, 2 * N, N, 0, a32);
+            linear("gemm_gate", g.w, tm, c2.m, 2 * N, 0, 0, a32);
+            linear("gemm_up", u.w, tm, c2.m, 2 * N, N, 0, a32);
             gc_cmpf(gc_read<float>(c1.m, (size_t)2 * N), gc_read<float>(c2.m, (size_t)2 * N), r);
           }
         } catch (const std::exception& e) {

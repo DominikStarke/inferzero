@@ -669,7 +669,7 @@
   void ds_matmul_rows(const char* name, const GpuWeight& w, int n, cl_mem C, int ldc) {
     const int saved = cur_T_;
     cur_T_ = n;
-    matmul(name, w, (n + 15) / 16 * 16, C, ldc, 0, 0, true);
+    linear(name, w, (n + 15) / 16 * 16, C, ldc, 0, 0, true);
     cur_T_ = saved;
   }
 
@@ -680,7 +680,7 @@
     // Engram before the block
     if (L.eng >= 0) {
       quant_rows(ds_eng_[L.eng], d.ncol * d.PD, Mp, T, 1);
-      matmul("ds_engram_kv", L.eng_kv, Mp, ds_ekv_, (d.HC + 1) * E, 0, 0, true);
+      linear("ds_engram_kv", L.eng_kv, Mp, ds_ekv_, (d.HC + 1) * E, 0, 0, true);
       cl_kernel k = kernel("ops", "", "ds_engram");
       float eps = hp.eps;
       int EE = E;
@@ -691,16 +691,16 @@
     // attention site
     ds_mix(L.hc_fn[0], L.hc_base[0], L.hc_scale[0], T, ds_mixA_);
     ds_collapse(ds_mixF_, il == 0 ? 1 : 0, L0.attn_norm, 0, T, Mp);
-    matmul("ds_q_a", L.q_a, Mp, ds_qa_, d.QL, 0, 0, true);
-    matmul("ds_kv", L.kv, Mp, ds_kv_, D, 0, 0, true);
+    linear("ds_q_a", L.q_a, Mp, ds_qa_, d.QL, 0, 0, true);
+    linear("ds_kv", L.kv, Mp, ds_kv_, D, 0, 0, true);
     if (L.kv_own) {
-      matmul("ds_comp_kv", L.comp_kv, Mp, ds_cv_, D, 0, 0, true);
-      if (L.rt > 1) matmul("ds_comp_gate", L.comp_gate, Mp, ds_cg_, D, 0, 0, true);
+      linear("ds_comp_kv", L.comp_kv, Mp, ds_cv_, D, 0, 0, true);
+      if (L.rt > 1) linear("ds_comp_gate", L.comp_gate, Mp, ds_cg_, D, 0, 0, true);
     }
-    if (L.ix_own) matmul("ds_ix_proj", L.ix_proj, Mp, ds_iw_, d.IH, 0, 0, true);
+    if (L.ix_own) linear("ds_ix_proj", L.ix_proj, Mp, ds_iw_, d.IH, 0, 0, true);
     rmsnorm_quant(ds_qa_, 0, L.q_a_norm, d.QL, Mp, T, 1);
-    matmul("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
-    if (L.ix_own) matmul("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
+    linear("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
+    if (L.ix_own) linear("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
     ds_norm_rope(ds_kv_, ds_kvh_, D, T, L.kv_norm, ty, 1, 1, kDsPad, 1.0f, 0, true);
     ds_norm_rope(ds_q_, ds_q_, D, T * H, nullptr, ty, H, 1, kDsPad, 1.0f);
     // the compressor: the groups completed in this chunk become compressed rows n0 .. n1 - 1 of this layer's caches
@@ -850,10 +850,10 @@
       const int GK = H / d.G * D;
       for (int g = 0; g < d.G; ++g) {
         quant_rows(from(ds_att_, (size_t)g * Mp * GK * 4), GK, Mp, T, 1);
-        matmul("ds_out_a", L.out_a[g], Mp, ds_oa_, d.G * d.OL, g * d.OL, 0, true);
+        linear("ds_out_a", L.out_a[g], Mp, ds_oa_, d.G * d.OL, g * d.OL, 0, true);
       }
       quant_rows(ds_oa_, d.G * d.OL, Mp, T, 1);
-      matmul("ds_out_b", L.out_b, Mp, ds_f_, E, 0, 0, true);
+      linear("ds_out_b", L.out_b, Mp, ds_f_, E, 0, 0, true);
     }
     ds_expand(ds_f_, ds_mixA_, T);
     if (dbg_rows) dbg_row(T - 1);

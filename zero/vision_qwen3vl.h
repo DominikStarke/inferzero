@@ -358,11 +358,11 @@ class VisionQwen3VL {
         e_.aq_ = vaq_;
         e_.asc_ = vasc_;
         e_.absum_ = vab_;
-        e_.matmul("vit_gemm", w.q8, Mp, out, ldc, c_off, acc ? 1 : 0, true);
+        e_.linear("vit_gemm", w.q8, Mp, out, ldc, c_off, acc ? 1 : 0, true);
         e_.aq_ = e_.from(vaq_, q2_off_[0]);  // (the residual's pass, added)
         e_.asc_ = e_.from(vasc_, q2_off_[1]);
         e_.absum_ = e_.from(vab_, q2_off_[2]);
-        e_.matmul("vit_gemm", w.q8, Mp, out, ldc, c_off, 1, true);
+        e_.linear("vit_gemm", w.q8, Mp, out, ldc, c_off, 1, true);
         e_.aq_ = a0;
         e_.asc_ = s0;
         e_.absum_ = b0;

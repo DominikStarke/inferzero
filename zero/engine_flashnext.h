@@ -73,7 +73,7 @@
     if (f32_down)
       gemm_f32(hc_xn_, HC * E, HC * E, 0, down, LD, hc_lo_, LD);
     else
-      matmul("hc_down", down, Mp, hc_lo_, LD, 0, 0, act32);
+      linear("hc_down", down, Mp, hc_lo_, LD, 0, 0, act32);
     if (f32_up) {
       gemm_f32(hc_lo_, LD, KP, 1, up, W, hc_gate_, W);
     } else {
@@ -84,14 +84,14 @@
         size_t gws[2] = {(size_t)16 * KP / 256, (size_t)Mp}, lws[2] = {16, 1};
         run("hc_lo", k, 2, gws, lws);
       }
-      matmul("hc_up", up, Mp, hc_gate_, W, 0, 0, act32);
+      linear("hc_up", up, Mp, hc_gate_, W, 0, 0, act32);
       if (f32_mode == 4 && !q2mm_) {  // (two-pass matmuls: hc_lo_quant stored the residual already)
         cl_kernel k = kernel("ops", "", "hc_lo_quant_res");
         int lr = LR, ld = LD, kp = KP, hc = HC, mm = Mp, tt = T, a32 = act32;
         set_args(k, 0, hc_lo_, lr, ld, kp, hc, mm, tt, aq_, asc_, absum_, a32);
         size_t gws[2] = {(size_t)16 * KP / 256, (size_t)Mp}, lws[2] = {16, 1};
         run("hc_lo", k, 2, gws, lws);
-        matmul("hc_up", up, Mp, hc_gate_, W, 0, 1, act32);
+        linear("hc_up", up, Mp, hc_gate_, W, 0, 1, act32);
       }
     }
     {
@@ -235,8 +235,8 @@
       }
     } else {
       quant_rows(ple_emb_, E, Mp, T, a32);
-      matmul("ple_key", L.ple_key, Mp, hc_gate_, W, 0, 0, a32);
-      matmul("ple_value", L.ple_value, Mp, hco_, E, 0, 0, a32);
+      linear("ple_key", L.ple_key, Mp, hc_gate_, W, 0, 0, a32);
+      linear("ple_value", L.ple_value, Mp, hco_, E, 0, 0, a32);
     }
     float eps = hp.eps;
     {

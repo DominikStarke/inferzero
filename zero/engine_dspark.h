@@ -388,14 +388,14 @@
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, rows, CL_TRUE, 0, (size_t)m * E * 4, &wt[(size_t)r0 * E], 0, nullptr, nullptr));
       cur_T_ = m;
       quant_rows(rows, E, 16, m, 1);
-      matmul("dsp_fold_head", head, 16, dsp_logits_, V, 0, 0, true);
+      linear("dsp_fold_head", head, 16, dsp_logits_, V, 0, 0, true);
       int nl = V, rr = r0, mm = m, RR = R, VV = V;
       set_args(kf, 0, dsp_logits_, nl, rr, mm, dsp_Fh_, RR, VV);
       ink_run1("dsp_fold", kf, (size_t)V * m);
     }
     cur_T_ = 1;
     quant_rows(dsp_hout_b_, E, 16, 1, 1);
-    matmul("dsp_fold_bias", head, 16, dsp_fb_, V, 0, 0, true);
+    linear("dsp_fold_bias", head, 16, dsp_fb_, V, 0, 0, true);
     cur_T_ = saved;
     free_buf(rows);
     dsp_w1_f16();
@@ -450,8 +450,8 @@
         set_args(km, 0, dsp_tap_, NT, ts, R0, dsp_fuse_[il], L.ctx_norm, dsp_ctx_, EE, eps);
         ink_rung("dsp_mix", km, m, 256);
         quant_rows(dsp_ctx_, E, 16, m, 1);
-        matmul("dsp_kx", L.kx, 16, dsp_kk_, KG, 0, 0, true);
-        matmul("dsp_vx", L.vx, 16, dsp_vv_, KG, 0, 0, true);
+        linear("dsp_kx", L.kx, 16, dsp_kk_, KG, 0, 0, true);
+        linear("dsp_vx", L.vx, 16, dsp_vv_, KG, 0, 0, true);
         int nkv = dsp_HKV_, P0 = p0 + g, cap = L.cap;
         set_args(ks, 0, dsp_kk_, dsp_vv_, nkv, L.kx_norm, P0, eps, base, L.kc, L.vc, cap);
         ink_rung("dsp_kv_store", ks, (size_t)m * dsp_HKV_, D);
@@ -502,9 +502,9 @@
     for (DspLayer& L : dsp_l_) {
       ink_rmsnorm(dsp_x_, E, L.attn_norm, dsp_xn_, B);
       quant_rows(dsp_xn_, E, 16, B, 1);
-      matmul("dsp_q", L.q, 16, dsp_q_, QW, 0, 0, true);
-      matmul("dsp_k", L.k, 16, dsp_kb_, KG, 0, 0, true);
-      matmul("dsp_v", L.v, 16, dsp_vb_, KG, 0, 0, true);
+      linear("dsp_q", L.q, 16, dsp_q_, QW, 0, 0, true);
+      linear("dsp_k", L.k, 16, dsp_kb_, KG, 0, 0, true);
+      linear("dsp_v", L.v, 16, dsp_vb_, KG, 0, 0, true);
       int nh = dsp_H_, nkv = dsp_HKV_, p0 = pos;
       set_args(kq, 0, dsp_q_, nh, L.q_norm, p0, eps, base);
       ink_rung("dsp_qk", kq, (size_t)B * dsp_H_, D);
@@ -514,25 +514,25 @@
       set_args(ka, 0, dsp_q_, dsp_kb_, dsp_vb_, L.kc, L.vc, cap, clo, cn, dsp_att_, HH, HK, BB);
       ink_rung("dsp_attn", ka, (size_t)B * dsp_H_, D);
       quant_rows(dsp_att_, QW, 16, B, 1);
-      matmul("dsp_o", L.o, 16, dsp_t_, E, 0, 0, true);
+      linear("dsp_o", L.o, 16, dsp_t_, E, 0, 0, true);
       ink_add(dsp_x_, dsp_t_, dsp_x_, B * E);
       ink_rmsnorm(dsp_x_, E, L.ffn_norm, dsp_xn_, B);
       quant_rows(dsp_xn_, E, 16, B, 1);
-      matmul("dsp_gate", L.gate, 16, dsp_gu_, 2 * F, 0, 0, true);
-      matmul("dsp_up", L.up, 16, dsp_gu_, 2 * F, F, 0, true);
+      linear("dsp_gate", L.gate, 16, dsp_gu_, 2 * F, 0, 0, true);
+      linear("dsp_up", L.up, 16, dsp_gu_, 2 * F, F, 0, true);
       {
         int FF = F, MM = 16, TT = B, a32 = 1, fused = 0, gelu = 0;
         set_args(k_swiglu_, 0, dsp_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused, gelu);
         run_rows_quant("dsp_swiglu", F, B, 16);
       }
-      matmul("dsp_down", L.down, 16, dsp_t_, E, 0, 0, true);
+      linear("dsp_down", L.down, 16, dsp_t_, E, 0, 0, true);
       ink_add(dsp_x_, dsp_t_, dsp_x_, B * E);
     }
     ink_rmsnorm(dsp_x_, E, dsp_onorm_, dsp_h_, B);
     // the 7 mask rows' base logits, one head pass (capped by the head's epilogue: un-capped on the host)
     cur_T_ = nd;
     quant_rows(dsp_hmask_, E, 16, nd, 1);
-    matmul("dsp_head", lm_head_, 16, dsp_logits_, nl, 0, 0, true);
+    linear("dsp_head", lm_head_, 16, dsp_logits_, nl, 0, 0, true);
     const float cap = hp.softcap;
     fill(dsp_state_, (size_t)R * 4);
     const int K = std::min(dsp_topk(), nv);
@@ -632,7 +632,7 @@
       if (K == 0) {  // (the exact chain: lm_head (h_i + hidden_out lat + b) over the whole vocabulary)
         cur_T_ = 1;
         quant_rows(dsp_u_, E, 16, 1, 1);
-        matmul("dsp_head_exact", lm_head_, 16, dsp_logits_, nl, 0, 0, true);
+        linear("dsp_head_exact", lm_head_, 16, dsp_logits_, nl, 0, 0, true);
         CL_CHECK(clEnqueueReadBuffer(cl_.queue, dsp_logits_, CL_TRUE, 0, (size_t)nv * 4, dsp_lg_.data() + (size_t)i * nl, 0,
                                      nullptr, nullptr));
         const float* l = &dsp_lg_[(size_t)i * nl];
