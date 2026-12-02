@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, Inkling 2's attention rows in the experts' output buffer** (`zero/engine_inkling.h` `alloc_inkling`:
+  q, gate, the attention's output, k / v as projected and convolved, the relative weights as sub-buffers of
+  `moe_yb_`, `alloc_buffers`' buffer of `my_`; separate buffers where it is too small; `ARC_INK_ATTN_OWN=1` as
+  before, an A/B). The attention's rows live from the projections to the o projection (`ink_layer`); `my_` from the
+  expert GEMMs to their combine (`moe_combine` or `ink_moe_out`, later in the same `ink_layer`): never at the same
+  time. Laptop, Inkling 2 Mini UD-IQ4_XS, the load line's GPU buffers, ctx 4,096 (own / shared): chunk 512 15.41 /
+  15.39 GiB, chunk 2,048 16.39 / 16.29 (~55 KB a chunk token, ~0.2 GiB at 4,096); the expert cache 100 % in each.
+  - Answers: golden base / short = main's on Inkling at the default and with every attention form (`ARC_INK_ATTN_QB=1`
+    0F070FF0..., `ARC_INK_ATTN_PS=1` 0EB5A177..., the decode and prompt attention off DE5E8415... / 3501F8CD...),
+    `ARC_INK_ATTN_OWN=1` = baseline, bartowski's Q4_K_M 6E746FA1... / 7FC5A990... as before, the 35B = baseline; 512
+    prompt tokens + 128 generated, shared against own, bit for bit (D37BDA77...).
+  - Memory: ~55 KB a chunk token less.
+
 - **2026-12-02, a split's GPU 0 is the best-linked card** (`zero/clrt.h` `link_order`, `src/gpu_order.h`; PR #120 by
   catduckgnaf, #113; `ARC_GPU_ORDER` the override). 3 x Arc Pro B50, Linux, driver 26.40, the driver's first card on
   PCIe 3.0 x4 (2.8 GB/s each way), the others on x8 (5.6); Ornith 35B-A3B Q4_K_M, `--bench-pp 512 --n 64`,

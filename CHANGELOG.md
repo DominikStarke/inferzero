@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2's attention buffers
+
+- **Inkling 2's attention rows share memory with its experts' outputs**, which are never in use at the same time: about
+  55 KB less GPU memory a prompt-chunk token (0.2 GiB at chunk 4,096), left to the expert cache. The same answers, bit
+  for bit. `ARC_INK_ATTN_OWN=1` gives them buffers of their own again.
+
 ## 2026-12-02 (unreleased): a split model's GPU order
 
 - **A model split over several alike cards puts the best-linked card first.** GPU 0 does the most work (the largest
