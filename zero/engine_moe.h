@@ -236,7 +236,8 @@
     if (ink_g && !ink_gemm_said_ && (ink_gemm_said_ = true))
       zlog::eprintf("inferzero: Inkling 2: the prompt's experts (gate / up and down) through decode + the int8 GEMM in the layers "
                     "whose types take it, chunks of more than %d rows (%s; W8 area of %d experts)\n",
-                    ink_gemm_min, ink_moe_gemm_env() == 1 ? "ARC_INK_MOE_GEMM=1" : "Alchemist; ARC_INK_MOE_GEMM=0 off",
+                    ink_gemm_min,
+                    ink_moe_gemm_env() == 1 ? "ARC_INK_MOE_GEMM=1" : (std::string(ink_kind()) + "; ARC_INK_MOE_GEMM=0 off").c_str(),
                     moe_group_);
     const bool use_rg = !ink_g && rg_ok && (rgx || q2g || (gemm_ok && T < rg_max) || (g4 && !gemm_ok && g4_rg_gu) ||
                                             (tp_moe() && tp_rg_gu));
@@ -282,8 +283,9 @@
     //  the spilling kernel forms 9 -> 5 (35B) and 14 -> 5 (Inkling), the TM 1 generation form among them. Kept on by
     //  default for the spill gate; the other iGPUs' speed with it is not measured yet)
     static const int gu2_env = getenv("ARC_MOE_GU2") ? (atoi(getenv("ARC_MOE_GU2")) != 0 ? 1 : 0) : -1;
-    // (Alchemist running Inkling: every chunk, as =1, engine_xe2.h ink_alch)
-    const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && ((zrt::integrated() && T <= 8) || ink_alch()));
+    // (Alchemist running Inkling: as on iGPUs, up to 8 rows, since 2026-12-02; every chunk before, but in prompt chunks
+    //  the per-tile form with it was 6 % slower on a B70; engine_xe2.h ink_alch)
+    const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && (zrt::integrated() || ink_alch()) && T <= 8);
     static const int gu_mc_env = getenv("ARC_MOE_GU_MC") ? gu_mc_pow2(atoi(getenv("ARC_MOE_GU_MC"))) : 0;
     std::string gu2_def;
     if (gu2_on) {
@@ -293,7 +295,7 @@
     if (gu2_on && !gu2_said_ && (gu2_said_ = true))
       zlog::eprintf("inferzero: MoE experts per tile in passes over K, gate then up (%s:%s)\n",
                     gu2_env == 1  ? "ARC_MOE_GU2=1, every chunk"
-                    : ink_alch()  ? "Alchemist, Inkling: every chunk; ARC_MOE_GU2=0 off"
+                    : ink_alch()  ? "up to 8 rows, Alchemist, Inkling; ARC_MOE_GU2=0 off"
                                   : "up to 8 rows on an integrated GPU; ARC_MOE_GU2=0 off",
                     gu2_def.c_str());
     std::string xdef = xc_ ? std::string(" -DXCACHE") : std::string();
@@ -687,7 +689,8 @@
     static const int v = getenv("ARC_INK_MOE_GEMM") ? (atoi(getenv("ARC_INK_MOE_GEMM")) != 0 ? 1 : 0) : -1;
     return v;
   }
-  bool ink_moe_gemm_on() const { return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && ink_alch()); }
+  // (and on B-series since 2026-12-02, engine_xe2.h ink_bseries)
+  bool ink_moe_gemm_on() const { return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && ink_disc4()); }
   // moe_rg's types: no per-block mins, not requantized by decode_w8 (IQ1_M: its own scale layout)
   static bool moe_rg_type(uint32_t t) {
     return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||

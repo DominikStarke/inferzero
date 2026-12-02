@@ -103,7 +103,8 @@ param(
   [string]$Drafter = "",  # auto | mtp | dflash | off | <DFlash2 folder>
   [string[]]$Opt = @(),   # speed / accuracy options by id (scripts\options.tsv): on, kept for later starts; id=value for a value
   [string[]]$NoOpt = @(), # the same, off (a default-on option: turned off); zero-server options lists them
-  [string[]]$DefaultOpt = @()  # the same, back to its default (the saved choice forgotten)
+  [string[]]$DefaultOpt = @(),  # the same, back to its default (the saved choice forgotten)
+  [string]$DSpark = ""    # Inkling 2's DSpark drafter: its dspark-*.gguf, or off (default: found next to the model)
 )
 $ErrorActionPreference = "Stop"
 # (an option this script does not have went to $args and was ignored: "-Whispr on" started the server without
@@ -186,7 +187,7 @@ $presetKeys = @("Model", "Ctx", "Chunk", "SessionCacheGb", "Port", "NoMtp", "Vis
   "NoPrecise", "Fast", "SplitLayer", "TensorSplit", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb",
   "ExpertCachePct", "MtpModel", "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui", "LogFile", "LogVerbosity", "Whisper", "WhisperDevice", "Asr", "WhisperMaxMinutes", "AsrSlots", "MtpDrafts", "DFlash", "DriverReserveGb",
   "ThinkBudget", "ImageMinTokens", "ImageMaxTokens", "BudgetGb", "AttnF32", "PreserveThinking", "NoPrefixCache",
-  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Drafter")
+  "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Drafter", "DSpark")
 function Preset-Path([string]$n) {
   $n = "$n".Trim()
   if ($n -notmatch '^[\w][\w .-]{0,63}$') { throw "-Preset: a name of letters, digits, spaces, dots and dashes (got '$n')" }
@@ -252,15 +253,19 @@ function PC-Kinds { Get-PcKinds }
 # are read from the state's own whisper / asr fields (a state file of before: from extra, once)
 function Get-StateFlags($s) { if ($s) { "$($s.extra)" -replace '"[^"]*"', '""' } else { "" } }
 
-# -Drafter auto|mtp|dflash|off|<folder>: one name for the drafters. off = -NoMtp, a folder = -DFlash <folder>; mtp /
-# dflash / auto pick the model's variant below (the -nodf / -df / plain ids)
+# -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>: one name for the drafters. off = -NoMtp, a folder = -DFlash
+# <folder>, a .gguf file = -DSpark <file>; mtp / dflash / auto pick the model's variant below (the -nodf / -df / plain
+# ids); dspark: Inkling 2's DSpark drafter, which auto (and no -Drafter) takes too when one is found (issue #119)
+. (Join-Path $PSScriptRoot "dspark.ps1")
 $drafterPick = ""; $script:draftPick = ""
 if ($Drafter) {
   $l = $Drafter.Trim().ToLower()
+  $dp = $Drafter.Trim().Trim('"')
   if ($l -in "off", "no", "none", "0", "false") { $NoMtp = [switch]$true }
-  elseif ($l -in "auto", "mtp", "dflash", "on") { $drafterPick = $(if ($l -eq "on") { "auto" } else { $l }) }
-  elseif (Test-Path -LiteralPath $Drafter.Trim().Trim('"') -PathType Container) { $DFlash = $Drafter.Trim().Trim('"'); $PSBoundParameters["DFlash"] = $DFlash }
-  else { throw "-Drafter: expected auto, mtp, dflash, off or a DFlash2 drafter's folder (got '$Drafter')" }
+  elseif ($l -in "auto", "mtp", "dflash", "dspark", "on") { $drafterPick = $(if ($l -eq "on") { "auto" } else { $l }) }
+  elseif (Test-Path -LiteralPath $dp -PathType Container) { $DFlash = $dp; $PSBoundParameters["DFlash"] = $DFlash }
+  elseif ($dp -match '(?i)\.gguf$' -and (Test-Path -LiteralPath $dp -PathType Leaf)) { $DSpark = $dp; $PSBoundParameters["DSpark"] = $DSpark }
+  else { throw "-Drafter: expected auto, mtp, dflash, dspark, off, a DFlash2 drafter's folder or a DSpark drafter's .gguf (got '$Drafter')" }
 }
 # on / off options: on, yes, true, 1 / off, no, false, 0 (any case); a wrong value says what is expected
 function Switch-Value([string]$name, [string]$v, [string[]]$more = @()) {
@@ -463,7 +468,7 @@ Common options for start / restart:
                                  g26: a file you downloaded yourself, pull does not fetch it)
   -Ctx <N|auto>      context in tokens (auto: the largest that fits)
   -Preset <name>     the options of a saved preset (an option on the command line wins)
-  -Drafter auto|mtp|dflash|off|<folder>    speculative decoding: which drafter, or none
+  -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>   speculative decoding: which drafter, or none
   -Vision on|off     images / audio input (off: more context)
   -Npu on|off        part of each prompt on the NPU (27B, Gemma 4 12B)
   -Whisper auto|off  speech to text (Transcripts / Meetings tabs)
@@ -523,9 +528,11 @@ Options for start / restart:
                                  -nodf / -df (models with a DFlash2 drafter): the MTP block only / DFlash2 only.
                                  Without it: a numbered list of the models in the Hugging Face cache.
   -Preset <name>                 the options saved with save-preset (options on the command line win)
-  -Drafter auto|mtp|dflash|off|<folder>   which drafter speculative decoding uses: auto (the model's best), mtp
-                                 (the MTP block or Gemma drafter only = the -nodf id), dflash (DFlash2 only = -df),
-                                 off (= -NoMtp), or a DFlash2 drafter's folder (= -DFlash <folder>)
+  -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>   which drafter speculative decoding uses: auto (the
+                                 model's best), mtp (the MTP block or Gemma drafter only = the -nodf id), dflash
+                                 (DFlash2 only = -df), dspark (Inkling 2's DSpark drafter; Inkling 2 takes it with
+                                 auto too), off (= -NoMtp), a DFlash2 drafter's folder (= -DFlash <folder>) or a
+                                 DSpark drafter's .gguf (= -DSpark <file>)
   -DryRun                        check everything, print the serverz.exe command line and a GPU memory estimate
                                  (with -Json as JSON), and start or stop nothing
   -Opt <id>[=value][,<id>...]    turn speed / accuracy options on (copy_draft, batch, xcpu, ...; kept for later
@@ -602,7 +609,14 @@ Options for start / restart:
                                  model.safetensors), e.g. for a fine-tuned variant the model list does not
                                  pair with one; off: no drafter. It stays with the server: a model
                                  picked inside it (Pi's /model) uses it too, until the next start
-  -ThinkBudget <N>               default reasoning budget in tokens (default 8192; requests can override it)
+  -DSpark <file>|off             Inkling 2's DSpark drafter (serverz --dspark), e.g. unsloth's
+                                 dspark-Inkling-2-Mini-Q8_0.gguf. Not given: an Inkling 2 model takes the
+                                 dspark-*.gguf next to it or in its Hugging
+                                 Face repository (any snapshot), else one for the same model in the cache; none
+                                 found: no drafting. It drafts greedy requests (temperature 0) only, 3 drafts a
+                                 step; the text is the same as without it. off (or -NoMtp): no drafter. Other
+                                 models never get it
+  -ThinkBudget <N>              default reasoning budget in tokens (default 8192; requests can override it)
   -ImageMinTokens / -ImageMaxTokens <N>  tokens per image (defaults: Qwen 256..2048, Gemma 4 12B 1120..2048)
   -BudgetGb <GB>                 keep decoded weights resident when the model and its decoded copy fit in GB
                                  (default 9; with -Ctx auto: when that still leaves 128K tokens of context, or the
@@ -656,6 +670,10 @@ WHEN IT FAILS (the message, then what to do)
   -Preset: no preset 'x'        zero-server presets lists them; save one with save-preset -Preset x [options]
   -Drafter dflash: no DFlash2 drafter was found
                                 give the drafter's folder: -Drafter <folder>, or take -Drafter auto / mtp
+  -Drafter dspark: no DSpark drafter (dspark-*.gguf) was found
+                                download it next to the model (zero-server pull does not fetch it):
+                                scripts\hf-get.ps1 unsloth/Inkling-2-Mini-GGUF dspark-Inkling-2-Mini-Q8_0.gguf,
+                                or give its file: -DSpark <file>
   The server stopped while loading. Last log lines: ...   (exit code 2)
                                 the server's own message, e.g. "-m: no file ...", "--whisper needs a value",
                                 "unknown option --wisper (did you mean --whisper ...?)", "... has a quote in it"
@@ -677,7 +695,8 @@ presets, Start / Stop, the running server's memory, speeds and live log, a tray 
 Copy the start command, Record, a doctor report, the update check).
 
 The server is started as bin\serverz.exe with --ctx, --mtp (when the model has
-an MTP block or a Gemma drafter), --draft for the -nodf / -df variants, --think-budget 8192 and the options above;
+an MTP block or a Gemma drafter), --dspark (Inkling 2 with its DSpark drafter found), --draft for the -nodf / -df
+variants, --think-budget 8192 and the options above;
 its other options (bin\serverz.exe --help all) keep their defaults.
 
 Log: $log (earlier starts': server_<date>_<time>.log next to it, the newest 10; older ones .zip; -LogDir D: another folder)
@@ -1219,7 +1238,12 @@ if ($Model -eq "none" -or (-not $Model -and $Action -eq "restart" -and $running 
 } elseif (Test-Path $Model -PathType Leaf) {
   $full = (Resolve-Path $Model).Path
   $m = $models | Where-Object { Same-Path $_.path $full } | Select-Object -First 1
-  if (-not $m) { $m = [pscustomobject]@{ name = $full; file = Split-Path $full -Leaf; path = $full; mtp = $true; alias = [IO.Path]::GetFileNameWithoutExtension($full).ToLower(); ctx = 0 } }
+  if (-not $m) {
+    # (a file the list does not have: --mtp as before, except an Inkling 2 file by its name, whose engine refuses
+    #  --mtp; it drafts with its DSpark drafter instead, issue #119)
+    $ink = (Split-Path $full -Leaf) -match '(?i)^inkling'
+    $m = [pscustomobject]@{ name = $full; file = Split-Path $full -Leaf; path = $full; mtp = -not $ink; arch = $(if ($ink) { "inkling2" } else { "" }); alias = [IO.Path]::GetFileNameWithoutExtension($full).ToLower(); ctx = 0 }
+  }
 } else {
   $m = $models | Where-Object { $_.supported -and ($_.short -eq $Model.ToLower() -or $_.alias -eq $Model.ToLower()) } | Select-Object -First 1
   # (a model's option variant by its id or shortcut, flash-fast, 27b-precise-prompt, flash-full: the entry, with the
@@ -1259,8 +1283,12 @@ if (($Vision -eq "off" -and $m.vision) -or ($NoMtp -and $m.mtp) -or ($Vision -eq
   $v = $models | Where-Object { $_.supported -and (Same-Path $_.path $m.path) -and [bool]$_.vision -eq $wantVision -and [bool]$_.mtp -eq $wantMtp } | Select-Object -First 1
   if ($v) { $m = $v }
 }
+# Inkling 2: its DSpark drafter is its only one (no MTP block, no DFlash2); -Drafter mtp / dflash ask for what it has not
+$isInk = $m -ne $none -and (Test-InklingArch $m.arch)
+if ($isInk -and $drafterPick -in "mtp", "dflash") { throw "-Drafter ${drafterPick}: $($m.alias) is Inkling 2, which drafts with its DSpark drafter only: -Drafter dspark, auto or off" }
+if ($drafterPick -eq "dspark" -and $m -ne $none -and -not $isInk) { throw "-Drafter dspark: the DSpark drafter is Inkling 2's; $($m.alias) is not Inkling 2 (-Drafter auto, mtp, dflash or off)" }
 # -Drafter mtp / dflash / auto: the variant of the same file (and the same images / MTP choice) with that drafter
-if ($drafterPick -and $m -ne $none -and $m.mtp) {
+if ($drafterPick -and $drafterPick -ne "dspark" -and $m -ne $none -and $m.mtp) {
   $v = $models | Where-Object { $_.supported -and (Same-Path $_.path $m.path) -and [bool]$_.vision -eq [bool]$m.vision -and $_.mtp -and "$($_.draft)" -eq $drafterPick } | Select-Object -First 1
   if ($v) { $m = $v }
   # (no variant of this images choice with that drafter: the launcher's Images off with MTP only or DFlash2 only. The
@@ -1313,6 +1341,24 @@ elseif ($DFlash) {
   $DFlash = (Resolve-Path -LiteralPath $DFlash).Path
   $extra += @("--dflash", "`"$($DFlash.TrimEnd('\'))`"")
 }
+# -DSpark <file>|off: Inkling 2's DSpark drafter (serverz --dspark FILE; it drafts greedy requests, temperature 0). Not
+# given, an Inkling 2 model takes the dspark-*.gguf found next to it or in its Hugging Face repository (scripts\dspark.ps1),
+# as models with an MTP block get --mtp; -NoMtp / -Drafter off / -DSpark off: none. Never passed for another model
+# (issue #119). On a split (-Gpus 2 or more) Inkling 2 does not run (the engine refuses it), as it is
+$dspPath = ""
+$dspOff = "$DSpark".Trim().ToLower() -in "off", "no", "none", "0", "false"
+if ($DSpark -and -not $dspOff) {
+  if ($NoMtp) { throw "-DSpark with -NoMtp (or -Drafter off): a drafter means speculative decoding (use -DSpark off for none)" }
+  $dsf = "$DSpark".Trim().Trim('"')
+  if (-not (Test-Path -LiteralPath $dsf -PathType Leaf) -or $dsf -notmatch '(?i)\.gguf$') { throw "-DSpark: no .gguf file $dsf (give the drafter's file, e.g. ...\dspark-Inkling-2-Mini-Q8_0.gguf)" }
+  # (a model the list knows that is not Inkling 2: refused; a file the list does not know: passed, serverz warns)
+  if ($m -ne $none -and "$($m.arch)" -and -not $isInk) { throw "-DSpark: the DSpark drafter is Inkling 2's; $($m.alias) is not Inkling 2" }
+  if ($m -ne $none) { $dspPath = (Resolve-Path -LiteralPath $dsf).Path }
+} elseif ($isInk -and -not $dspOff -and -not $NoMtp) {
+  $dspPath = Find-DSpark $m.path
+  if (-not $dspPath -and $drafterPick -eq "dspark") { throw "-Drafter dspark: no DSpark drafter (dspark-*.gguf) was found for $($m.alias); give its file: -DSpark <file>" }
+} elseif ($drafterPick -eq "dspark" -and ($dspOff -or $NoMtp)) { throw "-Drafter dspark with -DSpark off or -NoMtp: choose one" }
+if ($dspPath) { $extra += @("--dspark", "`"$dspPath`"") }
 # -DriverReserveGb N: GPU memory left to the driver (default 0.5 GiB; kept with the server like the others)
 if ($DriverReserveGb -ge 0) {
   if ($DriverReserveGb -gt 8) { throw "-DriverReserveGb: 0 to 8 GiB (got $DriverReserveGb)" }
@@ -1376,7 +1422,7 @@ if ($SplitLayer -and -not ($extra -contains "--split")) { $extra += @("--split",
 if ($TensorSplit) { $extra += @("--tensor-split", $TensorSplit) }
 $extraKey = "$($extra -join ' ')|think $ThinkBudget$(if ($optFx.envs.Count) { '|env ' + (($optFx.envs.Keys | ForEach-Object { "$_=$($optFx.envs[$_])" }) -join ' ') })"
 # (compared with the running server's only when given: zero-pi's plain start keeps a server started with other options)
-$extraGiven = @("MtpDrafts", "DFlash", "DriverReserveGb", "ThinkBudget", "ImageMinTokens", "ImageMaxTokens", "BudgetGb", "AttnF32", "PreserveThinking", "NoPrefixCache",
+$extraGiven = @("MtpDrafts", "DFlash", "DSpark", "DriverReserveGb", "ThinkBudget", "ImageMinTokens", "ImageMaxTokens", "BudgetGb", "AttnF32", "PreserveThinking", "NoPrefixCache",
   "PrefixCacheGb", "NoSwap", "ListenHost", "SessionDir", "Slots", "Gpus", "NoStream", "Npu", "Precise", "NoPrecise", "Fast", "SplitLayer", "TensorSplit", "Whisper", "WhisperDevice", "Asr", "AsrSlots", "WhisperMaxMinutes", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb", "ExpertCachePct", "MtpModel", "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui",
   "LogFile", "LogVerbosity" | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count -gt 0
 # the running server is kept unless an option given now differs from what it runs with (empty / 0 = not given)
@@ -1384,6 +1430,9 @@ $same = $running -eq $m.alias -and (-not $Ctx -or ($st -and "$($st.ctx)" -eq $ct
   ($Chunk -eq 0 -or ($st -and "$($st.chunk)" -eq "$Chunk")) -and (-not $PSBoundParameters.ContainsKey("SessionCacheGb") -or ($st -and "$($st.sess)" -eq "$SessionCacheGb")) -and
   (-not $extraGiven -or ($st -and "$(if ($st.extra) { $st.extra } else { '|think 8192' })" -eq $extraKey)) -and
   (-not $st -or "$(if ($st.engine) { $st.engine } else { 'opencl' })" -eq $Engine)
+# (Inkling 2: its drafter on or off is one model id either way, so the running server's own --dspark is compared too:
+#  a server started with -Drafter off is restarted by a start with the drafter, and the other way round)
+if ($same -and $isInk) { $same = $st -and $(if ($dspPath) { "$($st.extra)".Contains("--dspark `"$dspPath`"") } else { "$($st.extra)" -notmatch '--dspark ' }) }
 $useMtp = [bool]$m.mtp  # (the variant's setting; -NoMtp picked the variant without it)
 # (Start-Process joins its arguments with spaces and quotes none: every value that can hold a space is quoted here,
 #  as the model's path already was; an alias or a drafter path with a space split in two, audit 2026-11-12 #13)
@@ -1409,6 +1458,7 @@ function Get-Estimate {
   $freeGpu = [double]$mm.device - $keep
   $gp = [math]::Max(1, $Gpus)  # (split: about 1 / N of the weights, snapshots and context per GPU; the list counts one)
   $fixed = [double]$mm.weights / $gp + $mm.buffers + $mm.snapshots / $gp + $(if ($gp -gt 1) { 0 } else { [double]$mm.mtp + $mm.encoders })  # (a split runs without MTP and images)
+  if ($dspPath) { $fixed += [double](Get-Item -LiteralPath $dspPath).Length }  # (Inkling 2's DSpark drafter: its file's size, ~0.4 GB; the list does not count it)
   $speech = if ($Whisper -and $Whisper -ne "off") { 8GB } elseif ($Asr -and $Asr -ne "off") { 3.7GB } else { 0 }
   $o = [ordered]@{ device = [double]$mm.device; driver_reserve = $keep; fixed = $fixed; speech = $speech; ctx = $ctxArg; slots = [math]::Max(1, $Slots) }
   if ($ctxArg -eq "auto") {
@@ -1458,7 +1508,7 @@ if ($running) {
 }
 elseif ($Action -eq "restart") { Stop-Arc | Out-Null }
 
-Say "Starting $(if ($NoStream) { 'inferzero (no SSD cache)' } else { 'inferzero' }): $($m.name) as $($m.alias), context $ctxArg, port $Port$(if ($useMtp) { ', speculative decoding' })"
+Say "Starting $(if ($NoStream) { 'inferzero (no SSD cache)' } else { 'inferzero' }): $($m.name) as $($m.alias), context $ctxArg, port $Port$(if ($useMtp) { ', speculative decoding' } elseif ($dspPath) { ', speculative decoding (DSpark, greedy requests)' })"
 Say "  engine: $(Engine-Text $Engine ([bool]$m.moe))"
 if (-not $NoStream) {
   Say "  (MoE models: the first start writes the expert file next to a GGUF inside $stateDir, else to $stateDir\zero\models\<name>, 35B: 16 GB / ~2.5 min, Flash Next: 56 GB / ~9.5 min, once)"

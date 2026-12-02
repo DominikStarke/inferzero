@@ -165,7 +165,7 @@ zero-server version -Check      # this package's version, and whether a newer on
 zero-server start -Model 27b -Ctx 65536 -DryRun   # check the options, print the serverz.exe command and the memory estimate
 zero-server save-preset -Preset long -Model 27b -Ctx 65536 -Npu on   # save options under a name
 zero-server start -Preset long  # start with them (an option given here wins over the preset's)
-zero-server start -Model 27b -Drafter off   # speculative decoding: auto, mtp, dflash, off, or a DFlash2 folder
+zero-server start -Model 27b -Drafter off   # speculative decoding: auto, mtp, dflash, dspark, off, a DFlash2 folder or a DSpark .gguf
 zero-server start -Model 27b -Port 8091     # another port (default 8090; also --port 8091, --port=8091)
 zero-server start -Model 27b -Host 0.0.0.0  # reachable from other computers (default 127.0.0.1, this PC only; also
                                             # --host 0.0.0.0, --host=0.0.0.0, -ListenHost); open it by IP address
@@ -265,6 +265,17 @@ server like another model does. On the command line: `--draft auto|mtp|dflash` (
 use: `-df` for code, `-nodf` for Indonesian and other prose (the drafter was trained mostly on English text and
 code), the default (both) when the text is mixed. Speeds of each variant:
 [docs/before-after.md, "Where it stands"](docs/before-after.md#where-it-stands).
+
+**DSpark drafter (Inkling 2, `--dspark FILE`).** Inkling 2 drafts with its own DSpark drafter, a separate file:
+unsloth's `dspark-Inkling-2-Mini-Q8_0.gguf` (`powershell -File scripts\hf-get.ps1 unsloth/Inkling-2-Mini-GGUF
+dspark-Inkling-2-Mini-Q8_0.gguf`). It drafts answers at temperature 0 only; the text is the same as without it. The
+launchers find it themselves: next to the model, in any snapshot folder of the model's Hugging Face repository
+(unsloth's drafter came in another commit than the model), or another repository's drafter for the same model (so
+bartowski's file gets unsloth's drafter). `zero-server start` passes it to the server for an Inkling 2 model the way
+it passes `--mtp` for a model with an MTP block; `-Drafter off` (or `-DSpark off`, `-NoMtp`) starts without it,
+`-DSpark <file>` (or `-Drafter <file>`) gives another file. The launcher window shows it as Drafting: Off / DSpark;
+`./zero-launcher.sh --model <Inkling .gguf>` on Linux finds it the same way (`--dspark off` / `--dspark FILE`).
+Other models never get it.
 
 **Gemma 4 runs in its accurate mode** (float attention; the 26B and 12B with two int8 passes per matmul, E4B with
 one: [docs/architecture.md, "How it works"](docs/architecture.md#how-it-works), its KL under "Validation"). Conversations saved by an older
