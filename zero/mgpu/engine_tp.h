@@ -618,8 +618,15 @@ inline void Engine::tp_reduce_rs_pipe(int rows, const TpSum& a) {
   //    the piece's sums put by the copy list
   const cl_ulong put_off = p2p ? (cl_ulong)(h * c.half_b / 2) : (cl_ulong)h * N * c.slot_floats * 2, str = stride,
                  res_off = put_off + (cl_ulong)N * stride;
+  // (on 4+ GPUs with P2P, appending res barriers/copies onto `cp` while `cp` is still draining put pieces p=1..P-1
+  //  can deadlock the copy engine against the compute queue; drain all put pieces first there)
+  if (p2p && N > 2 && P > 1) {
+    zrt::event_wait(ev_put(P - 1));
+    const int64_t t = c.put_n[r].fetch_add(P - 1, std::memory_order_acq_rel) + (P - 1);
+    c.wait_all(c.put_n.get(), t, r, "all pieces of its part");
+  }
   for (int p = 0; p < P; ++p) {
-    if (p > 0) {
+    if (p > 0 && !(p2p && N > 2)) {
       zrt::event_wait(ev_put(p));
       const int64_t t = c.put_n[r].fetch_add(1, std::memory_order_acq_rel) + 1;
       c.wait_all(c.put_n.get(), t, r, "a piece of its part");
