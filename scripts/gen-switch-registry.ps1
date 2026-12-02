@@ -99,7 +99,7 @@ $rules = @(
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM)', 'memory and the memory plan', 'no'),
   @('^(BATCH|NO_BATCH|ECOQOS)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
-  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
+  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
 # fates no rule gives, from the review of 502ad96 (a fresh reader against the code, 2026-12-01): name without ARC_ ->
 # fate. A rerun keeps them; a name here that no program reads any more fails -Check (remove its line)
@@ -150,7 +150,7 @@ $overrides = @{
   # (what users set: never hidden or retired)
   NPU = $useropt; LOG_DIR = $useropt; LOG_LEVEL = $useropt; DATA_DIR = $useropt; MODEL_DIRS = $useropt; HF_RATE = $useropt
   DRIVER_RESERVE_GB = $useropt; HOST_KEEP_GB = $useropt; XRAM_GB = $useropt; NO_BATCH = $useropt
-  TOOL_CONSTRAINT = $useropt; VCVARS = $useropt
+  TOOL_CONSTRAINT = $useropt; TOOL_PREFIX = $useropt; VCVARS = $useropt
   TP_DEVSYNC = "stays: a user option (README.md advertises it)"
 }
 # (item 7's opt-in forms: each branch's own switches, decided with its check, bit for bit or KL against f32)
