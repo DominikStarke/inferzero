@@ -505,6 +505,7 @@
     cl_mem x = nullptr, nw = nullptr, C = nullptr, sq = nullptr, sh = nullptr;
     const int role = 7;  // (ffn_gate's role: a named matrix of the text model, so H8 may take it as it takes a model's)
     cl_mem sq0 = stage_q_[role], sh0 = stage_h_[role];
+    const size_t hq0 = stage_have_q_[role], hh0 = stage_have_h_[role];
     std::vector<std::string> log;
     struct Restore {
       Engine* e;
@@ -512,12 +513,14 @@
       bool res0;
       int T0, role;
       cl_mem sq0, sh0;
+      size_t hq0, hh0;
       cl_mem *x, *nw, *C, *sq, *sh;
       ~Restore() {
         e->gc_log_ = nullptr;
         e->w8_resident = res0;
         e->cur_T_ = T0;
         e->stage_q_[role] = sq0, e->stage_h_[role] = sh0;
+        e->stage_have_q_[role] = hq0, e->stage_have_h_[role] = hh0;
         for (int i = 0; i < kRoles; ++i) e->stage_owner_[i] = nullptr, e->stage_h8_[i] = false, e->stage_packed_[i] = 0;
         auto it = e->h8_col_.find(&w);
         if (it != e->h8_col_.end()) { e->free_buf(it->second); e->h8_col_.erase(it); }
@@ -529,13 +532,17 @@
         e->free_buf(w.raw), e->free_buf(w.wq), e->free_buf(w.wh);
         e->free_buf(*x), e->free_buf(*nw), e->free_buf(*C), e->free_buf(*sq), e->free_buf(*sh);
       }
-    } restore{this, w, res0, T0, role, sq0, sh0, &x, &nw, &C, &sq, &sh};
+    } restore{this, w, res0, T0, role, sq0, sh0, hq0, hh0, &x, &nw, &C, &sq, &sh};
     try {
       w = make_weight(wt, raw.data(), raw.size(), N, K, role);
       if (!w.wq && T > 8) {  // (just in time: stage buffers of this weight's size, the engine's own left as they are)
         sq = buf(w8_bytes_q(N, Kp));
         sh = buf(w8_bytes_h(N, Kp) + 64);
         stage_q_[role] = sq, stage_h_[role] = sh;
+        // (their sizes too: matmul checks a weight's W8 form against them (2026-12-02). Before 2026-12-03 they kept
+        //  the engine's own, so every case larger than the model's role-7 matrices was an ERROR "larger than the
+        //  staging buffers": 440 rows with Gemma 4 26B on a B50, #125)
+        stage_have_q_[role] = w8_bytes_q(N, Kp), stage_have_h_[role] = w8_bytes_h(N, Kp) + 64;
       }
     } catch (const std::exception& e) {
       return skip(std::string("make_weight refused: ") + e.what());
@@ -608,6 +615,16 @@
       aq = gc_read<int8_t>(aq_, (size_t)Mp * Kp);
       B = a32 ? 32 : 256;
       asc = gc_read<float>(asc_, (size_t)(Kp / B) * Mp);
+      // (two-pass activations, q2mm_: Gemma 4 26B / 31B, Qwen3 dense, Qwen3-ASR; matmul's second pass reads the
+      //  residual plane and its scales at q2_aq_ / q2_sc_ in the same layout, engine.h matmul. Before 2026-12-03 these
+      //  references took the first plane alone, and every raw-rows / W8 row FAILed by about the residual's size: 784
+      //  rows of 2e-3 - 7e-3 with Gemma 4 26B on a B50, #125, as the H8R rows did before 2026-12-02)
+      if (q2mm_ && !q2_off_) {
+        const std::vector<int8_t> a2 = gc_read<int8_t>(aq_, q2_aq_ + (size_t)Mp * Kp);
+        aq2.assign(a2.begin() + q2_aq_, a2.end());
+        const std::vector<float> s2 = gc_read<float>(asc_, q2_sc_ / 4 + (size_t)(Kp / B) * Mp);
+        tok2.assign(s2.begin() + q2_sc_ / 4, s2.end());  // (the second plane's block scales, as asc)
+      }
       if (T <= 8) {
         wref = deq;
         r.ref = "raw rows x int8";
@@ -652,6 +669,7 @@
         r.w8_vs_raw = wm > 0 ? dm / wm : 0;
       }
     }
+    if (!h8 && !aq2.empty()) r.ref += ", two planes";
     double em = 0, rm = 0, ee = 0, er = 0;
     const int rows_chk = std::min(T, 64);
     for (int mi = 0; mi < rows_chk; ++mi) {
@@ -682,6 +700,9 @@
         } else {
           for (int k = 0; k < Kp; ++k)
             s += wref[ci * Kp + k] * ((double)aq[(size_t)m * Kp + k] * asc[(size_t)(k / B) * Mp + m]);
+          if (!aq2.empty())  // (the second plane, tok2 holding its block scales here)
+            for (int k = 0; k < Kp; ++k)
+              s += wref[ci * Kp + k] * ((double)aq2[(size_t)m * Kp + k] * tok2[(size_t)(k / B) * Mp + m]);
         }
         const float g = got[(size_t)m * N + cols[ci]];
         em = std::max(em, std::isfinite(g) ? std::fabs((double)g - s) : INFINITY);

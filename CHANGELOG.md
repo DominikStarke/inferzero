@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
+
+- **gemm_check no longer reports false failures with Gemma 4 26B / 31B, Qwen3 dense and Qwen3-ASR.** These models
+  run each matmul on two int8 activation planes, the second holding what the first rounds away; gemm_check's
+  raw-rows and W8 references took the first plane alone, so every such row failed by about the second plane's size
+  (err 2e-3 to 7e-3 against the 1e-3 limit: 784 rows on a B50, every row on an A770, #125). They now take both
+  ("..., two planes"), as the H8R reference does since 2026-12-02. Qwen3-ASR 1.7B on the laptop: 1,222 not ok -> 0.
+- **No ERROR rows from small staging buffers.** A just-in-time case gets staging buffers of its own size, but the
+  engine's size check (2026-12-02) still saw the model's: every case larger than the model's own matrices of that
+  role stopped with "larger than the staging buffers" (440 rows on the B50 with Gemma 4 26B, #125). The check now
+  sees the case's buffers. The engine and its numbers are unchanged: both were gemm_check's own faults.
+
 ## 2026-12-03 (unreleased): resident decoded weights as large as memory allows, and always said
 
 - **runz keeps the decoded weights resident where they fit, as the server does.** Without `--budget` it no longer
