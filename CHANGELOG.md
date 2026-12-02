@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2 on Panther Lake
+
+- **Inkling 2's attention for new tokens runs in 32-lane sub-groups on Panther Lake iGPUs (Arc B390 and the other
+  Xe3 iGPUs)**, as their non-matrix kernels should: 4 values of each head a lane instead of 8. Other GPUs keep 16
+  lanes. Not bit-identical to the 16-lane form (the lanes' sums add in another order); against an f32 reference,
+  token by token over 2,048 generated tokens, the KL mean is 0.0063 either way and the top token agrees as often.
+  `ARC_INK_ATTN_DEC_SG=16` keeps 16 lanes there; `=32` asks for 32 elsewhere.
+
 ## 2026-12-02 (unreleased): two fixes from users' runs
 
 - **`gemm_check` no longer reports the SwiGLU-in-the-up-GEMM rows as errors with two-pass activations** (#117: 12 `not ok`
