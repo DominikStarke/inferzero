@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, split MoE attention by kv-head when the GPUs outnumber them** (`ARC_TP_ATT_KVSPLIT=1`, opt-in,
+  multi-GPU only; PR #112 by catduckgnaf). The 35B over 3 GPUs: the first 2 GPUs hold one kv-head each with its
+  q-heads, the third keeps one kv-head's shape and weights but skips the attention and adds zeros to the sum.
+  3 x Arc Pro B50, Linux, driver 26.40, Qwen3.6 35B-A3B UD-IQ4_XS, `--gpus 3`, main 5350391 against the PR rebased
+  on it, off and on alternated, a fresh process each:
+  - off: logits byte for byte equal to main's (`--dump-logits`, 480-token prompt, `--n 32`);
+  - KL against f32 (480 positions, near-ties < 0.08 left out), off / on: prompt 0.00397 / 0.00441, 98.5 / 98.7 %
+    same top token; decode 0.00431 / **0.00447**, 98.3 / **97.8 %** (455 of 465): under the 98 % rule, so off by
+    default;
+  - Ornith 1.5 35B-A3B Q4_K_M (earlier head): 0.00967 off, 0.00997 on; 97.2 / 97.4 %;
+  - 2 GPUs: no change (as many kv-heads as GPUs).
+
+  | Prompt | Off: prompt / generation / GiB per GPU | On |
+  |---|---|---|
+  | 4K, `--n 16` | 2,159-2,163 / 58.3-58.4 / 6.80 | 2,078-2,092 (-3.5 %) / 46.6-63.5 (noisy) / 6.52 |
+  | 64K, `--n 128` | 1,657-1,665 / 47.2-54.1 / 7.43 | **1,852 (+11 %) / 61.3-61.4 / 6.86** |
+
+  Not checked under `ARC_TP_SIM` on the laptop before merging (the user's call).
+
 - **2026-12-02, Inkling 2: two unused buffers no longer made** (`zero/engine_alloc.h` `lm_stream_alloc`: the
   layer-major residual stream `x_all_` not for Inkling, which never takes that path (`engine.h` forward); `msh_`, the
   shared expert's output, 64 bytes for Inkling, whose experts sum into `ink_mo_`; `zero/engine_slots.h`'s context

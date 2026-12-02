@@ -32,6 +32,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_EVSUM=1` | removed 2026-11-24 (#89) | the same idea on GPU events: it hung or failed on several drivers (two and four Pro B60s on Windows: the driver's abort at the first generated token; 2 x B70 on 26.40: a hang). Set, it says it was removed |
 | `ARC_TP_OVERLAP=1`, `ARC_TP_LM=1` | off | the prompt sums beside the next chunk's work; `LM`: a dense split model with resident weights runs its prompts layer by layer without the overlap (to measure the two apart) |
 | `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
+| `ARC_TP_ATT_KVSPLIT=1` | off | a MoE model's attention divided by kv-head over the first GPUs when there are more GPUs than kv-heads (the 35B over 3); the others skip it ("Mixture of experts") |
 | `ARC_TP_RG_GU=0` | on | a split MoE model's expert gate / up on `moe_rg`; `0`: per tile |
 | `ARC_TP_TIMEOUT=s` | 120 (5 to 3,600) | the failsafe's limit for a sum, counted again from each expert read from the SSD ("When a GPU hangs") |
 | `ARC_XRAM_GB=N` / `0` | up to 32 GiB per GPU, 128 GiB in all | experts kept in RAM ("Experts in RAM") |
@@ -406,6 +407,14 @@ file, cache tables).
   first token (cause not known, perhaps kernels compiling): its `tg64` says 13.0 tok/s against 101.6 without it. The
   4,264 tok/s over 4 of an earlier comment (2026-11-02) was a 4K prompt without the switch, so the default did not go
   down: at 16K it gives 3,442-3,535.
+- **Or by kv-head over the first GPUs (`ARC_TP_ATT_KVSPLIT=1`, 2026-12-02, opt-in, PR #112).** For more GPUs than
+  kv-heads where the q-head split does not fit, as the 35B over 3: the first GPUs take one kv-head each with its
+  q-heads (2 GPUs read half the K / V each where 3 read all of it); the rest keep one kv-head's shape, weights and
+  cache but skip the attention and add zeros to the sum (10 more sums per token). Where both fit, the q-head split
+  is used. 3 Pro B50s, 35B-A3B: 64K prompt +11 % (1,660 -> 1,852 tok/s), generation 47-54 -> 61 tok/s, 0.57 GiB less
+  per GPU; 4K prompt 3.5 % slower. Off it gives the same logits byte for byte. On: KL 0.0045, the same top token
+  97.8 % of the time (near-ties left out), under the 98 % rule: so it stays off. Worth it for long prompts over 3
+  GPUs.
 - **Off in a split model:** decode + GEMM for prompt experts (it decodes every expert of a layer; moe_rg runs the
   prompt chunks instead, the same results bit for bit on one GPU), and the cached / missing split of a token's
   experts (ARC_XSPLIT): with experts missing it gave run-to-run differences in a split model, see QUEUE F30.

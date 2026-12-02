@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): the 35B's attention over 3 GPUs
+
+- **`ARC_TP_ATT_KVSPLIT=1` (opt-in): a MoE model's attention split by kv-head when there are more GPUs than
+  kv-heads**, as the 35B-A3B over 3: two GPUs do the attention, one kv-head each, and the third skips it. On 3 Arc
+  Pro B50s: a 64K prompt 11 % faster, generation after it faster, 0.57 GiB less per GPU; a 4K prompt 3.5 % slower. It
+  stays off by default: the same top token as the f32 reference 97.8 % of the time, just under the 98 % the rule
+  asks. Off, the answers are the same bit for bit. By catduckgnaf (PR #112).
+
 ## 2026-12-02 (unreleased): Inkling 2's buffers
 
 - **Inkling 2 takes less GPU memory for its working buffers** (0.05-0.21 GiB, more with a long context and a big
