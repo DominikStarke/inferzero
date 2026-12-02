@@ -10,7 +10,7 @@
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (-Depth): generation after long prompts, the prompt's speed at their length.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model <a.gguf>[,<b.gguf>] [-Device N]
-#       [-Out <file>] [-Quick] [-Depth] [-Full] [-SelfTest]
+#       [-Out <file>] [-Quick] [-Depth] [-Full] [-StepLimit S] [-SelfTest]
 # -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. Measured on a Core Ultra 5 125H:
 # the 4B with -Quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models (one load a set).
 # -Full: step S also over the tuner's forms (bench\gpu_sweep.ps1's lists, one value a run): for fitting kernels, many
@@ -18,6 +18,9 @@
 # -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in F,
 # less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
 # per-step times show the slope over depth); ~10-30 more minutes a model. Off with -Quick.
+# -StepLimit S: a run that has not ended after S seconds is a hang, stopped by gpu_guard (default 600; it was 1,800, and
+# one hung set of an Iris Xe's spill scan waited it out twice, #130). The depth runs keep their own limits (by length),
+# the memory step's server its 900 s.
 # -SelfTest: the name hiding over fixed sample lines, no GPU run; exit 1 on any line that does not come out as expected.
 # bench/contrib_kit.sh is the same for Linux; the two must stay the same (change both together). Every GPU run goes
 # through bench\gpu_guard.ps1. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -35,6 +38,7 @@ param(
   [switch]$Quick,
   [switch]$Depth,
   [switch]$Full,
+  [int]$StepLimit = 600,
   [switch]$SelfTest
 )
 $ErrorActionPreference = "Stop"
@@ -165,6 +169,22 @@ if ($SelfTest) {
   $oks = ($short.Count -eq 1) -and ($o3 -ceq "Driver D jo on <host>")
   if (-not $oks) { $bad++ }
   Write-Host "$(if ($oks) { 'ok   ' } else { 'WRONG' }) short user name: $o3 ($($short.Count) pair)"
+  # (step S's sets: only those that apply to the model's words and the PC's kind, the others said with a reason.
+  #  Get-SpillSets is defined further down: taken from this file's syntax tree)
+  $ast = [Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
+  $fd = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Get-SpillSets" }, $true)
+  . ([scriptblock]::Create($fd.Extent.Text))
+  $root = Split-Path $PSScriptRoot -Parent
+  foreach ($c in @(@{ what = "the 125H's 4B (dense h8 mtp)"; a = "PCI id 0x7d55`nplatform `"Intel(R) OpenCL Graphics (integrated)`"`nmodel words: dense h8 mtp"
+                       in = @("defaults", "ARC_BATCH=0"); out = @("ARC_XCPU", "ARC_FN_PRECISE", "ARC_TP_P2P", "ARC_XBUF") },
+                   @{ what = "a B60's 35B (moe moe_std)"; a = "PCI id 0xe211`nmodel words: moe moe_std"
+                       in = @("defaults", "ARC_XCPU=0"); out = @("ARC_H8", "ARC_GEMV_GU", "ARC_FN_PRECISE", "ARC_MTP_VOCAB") })) {
+    $gs = Get-SpillSets $c.a
+    $miss = @($c.in | Where-Object { -not $gs.sets.Contains($_) }) + @($c.out | Where-Object { -not $gs.skipped.Contains($_) })
+    $okw = $miss.Count -eq 0
+    if (-not $okw) { $bad++ }
+    Write-Host "$(if ($okw) { 'ok   ' } else { 'WRONG' }) step S's sets, $($c.what): $($gs.sets.Count) sets, $($gs.skipped.Count) skipped$(if (-not $okw) { "; not as expected: $($miss -join ', ')" })"
+  }
   Write-Host "self-test: $(if ($bad) { "$bad WRONG" } else { 'all ok' })"
   if ($bad) { exit 1 }
   return
@@ -234,7 +254,7 @@ function Invoke-Proof([string]$m) {
                    @{ id = "short"; a = @("--tokens", "1,2,3,4", "--n", "16") })) {
     $dump = Join-Path $tmp "logits-$($k.id).bin"
     Remove-Item $dump -ErrorAction SilentlyContinue
-    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m @($k.a) --dump-logits $dump 2>&1 | Out-String
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $StepLimit -- $runz $m @($k.a) --dump-logits $dump 2>&1 | Out-String
     $code = $LASTEXITCODE
     $gen = $(if ($o -match "generation: (\d+) tokens") { $Matches[1] } else { "?" })
     if ($code -eq 0 -and (Test-Path -LiteralPath $dump)) {
@@ -253,7 +273,7 @@ function Invoke-Proof([string]$m) {
   if (-not (Test-Path -LiteralPath $gc)) { Add-Line "gemm_check: not in bin\ (a package before 2026-12-01: build it, .\build.ps1 tools\gemm_check.cpp)" }
   else {
     $tsv = Join-Path $tmp "gemm_check.tsv"
-    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $gc --model $m --quick --out $tsv 2>&1 | Out-String
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $StepLimit -- $gc --model $m --quick --out $tsv 2>&1 | Out-String
     $code = $LASTEXITCODE
     foreach ($l in ($o -split "`r?`n")) { if ($l -match "^(gemm_check:|error:)") { Add-Line $l.TrimEnd() } }
     if (Test-Path -LiteralPath $tsv) {
@@ -300,11 +320,26 @@ function Get-SpillSets([string]$aOut) {
   $ot = Join-Path $root "scripts\options.tsv"
   if (Test-Path -LiteralPath $ot) { $opts = @(Import-Csv $ot -Delimiter "`t" -Encoding UTF8) }
   $idName = @{}
+  $skipped = [ordered]@{}  # (a set left out -> why: said in the file)
+  # (which options apply, as the launcher greys them (scripts\launcher-switches.ps1, Get-SwReason): the model's words
+  #  that runz printed in step A ("model words: dense h8 mtp"), this PC's kind, one GPU; without the words, the PC's
+  #  kind alone as before)
+  $words = @()
+  $mw = [regex]::Match("$aOut", '(?m)^model words: (.+?)\r?$')
+  if ($mw.Success) { $words = @($mw.Groups[1].Value -split ' ' | Where-Object { $_ }) }
+  $swOk = $false
+  try { . (Join-Path $root "scripts\launcher-switches.ps1"); $swOk = $words.Count -gt 0 } catch {}
+  $st = @{ words = $words; pc = $pc; gpus = 1; drafting = ($words -contains "mtp"); choice = @{} }
   foreach ($o in $opts) {
     if ($o.kind -ne "env" -or "$($o.on)".StartsWith("<") -or $o.name -notmatch '^ARC_') { continue }
     $idName[$o.id] = $o
-    $pw = @("$($o.applies)" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $pcWords -contains $_ })
-    if ($pc.Count -and $pw.Count -and -not @($pw | Where-Object { $pc -contains $_ }).Count) { continue }
+    if ($swOk) {
+      $why = Get-SwReason $opts $o $st
+      if ($why) { $skipped[$o.name] = $why; continue }
+    } else {
+      $pw = @("$($o.applies)" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $pcWords -contains $_ })
+      if ($pc.Count -and $pw.Count -and -not @($pw | Where-Object { $pc -contains $_ }).Count) { $skipped[$o.name] = "needs " + ($pw -join " or "); continue }
+    }
     $d = "$($o.default)".Trim()
     $vals = $(if ($d -match '^off\b') { @($o.on) } elseif ($d -match '^on\b' -and $d -notmatch '^on\s*:') { @($o.off) } else { @($o.on, $o.off) })
     foreach ($v in $vals) { if ("$v" -ne "") { $sets["$($o.name)=$v"] = @{ $o.name = "$v" } } }
@@ -313,13 +348,18 @@ function Get-SpillSets([string]$aOut) {
   if (Test-Path -LiteralPath $bt) {
     foreach ($b in @(Import-Csv $bt -Delimiter "`t" -Encoding UTF8)) {
       $bw = @("$($b.pc)" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne "-" })
-      if (@($bw | Where-Object { $pc -notcontains $_ }).Count) { continue }
+      if (@($bw | Where-Object { $pc -notcontains $_ }).Count) { $skipped["best $($b.id)"] = "for " + ($bw -join " + "); continue }
       $e = @{}
+      $no = ""
       foreach ($t in @("$($b.settings)" -split '[;, ]+' | Where-Object { $_ })) {
         $k, $v = $t -split '=', 2
-        if ($k -eq "Opt" -and $idName.ContainsKey($v)) { $e[$idName[$v].name] = "$($idName[$v].on)" }
+        if ($k -eq "Opt" -and $idName.ContainsKey($v)) {
+          $e[$idName[$v].name] = "$($idName[$v].on)"
+          if ($skipped.Contains($idName[$v].name)) { $no = "its $($idName[$v].name): $($skipped[$idName[$v].name])" }
+        }
         elseif ($k -eq "Npu" -and $v -eq "on") { $e["ARC_NPU"] = "1" }  # (the launcher's -Npu: serverz --npu on, ARC_NPU=1)
       }
+      if ($no) { $skipped["best $($b.id)"] = $no; continue }
       if ($e.Count) { $sets["best $($b.id)"] = $e }
     }
   }
@@ -337,13 +377,15 @@ function Get-SpillSets([string]$aOut) {
       }
     }
   }
-  return @{ sets = $sets; pc = $pc; src = $src }
+  return @{ sets = $sets; pc = $pc; src = $src; skipped = $skipped; words = $words }
 }
 function Invoke-SpillScan([string]$m, [string]$aOut) {
   Add-Line ""
   $g = Get-SpillSets $aOut
   $sets = $g.sets
   Add-Line "## S. spill scan (runz --spill-scan once a switch set; this PC: $(if ($g.pc.Count) { $g.pc -join ' ' } else { 'kind not known' })$(if ($g.src) { " (from $($g.src))" }); $($sets.Count) sets$(if ($Full) { ', -Full' }))"
+  Add-Line "model words: $(if ($g.words.Count) { $g.words -join ' ' } else { "not known (no 'model words' line from runz): the sets by the PC's kind alone" })"
+  foreach ($k in $g.skipped.Keys) { Add-Line "skipped: $k ($($g.skipped[$k]))" }
   $forms = @{}  # (kernel|options -> spill, private, the sets)
   $eap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
@@ -355,7 +397,7 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
     # (@(...) around it: a one-element array from $(if) comes out a string, and a splatted string broke gpu_guard's
     #  arguments: the defaults' run failed, "the value of argument name is not valid", 2026-12-01)
     $sa = @(if ($s -eq "defaults") { "--spill-scan" } else { "--spill-scan", "--spill-depth", "0" })
-    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m @sa 2>&1 | Out-String
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $StepLimit -- $runz $m @sa 2>&1 | Out-String
     $code = $LASTEXITCODE
     $sum = [regex]::Match($o, '(?m)^spill-scan: (\d+ kernel forms .*?)\r?$')
     if ($code -ne 0 -or -not $sum.Success) {
@@ -363,7 +405,7 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
       #  slot, so the card's forms are still had; the Researcher's review)
       Add-Line "set $s : the scan failed (exit code $code); again without the depth pass and the second slot"
       foreach ($l in (($o -split "`r?`n") | Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-Object -Last 4)) { Add-Line "  $($l.TrimEnd())" }
-      $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS 1800 -- $runz $m --spill-scan --spill-depth 0 --spill-no-batch 2>&1 | Out-String
+      $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $StepLimit -- $runz $m --spill-scan --spill-depth 0 --spill-no-batch 2>&1 | Out-String
       $code = $LASTEXITCODE
       $sum = [regex]::Match($o, '(?m)^spill-scan: (\d+ kernel forms .*?)\r?$')
       if ($code -eq 0 -and $sum.Success) { Add-Line "set $s : depth pass / batched slots not reached: memory (the first run failed)" }
@@ -393,7 +435,8 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
   }
 }
 # one runz run through gpu_guard: its lines matching $keep go into the file under a heading
-function Invoke-Step([string]$title, [string]$m, [string[]]$a, [hashtable]$envs, [string]$keep, [int]$t = 1800) {
+function Invoke-Step([string]$title, [string]$m, [string[]]$a, [hashtable]$envs, [string]$keep, [int]$t = 0) {
+  if ($t -le 0) { $t = $StepLimit }  # (-StepLimit: a hung run ends after it; the depth runs pass their own)
   Add-Line ""
   Add-Line "## $title"
   foreach ($e in $envs.Keys) { Set-Item "Env:$e" $envs[$e] }
@@ -450,6 +493,7 @@ try {
   } catch { Add-Line "(no system information: $($_.Exception.Message))" }
   Add-Line "device: $(if ($Device) { "ZE_AFFINITY_MASK=$Device" } else { 'the default' })"
   Add-Line "switches cleared for the runs: $(if ($saved.Count) { (@($saved.Keys | Sort-Object) -join ' ') } else { '-' })"
+  Add-Line "step limit: $StepLimit s (a run longer is taken for a hang and stopped; the depth runs have their own)"
   if ($rtVars.Count) { Add-Line "warning: driver / runtime variables set (kept for the runs): $($rtVars -join ' ')" }
   $runs = $(if ($Quick) { 1 } else { 2 })
   foreach ($m in $Model) {
@@ -457,7 +501,7 @@ try {
     Add-Line "# model: $([IO.Path]::GetFileName($m)) ($([math]::Round((Get-Item -LiteralPath $m).Length / 1GB, 2)) GB)"
     # A: the plan log and the start lines (gemm-plan anywhere in a line: a glued fragment must not hide one)
     $script:StepOut = ""
-    Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:)"
+    Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:|^model words:)"
     $aOut = $script:StepOut
     # P: the proof (the logits' hashes, gemm_check --quick)
     Invoke-Proof $m

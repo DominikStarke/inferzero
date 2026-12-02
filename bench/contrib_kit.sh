@@ -11,7 +11,7 @@
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
 #   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
-#       [--self-test]
+#       [--step-limit S] [--self-test]
 # --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. Measured on a Core Ultra 5
 # 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models
 # (one load a set).
@@ -20,6 +20,9 @@
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
 # F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
 # per-step times show the slope over depth); ~10-30 more minutes a model. Off with --quick.
+# --step-limit S: a run that has not ended after S seconds is a hang, stopped by gpu_guard (default 600; it was 1,800,
+# and one hung set of an Iris Xe's spill scan waited it out twice, #130). The depth runs keep their own limits (by
+# length), the memory step's server its 900 s.
 # --self-test: the name hiding over fixed sample lines, no GPU run; exit 1 on any line not as expected.
 # bench/contrib_kit.ps1 is the same for Windows; the two must stay the same (change both together). Every GPU run goes
 # through bench/gpu_guard.sh. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -33,7 +36,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0 STEP_LIMIT=600
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
@@ -42,8 +45,9 @@ while [ $# -gt 0 ]; do
     --quick) QUICK=1; shift;;
     --depth) DEPTH=1; shift;;
     --full) FULL=1; shift;;
+    --step-limit) STEP_LIMIT=$2; shift 2;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--self-test])" >&2; exit 1;;
+    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--step-limit S] [--self-test])" >&2; exit 1;;
   esac
 done
 TMP=$(mktemp -d)
@@ -152,6 +156,16 @@ if [ $SELFTEST = 1 ]; then
   # (a user name under 3 characters is left, and only it: the host is still hidden, no letter replaced)
   build_hide "$HIDE_SED" "" "" "" "" "jo" "DESKTOP-AB1" ""
   check "Driver D jo on DESKTOP-AB1" "Driver D jo on <host>"
+  # (step S's sets by the launcher's rules, as the .ps1's self-test: the function is further down, read from this file)
+  eval "$(sed -n '/^spill_sets() {/,/^}/p' "$0")"
+  for case in "igpu-xe-lpg|dense mtp h8|a 125H's 4B|8|13" "b-series|moe moe_std|a B60's 35B|9|15"; do
+    IFS='|' read -r cp cw cn cs ck <<< "$case"
+    all=$(FULL=0 spill_sets "$cp" "$cw")
+    ns=$(printf '%s\n' "$all" | grep -v '^#skip' | awk -F'\t' '!seen[$1]++' | grep -c .)
+    nk=$(printf '%s\n' "$all" | grep '^#skip' | awk -F'\t' '!seen[$2]++' | grep -c .)
+    if [ "$ns" = "$cs" ] && [ "$nk" = "$ck" ]; then echo "ok    step S's sets, $cn ($cw): $ns sets, $nk skipped"
+    else bad=$((bad + 1)); echo "WRONG step S's sets, $cn ($cw): $ns sets, $nk skipped (expected $cs, $ck)"; fi
+  done
   if [ $bad = 0 ]; then echo "self-test: all ok"; else echo "self-test: $bad WRONG"; exit 1; fi
   exit 0
 fi
@@ -206,10 +220,10 @@ stop_server() {  # GPID: only the serverz this kit's gpu_guard started (by proce
 }
 
 step() {  # TITLE KEEP_REGEX ENV(k=v, or -) ARGS...: one runz run through gpu_guard, its lines matching KEEP
-  # (STEP_TIMEOUT: the run's time limit in seconds, default 1800; the depth runs set it by their length)
+  # (STEP_TIMEOUT: the run's time limit in seconds, default --step-limit (600); the depth runs set it by their length)
   local title="$1" keep="$2" envs="$3"; shift 3
   local m="$1"; shift
-  local t="${STEP_TIMEOUT:-1800}"
+  local t="${STEP_TIMEOUT:-$STEP_LIMIT}"
   add ""
   add "## $title"
   local o code
@@ -243,9 +257,9 @@ proof() {  # MODEL
     dump="$TMP/logits-$id.bin"
     rm -f "$dump"
     if [ $id = base ]; then
-      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --text-file "$ROOT/tests/gemm_golden_prompt.txt" --chunk 512 --n 16 --dump-logits "$dump" 2>&1); code=$?
+      o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --text-file "$ROOT/tests/gemm_golden_prompt.txt" --chunk 512 --n 16 --dump-logits "$dump" 2>&1); code=$?
     else
-      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --tokens 1,2,3,4 --n 16 --dump-logits "$dump" 2>&1); code=$?
+      o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --tokens 1,2,3,4 --n 16 --dump-logits "$dump" 2>&1); code=$?
     fi
     gen=$(printf '%s\n' "$o" | sed -n -E 's/.*generation: ([0-9]+) tokens.*/\1/p' | head -1)
     if [ $code -eq 0 ] && [ -f "$dump" ]; then
@@ -257,7 +271,7 @@ proof() {  # MODEL
   done
   if [ ! -x "$gc" ]; then add "gemm_check: not in bin/ (a package before 2026-12-01: build it, ./build.sh gemm_check)"; return 0; fi
   tsv="$TMP/gemm_check.tsv"
-  o=$(bash "$GUARD" --timeout 1800 -- "$gc" --model "$m" --quick --out "$tsv" 2>&1); code=$?
+  o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$gc" --model "$m" --quick --out "$tsv" 2>&1); code=$?
   while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -E '^(gemm_check:|error:)')
   if [ -f "$tsv" ]; then
     # (the cases FAIL or ERROR, and a pair of forms that "differs" (recorded, not failed), with the header that names
@@ -286,20 +300,49 @@ proof() {  # MODEL
 # kind (zero-launcher.sh's sw_pc_kinds, as the launcher reads it) at its other value (both when the engine picks it);
 # best-setups.tsv's rows for this PC's kind; with --full the tuner's forms too (bench/gpu_sweep.sh's lists, one value a
 # run: for fitting kernels, not a merge gate). The forms that spill, merged over the sets, with the sets that made them
-spill_sets() {  # PC_WORDS: one line a set, NAME<TAB>ENV (k=v ..., or - for the defaults)
+# Which options apply, as the launcher greys them (zero-launcher.sh's sw_reason, the .ps1 kit's Get-SwReason): the
+# model's words runz printed in step A ("model words: dense h8 mtp"), this PC's kind, one GPU, an option's needs: and
+# not: by the defaults (needs:mtp: a model with MTP). Without the words, the PC's kind alone as before. A set left out
+# is a line "#skip<TAB>NAME<TAB>why"
+spill_sets() {  # PC_WORDS MODEL_WORDS: one line a set, NAME<TAB>ENV (k=v ..., or - for the defaults)
   printf 'defaults\t-\n'
-  awk -F'\t' -v pc=" $1 " '
-    FNR == 1 { for (i = 1; i <= NF; i++) c[FILENAME, $i] = i; next }
+  awk -F'\t' -v pc=" $1 " -v mw=" $2 " '
+    function or_join(arr, k,   s, i) { s = arr[1]; for (i = 2; i <= k; i++) s = s (i == k ? " or " : ", ") arr[i]; return s }
+    function opt_def(d) { sub(/^ +/, "", d); if (d ~ /^off([^A-Za-z0-9_]|$)/) return "off"; if (d ~ /^on([^A-Za-z0-9_]|$)/ && d !~ /^on *:/) return "on"; return "auto" }
+    BEGIN {
+      MN["dense"] = "dense models"; MN["moe"] = "MoE models"; MN["moe_std"] = "standard MoE models"; MN["qsa"] = "QSA models"
+      MN["flashnext"] = "Flash Next"; MN["mtp"] = "models with MTP"; MN["h8"] = "dense Qwen3.5 / 3.8 models"
+      PN["b-series"] = "Arc B-series"; PN["alchemist"] = "Arc A-series"; PN["igpu-140t"] = "Arc 140T"
+      PN["igpu-xe2"] = "Lunar Lake / Panther Lake"; PN["igpu-xe-lpg"] = "Meteor Lake / Arrow Lake-S"; PN["igpu-xe-lp"] = "Iris Xe / UHD"
+      known = mw != "  "
+    }
+    FNR == 1 { pass[FILENAME]++; for (i = 1; i <= NF; i++) c[FILENAME, $i] = i; next }
+    FILENAME ~ /options\.tsv$/ && pass[FILENAME] == 1 { def[$c[FILENAME, "id"]] = opt_def($c[FILENAME, "default"]); tit[$c[FILENAME, "id"]] = $c[FILENAME, "title"]; next }
     FILENAME ~ /options\.tsv$/ {
       kind = $c[FILENAME, "kind"]; name = $c[FILENAME, "name"]; on = $c[FILENAME, "on"]; off = $c[FILENAME, "off"]
       if (kind != "env" || name !~ /^ARC_/ || substr(on, 1, 1) == "<") next
       oname[$c[FILENAME, "id"]] = name; oon[$c[FILENAME, "id"]] = on
-      n = split($c[FILENAME, "applies"], a, ";"); pw = 0; hit = 0
+      n = split($c[FILENAME, "applies"], a, ";"); pw = 0; hit = 0; nm = 0; mhit = 0; npn = 0; multi = 0; raw = ""
       for (i = 1; i <= n; i++) {
         w = a[i]; gsub(/^ +| +$/, "", w)
-        if (w ~ /^(b-series|alchemist|igpu-140t|igpu-xe2|igpu-xe-lpg|igpu-xe-lp|multi-gpu)$/) { pw++; if (index(pc, " " w " ")) hit = 1 }
+        if (w in MN) { mnames[++nm] = MN[w]; if (index(mw, " " w " ")) mhit = 1 }
+        if (w in PN) pnames[++npn] = PN[w]
+        if (w == "multi-gpu") multi = 1
+        if (w ~ /^(b-series|alchemist|igpu-140t|igpu-xe2|igpu-xe-lpg|igpu-xe-lp|multi-gpu)$/) { pw++; raw = raw (raw ? " or " : "") w; if (index(pc, " " w " ")) hit = 1 }
       }
-      if (pc != "  " && pw && !hit) next
+      why = ""
+      nr = split($c[FILENAME, "relates"], r, ";")
+      for (i = 1; i <= nr; i++) { gsub(/^ +| +$/, "", r[i]); if (r[i] == "needs:gpus2") multi = 1 }
+      if (!known) {
+        if (pc != "  " && pw && !hit) why = "needs " raw
+      } else if (nm && !mhit) why = "for " or_join(mnames, nm) " only"
+      else if (pc != "  " && npn && !hit) why = "needs " or_join(pnames, npn)
+      else if (multi) why = index(pc, " multi-gpu ") ? "choose a Multi-GPU split first" : "needs 2 or more GPUs"
+      else {
+        for (i = 1; i <= nr && why == ""; i++) if (r[i] ~ /^not:/) { x = substr(r[i], 5); if ((x == "mtp" ? (index(mw, " mtp ") ? "on" : "off") : def[x]) == "on") why = "not with " (x == "mtp" ? "Drafting" : tit[x]) }
+        for (i = 1; i <= nr && why == ""; i++) if (r[i] ~ /^needs:/) { x = substr(r[i], 7); if (x != "gpus2" && (x == "mtp" ? (index(mw, " mtp ") ? "on" : "off") : def[x]) == "off") why = "turn " (x == "mtp" ? "Drafting" : tit[x]) " on first" }
+      }
+      if (why != "") { skip[name] = why; printf "#skip\t%s\t%s\n", name, why; next }
       d = $c[FILENAME, "default"]; sub(/^ +/, "", d)
       if (d ~ /^off([^A-Za-z0-9_]|$)/) v = on
       else if (d ~ /^on([^A-Za-z0-9_]|$)/ && d !~ /^on *:/) v = off
@@ -310,17 +353,19 @@ spill_sets() {  # PC_WORDS: one line a set, NAME<TAB>ENV (k=v ..., or - for the 
     }
     FILENAME ~ /best-setups\.tsv$/ {
       if ($0 ~ /^#/) next
-      n = split($c[FILENAME, "pc"], a, ";"); ok = 1
-      for (i = 1; i <= n; i++) { w = a[i]; gsub(/^ +| +$/, "", w); if (w != "" && w != "-" && !index(pc, " " w " ")) ok = 0 }
-      if (!ok) next
-      n = split($c[FILENAME, "settings"], s, /[;, ]+/); e = ""
+      n = split($c[FILENAME, "pc"], a, ";"); ok = 1; pl = ""
+      for (i = 1; i <= n; i++) { w = a[i]; gsub(/^ +| +$/, "", w); if (w != "" && w != "-") { pl = pl (pl ? " + " : "") w; if (!index(pc, " " w " ")) ok = 0 } }
+      if (!ok) { printf "#skip\tbest %s\tfor %s\n", $c[FILENAME, "id"], pl; next }
+      n = split($c[FILENAME, "settings"], s, /[;, ]+/); e = ""; bwhy = ""
       for (i = 1; i <= n; i++) {
         split(s[i], kv, "=")
+        if (kv[1] == "Opt" && (kv[2] in oname) && (oname[kv[2]] in skip)) bwhy = "its " oname[kv[2]] ": " skip[oname[kv[2]]]
         if (kv[1] == "Opt" && (kv[2] in oname)) e = e (e ? " " : "") oname[kv[2]] "=" oon[kv[2]]
         else if (kv[1] == "Npu" && kv[2] == "on") e = e (e ? " " : "") "ARC_NPU=1"   # (the launcher -Npu: serverz --npu on)
       }
-      if (e != "") printf "best %s\t%s\n", $c[FILENAME, "id"], e
-    }' "$ROOT/scripts/options.tsv" "$ROOT/scripts/best-setups.tsv" 2>/dev/null
+      if (bwhy != "") printf "#skip\tbest %s\t%s\n", $c[FILENAME, "id"], bwhy
+      else if (e != "") printf "best %s\t%s\n", $c[FILENAME, "id"], e
+    }' "$ROOT/scripts/options.tsv" "$ROOT/scripts/options.tsv" "$ROOT/scripts/best-setups.tsv" 2>/dev/null
   if [ "$FULL" = 1 ] && [ -f "$ROOT/bench/gpu_sweep.sh" ]; then
     grep -oE '"ARC_[A-Z0-9_]+\|[0-9 ]+\|' "$ROOT/bench/gpu_sweep.sh" | tr -d '"' | while IFS='|' read -r n vals _; do
       for v in $vals; do printf '%s=%s\t%s=%s\n' "$n" "$v" "$n" "$v"; done
@@ -350,20 +395,28 @@ pc_kind() {  # A_OUTPUT: the kind of the GPU the runs use, then after a tab wher
 spill_scan() {  # MODEL
   local m="$1" pc src sets n name envs o code sa sum forms="$TMP/spill-forms.tsv"
   IFS=$'\t' read -r pc src <<< "$(pc_kind "${A_OUT:-}")"
-  sets=$(spill_sets "$pc" | awk -F'\t' '!seen[$1]++')
+  local mw all skips
+  mw=$(printf '%s\n' "${A_OUT:-}" | sed -n 's/^model words: *//p' | head -1)
+  all=$(spill_sets "$pc" "$mw")
+  sets=$(printf '%s\n' "$all" | grep -v '^#skip' | awk -F'\t' '!seen[$1]++')
+  skips=$(printf '%s\n' "$all" | grep '^#skip' | awk -F'\t' '!seen[$2]++')
   n=$(printf '%s\n' "$sets" | grep -c .)
   add ""
   add "## S. spill scan (runz --spill-scan once a switch set; this PC: ${pc:-kind not known} (from $src); $n sets$([ "$FULL" = 1 ] && printf ', --full'))"
+  add "model words: ${mw:-not known (the sets by the GPU kind alone)}"
+  while IFS=$'\t' read -r _ name why; do
+    [ -n "$name" ] && add "skipped: $name ($why)"
+  done <<< "$skips"
   : > "$forms"
   while IFS=$'\t' read -r name envs; do
     [ -n "$name" ] || continue
     # (the depth pass, the forms past 16K, with the defaults only: a switch set's run is the load and the short passes)
     if [ "$name" = defaults ]; then sa=(--spill-scan); else sa=(--spill-scan --spill-depth 0); fi
     if [ "$envs" = - ]; then
-      o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
+      o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
     else
       # shellcheck disable=SC2086
-      o=$(env $envs bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
+      o=$(env $envs bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
     fi
     sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
     if [ $code -ne 0 ] || [ -z "$sum" ]; then
@@ -372,10 +425,10 @@ spill_scan() {  # MODEL
       add "set $name : the scan failed (exit code $code); again without the depth pass and the second slot"
       while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | grep -v '^[[:space:]]*$' | tail -4)
       if [ "$envs" = - ]; then
-        o=$(bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+        o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
       else
         # shellcheck disable=SC2086
-        o=$(env $envs bash "$GUARD" --timeout 1800 -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+        o=$(env $envs bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
       fi
       sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
       [ $code -eq 0 ] && [ -n "$sum" ] && add "set $name : depth pass / batched slots not reached: memory (the first run failed)"
@@ -425,6 +478,7 @@ RT=$( { dpkg-query -W -f='${Package} ${Version}\n' intel-opencl-icd libze-intel-
 if [ -n "$RT" ]; then while IFS= read -r l; do add "runtime: $l"; done <<< "$RT"; else add "runtime: (no package versions found)"; fi
 if [ -n "$DEVICE" ]; then add "device: ZE_AFFINITY_MASK=$DEVICE"; else add "device: the default"; fi
 add "switches cleared for the runs: ${CLEARED:--}"
+add "step limit: $STEP_LIMIT s (a run longer is taken for a hang and stopped; the depth runs have their own)"
 [ -n "$RTVARS" ] && add "warning: driver / runtime variables set (kept for the runs): $RTVARS"
 RUNS=2; [ $QUICK = 1 ] && RUNS=1
 for m in "${MODEL_LIST[@]}"; do

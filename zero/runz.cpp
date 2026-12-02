@@ -971,6 +971,18 @@ static int run_main(int argc, char** argv) {
   printf("loaded: %d layers, n_embd %d, vocab %d | GPU buffers %.2f GiB | W8 %s | chunk %d | ctx %d | load %.0f ms\n",
          eng.hp.n_layer, eng.hp.n_embd, eng.hp.n_vocab, eng.gpu_bytes / 1073741824.0,
          eng.w8_resident ? "resident" : "just-in-time", eng.max_chunk, eng.ctx, eng.load_ms);
+  {  // (the model's words for scripts/options.tsv's applies column, as serverz --list-models gives them (model_words,
+     //  tools/server_catalog.h): bench/contrib_kit's spill scan takes only the switch sets that apply to this model)
+    const std::string& ar = eng.hp.arch;
+    const bool moe = eng.hp.moe;
+    std::string w = moe ? "moe" : "dense";
+    if (moe && ar == "qwen35moe") w += " moe_std";
+    if (eng.hp.qsa_heads > 0) w += " qsa";
+    if (ar == "qwen4exp") w += " flashnext";
+    if (eng.has_mtp) w += " mtp";
+    if (!moe && ar == "qwen35") w += " h8";
+    printf("model words: %s\n", w.c_str());
+  }
   {  // (more GPU memory than the share less the driver's part: Windows pages GPU memory and everything slows down many
      //  times over, Qwen3.8 27B with a 131K context on the laptop's 16.5 GiB share: 16.5 GiB used, prompt 8.6 instead of
      //  ~120 tok/s. The server's --ctx auto stays inside; runz takes the context it is given)
