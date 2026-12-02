@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-02 (unreleased): `runz --bench-pp` with a short generation
+
+- **`runz <model> --bench-pp N --n 16` (or fewer tokens) no longer stops with "context overflow"** on the first run
+  after a build. Its warm-up of the generation kernels started where the prompt warm-up had left off, past the
+  context sized for the prompt and the tokens. Any model (#125 found it on Gemma 4; the 4B shows it too). Later runs,
+  with the kernels' warm-up marker in place, were not affected.
+
 ## 2026-12-02 (unreleased): Flash Next's attention without spills on Meteor Lake and Arrow Lake
 
 - **On Xe-LPG iGPUs, Flash Next's precise-mode attention no longer spills registers.** Each sub-group of `attn_fa`
