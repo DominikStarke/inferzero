@@ -43,6 +43,10 @@ lines, 50 kernel and GPU pairs. What it shows:
   ARL-S. Flash Next takes it in its precise mode, and any Qwen model with `--attn-f32`. `ARC_ATTN_FA_DEFS=-DFA_U1`
   (2026-12-02, opt-in) runs its score and P.V loops one step at a time instead of two, with the same results bit for
   bit; ocloc 26.40 gives it 0 scratch messages on mtl-h, arl-s and dg2-g10, against 121-125 for the default.
+  Flash Next's own forms (`-DFA_QSA`, and `-DFA_QSA_SPLIT` for generation) spill on the laptop too: 3,296 / 3,456
+  bytes, 2,272 / 2,592 with `-DFA_U1`. Since 2026-12-02 Xe-LPG iGPUs hold 2 q heads a sub-group instead of 4
+  (`zero/xe2/engine_xe2.h` `xe2_fa_gq_cap`): 0 bytes in every form, the same logits bit for bit, the same speed.
+  `ARC_ATTN_FA_GQ=n` sets the cap on any GPU, for the A750's, 140T's and other kinds' scans.
 - **Gemma 4's global layers on the 140T (Windows):** `attn_fa_gh -DHD=512 -DHPG=8 -DFS=8 -DGR=2` 672 bytes. Two
   switches that already exist give the same results bit for bit with fewer output floats a lane: `ARC_FA_GR=1` (one
   query row a work-group) and `ARC_FA_HL=4` (4 of the 8 q heads a work-group). ocloc 26.40 arl-h: 0 for both, 91

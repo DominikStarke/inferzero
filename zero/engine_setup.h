@@ -380,6 +380,13 @@
     const char* e = getenv("ARC_ATTN_FA_DEFS");
     return e ? std::string(" ") + e : std::string();
   }
+  // (attn_fa's q heads per sub-group: the largest that divides the kv head's, up to a cap per GPU kind (4; 2 on Xe-LPG
+  //  iGPUs: zero/xe2/engine_xe2.h xe2_fa_gq_cap) or ARC_ATTN_FA_GQ=n; each head's arithmetic unchanged, so the same
+  //  results bit for bit)
+  int fa_gq() const {
+    const char* e = getenv("ARC_ATTN_FA_GQ");
+    return gq_div(hp.n_head / hp.n_head_kv, e && atoi(e) > 0 ? atoi(e) : xe2_fa_gq_cap());
+  }
   // the largest number of q heads <= cap that divides hpg: a sub-group of the attention kernels holds GQ consecutive
   // q heads and reads the kv head of the first (hpg 5 with GQ 4 gave heads 5-7 kv head 0)
   static int gq_div(int hpg, int cap) {

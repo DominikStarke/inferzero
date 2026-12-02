@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `attn_fa` at 2 q heads a sub-group on Xe-LPG iGPUs** (`zero/xe2/engine_xe2.h` `xe2_fa_gq_cap`: 2 where
+  `zrt::xe_lpg()` without XMX, else 4; `zero/engine_setup.h` `fa_gq()` for `k_attn_`, its launch and the QSA forms;
+  `ARC_ATTN_FA_GQ=n` the cap on any GPU). Flash Next's precise mode (QSA) takes `attn_fa`.
+  - Laptop (driver 9175), Flash Next GSQ-RCO IQ3_S, `--spill-scan --spill-depth 0`: `-DFA_QSA` / `-DFA_QSA_SPLIT`
+    3,296 / 3,456 bytes at GQ 4, 2,272 / 2,592 with `-DFA_U1`, 0 / 448 at GQ 3, 0 / 0 at GQ 2 (and with `-DFA_U1`).
+    6 of 131 forms spill before, 4 after (the GEMM's and the experts', Phase 2).
+  - Answers: golden base / short D8DCE90B20FFE6D6 / F67B1D15B4D02D71 at GQ 4, 3, 2 and 2 + FA_U1; golden 4B / 27B /
+    35B / Inkling = baseline.
+  - Speed, A B B A: `--bench-pp 4096 --prof` attention 4,713.5 / 5,447.8 ms at 4, 4,874.8 / 4,874.3 at 2; generation
+    after golden's prompt 5.06 (cold) / 8.76 tok/s at 4, 8.91 / 8.80 at 2. Within the runs' noise.
+  - Other kinds keep 4: the A750, 140T and ARL-S under Linux reported 2,592 bytes at GQ 4 (the plain form); their
+    scans with `ARC_ATTN_FA_GQ=2` decide theirs.
+
 - **2026-12-02, `attn_fa -DFA_U1` (through `ARC_ATTN_FA_DEFS`, new), a test form** (`zero/kernels/ops_attn.cl`: the
   score loop over 16 dim chunks and the P.V loop over 16 keys at `#pragma unroll 1` instead of 2; the fma chains and
   their order unchanged; `zero/engine_setup.h` `attn_fa_defs()`, appended to `k_attn_` and the QSA forms). For Linux's

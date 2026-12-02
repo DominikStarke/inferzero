@@ -359,13 +359,13 @@
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
     const bool split = T <= 8 && pos0 + T > 128;
     const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
-    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "") + attn_fa_defs();
+    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "") + attn_fa_defs();
     cl_kernel k = kernel("ops", defs, "attn_fa");
     int cap = ctx, nh = hp.n_head, nkv = hp.n_head_kv, pp = pos0, tt = T;
     int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
     set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, nkv, pp, tt, o_, qsa_mask_, qmw, qr);
     if (split) set_args(k, 12, ns, fa_part_);
-    size_t gws[3] = {16, (size_t)(nh / gq()), (size_t)((T * ns + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
+    size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)((T * ns + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
     run("attention", k, 3, gws, lws);
     if (split) {
       cl_kernel combine = kernel("ops", defs, "qsa_fa_combine");
@@ -465,7 +465,7 @@
     } else {
       int p0 = pos, cx = ctx;
       set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
-      size_t gws[3] = {16, (size_t)(nh / gq()), (size_t)Mp}, lws[3] = {16, 1, 16};
+      size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)Mp}, lws[3] = {16, 1, 16};
       run("attention", k_attn_, 3, gws, lws);
     }
     const int a_out = act32_for(true);

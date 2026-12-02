@@ -63,6 +63,14 @@
   //  plain XMX path 0.00175 (with attn_fx). There the 4-wide work-groups stay 1 (no gain measured), the decoded weights
   //  just in time (RAM is the GPU's memory), the GEMV rules off (generation 5.81 -> 4.40 tok/s with them). The 125H
   //  (no XMX) and the 140T (8 lanes, its own preset) never take it)
+  // ---- attn_fa's q heads per sub-group on Xe-LPG iGPUs without XMX (Meteor Lake, Arrow Lake-S), 2026-12-02: 2, not 4.
+  // At 4 the 64 output floats a lane take half the 32-byte register file, and the laptop's driver (9175) spilled Flash
+  // Next's precise-mode forms 3,296 (-DFA_QSA) and 3,456 bytes (-DFA_QSA_SPLIT); at 2, 0 (3: 448 in the split form).
+  // Each head's arithmetic is the same: Flash Next IQ3_S's golden base / short D8DCE90B20FFE6D6 / F67B1D15B4D02D71 at
+  // 4, 3 and 2. Laptop, A B B A: the 4K prompt's attention 4,714 / 5,448 ms at 4, 4,875 / 4,874 at 2; generation 8.76
+  // -> 8.80 / 8.91 tok/s. Other kinds keep 4 (64-byte registers on Xe2 hold it; Alchemist and the 140T spill 2.6 KB under
+  // Linux too: their owners' scans and timings first). ARC_ATTN_FA_GQ=n sets the cap on any GPU.
+  int xe2_fa_gq_cap() const { return zrt::integrated() && zrt::xe_lpg() && !cl_.xmx ? 2 : 4; }
   // ---- H8 on iGPUs without XMX (DP4a: the Core Ultra 5 125H's Xe-LPG, Arrow Lake-S), every prompt chunk, for the
   // Qwen dense models (2026-11-26, the user: "keep the H8 only rather than this two way path": one path, so a prompt
   // gives the same logits fed whole or resumed from the prompt cache). Measured on the 125H (tok/s, three passes,

@@ -14,6 +14,7 @@ ARC_ATTN_DEC_KW8	attention	yes	kind	catalog + tuner
 ARC_ATTN_DEC_SG	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_DEC_SMAX	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_FA_DEFS	attention	yes	docs	decide in Phase 1
+ARC_ATTN_FA_GQ	attention	yes	docs	decide in Phase 1
 ARC_ATTN_FX	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_FX_DEFS	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_GRF	attention	yes	kind	catalog + tuner

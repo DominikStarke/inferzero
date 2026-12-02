@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Flash Next's attention without spills on Meteor Lake and Arrow Lake
+
+- **On Xe-LPG iGPUs, Flash Next's precise-mode attention no longer spills registers.** Each sub-group of `attn_fa`
+  now works on 2 query heads instead of 4, so its output fits the register file. The laptop's driver reported 3.3-3.5
+  KB a thread before and 0 now. The logits are the same bit for bit, and the prompt and generation speed are the same
+  within noise. Other GPUs keep 4; `ARC_ATTN_FA_GQ=n` sets the number on any GPU, for the owners' tests.
+
 ## 2026-12-02 (unreleased): a test form of the float attention for Linux's spill
 
 - **`ARC_ATTN_FA_DEFS=-DFA_U1` builds `attn_fa` without its two-way loop unrolls.** Under Linux the A750, the Arc
