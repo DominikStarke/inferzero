@@ -194,7 +194,9 @@ ARC_HOST_WEIGHTS_GB	memory and the memory plan	no	kind,test	registry row
 ARC_IGNORE_HANG	the failsafe	no	kind,userdoc	stays: the failsafe
 ARC_INK_ATTN_DEC	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_CK	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_DEC_KB	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_DEC_PP	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_INK_ATTN_DEC_SG	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PP	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PP_TT	a model's own path: Inkling 2	yes	none	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_ATTN_PS	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
@@ -357,9 +359,11 @@ ARC_XCPU	the expert cache and its file	no	user,sweep,kind	stays: a user option
 ARC_XCPU_Q2	the expert cache and its file	no	user	stays: a user option
 ARC_XCPU_THREADS	the expert cache and its file	no	docs	registry row
 ARC_XDEEP_MIN	the expert cache and its file	no	docs	registry row
+ARC_XFILL_OOM_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_XHIST	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_XLIST_SYNC	the expert cache and its file	no	kind	stays hidden: test / log / profile
 ARC_XMX_FORCE	the wide-tile XMX GEMM and the GPU kind	yes	sweep,kind	catalog + tuner
+ARC_XMX_Q8_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_XMX_SPEED	the wide-tile XMX GEMM and the GPU kind	yes	kind	stays hidden: test / log / profile
 ARC_XMX_TRY	the wide-tile XMX GEMM and the GPU kind	yes	kind	stays hidden: test / log / profile
 ARC_XPF_MIN	the expert cache and its file	no	none	registry row
