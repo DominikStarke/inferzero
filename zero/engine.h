@@ -2195,9 +2195,11 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     gpufail::last_layer.store(L.il, std::memory_order_relaxed);
     gpufail::last_rows.store(T, std::memory_order_relaxed);
     struct Reset { int& g; ~Reset() { g = -1; } } reset{prof_group_};
-    if (hp.gemma) {
+    if (hp.gemma) {  // (ARC_DUMP_ROWS after each half as below: before 2026-12-03 this branch returned first, #125)
       layer_gemma_attn(L, T, Mp);
+      if (dbg_rows) dbg_row(T - 1);
       layer_gemma_ffn(L, T, Mp);
+      if (dbg_rows) dbg_row(T - 1);
       return;
     }
     if (hp.ds41) return ds_layer(L, T, Mp);
