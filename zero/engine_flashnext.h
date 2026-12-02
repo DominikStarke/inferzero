@@ -68,7 +68,7 @@
     }
     const bool f32_down = f32_mode == 1 || f32_mode == 2, f32_up = f32_mode == 1 || f32_mode == 3;
     auto gemm_f32 = [&](cl_mem in, int ld_in, int K, int lo_in, const GpuWeight& w, int N, cl_mem C, int ldc) {
-      hc_gemm_f32(in, ld_in, K, lo_in, w, N, C, ldc, Mp);
+      linear_f32("hc_gemm_f32", [&] { hc_gemm_f32(in, ld_in, K, lo_in, w, N, C, ldc, Mp); });
     };
     if (f32_down)
       gemm_f32(hc_xn_, HC * E, HC * E, 0, down, LD, hc_lo_, LD);
@@ -220,18 +220,20 @@
       // (up to 8 rows: gemv_bf16, one read of the rows for all; hc_gemm_f32's 16-row tiles made a generated token
       //  ~5 % slower on the laptop)
       auto gemv = [&](const GpuWeight& w, int N, cl_mem out) {
-        cl_kernel k = kernel("ops", std::string("-DRT=1 -DTT=1") + (w.type == GGML_F32 ? " -DW_F32" : ""), "gemv_bf16");
-        int kk = E, nn = N, tt = T, ld = N;
-        set_args(k, 0, ple_emb_, kk, w.raw, nn, tt, out, ld);
-        size_t gws[2] = {(size_t)16 * N, (size_t)T}, lws[2] = {16, 1};
-        run("ple_gemv", k, 2, gws, lws);
+        linear_f32("ple_gemv", [&] {
+          cl_kernel k = kernel("ops", std::string("-DRT=1 -DTT=1") + (w.type == GGML_F32 ? " -DW_F32" : ""), "gemv_bf16");
+          int kk = E, nn = N, tt = T, ld = N;
+          set_args(k, 0, ple_emb_, kk, w.raw, nn, tt, out, ld);
+          size_t gws[2] = {(size_t)16 * N, (size_t)T}, lws[2] = {16, 1};
+          run("ple_gemv", k, 2, gws, lws);
+        });
       };
       if (T <= 8) {
         gemv(L.ple_key, W, hc_gate_);
         gemv(L.ple_value, E, hco_);
       } else {
-        hc_gemm_f32(ple_emb_, E, E, 0, L.ple_key, W, hc_gate_, W, Mp);
-        hc_gemm_f32(ple_emb_, E, E, 0, L.ple_value, E, hco_, E, Mp);
+        linear_f32("hc_gemm_f32", [&] { hc_gemm_f32(ple_emb_, E, E, 0, L.ple_key, W, hc_gate_, W, Mp); });
+        linear_f32("hc_gemm_f32", [&] { hc_gemm_f32(ple_emb_, E, E, 0, L.ple_value, E, hco_, E, Mp); });
       }
     } else {
       quant_rows(ple_emb_, E, Mp, T, a32);

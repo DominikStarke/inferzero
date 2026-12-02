@@ -13,6 +13,14 @@
   model) and gemm_check's now call `linear`, and the FFN's gate and up in one launch (`xw_gu_matmul`, `gemv_gu`)
   `linear_gu`. Bit for bit with the switch off and on. `tests\test_launch_budget.ps1` keeps the caller's
   `ARC_GEMM_SHARED`, so the launch counts can be checked with the layer off and on.
+- **The MoE experts and the float products on the layer.** The experts' gate / up, down and CPU share (`experts`), the
+  MoE router and shared expert, and the f32 / bf16 products (`linear_f32`: Gemma 4's and Flash Next's routers, the
+  DeltaNet a / b input, Flash Next's HC mixers and PLE block, Inkling's and DSpark's f32 rows) and the encoders' f16
+  GEMMs (Qwen3-VL, Gemma 4's vision and audio, Qwen3-ASR's audio) go through the layer. Each passes today's code with
+  the route it takes (`expert_rg`, `expert_gemm`, `expert_small`, `expert_tile`, `expert_cpu`, `f32`, `vit_f16`);
+  with the switch on the layer notes the route and checks that the GPU kind's catalog lists it (a warning once if
+  not). The dense H8 and XMX products already went through `linear` (they are branches of `matmul`). Bit for bit with
+  the switch off and on.
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 
