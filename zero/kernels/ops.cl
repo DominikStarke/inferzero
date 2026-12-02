@@ -160,7 +160,26 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
 // from the f32 copy: the same floats, the same transform and scale. The kernels below that make a GEMM input's row
 // call it after their own values (rmsnorm_h8r; gated_norm_h8r and ops_attn.cl attn_gate_h8r, ARC_H8_OUT). A
 // work-group of 256 (16 sub-groups), red[16]
-inline void h8n_rotate(__local const float* rowv, __local float* red, int K, int m, __global uint* restrict aqh,
+// -DH8N_FORM (ARC_H8N_FORM, 2026-12-02, opt-in, for the drivers' spill counts): the same rotated words and scale in
+// other code shapes. The fused forms with -DXW_PACKA_OUT spill 1.3-1.5 KB a thread on Alchemist and the 140T under
+// Linux 26.35 / 26.40 (#117) and 0 on the laptop's Windows driver, which is all this laptop can measure; ocloc 26.40
+// disagrees with the laptop's driver on them, so the owners' spill scans pick:
+//  0 (default): the scale and the stores in one `if (mine)`, the rotated values held across it;
+//  1: the scale by every sub-group, each store tested on its own (no branch around the stores);
+//  2: the rotated values back into the row's own block in local memory (the sub-groups past the row read zeros, not
+//     the last block, so a block has one reader), then read back one 4-value group a store: none held across the
+//     barrier.
+#ifndef H8N_FORM
+#define H8N_FORM 0
+#endif
+#if H8N_FORM == 2
+// (one packed word from 4 rotated values in local memory: rot_pack on the same floats)
+inline uint h8n_word_l(__local const float* p, float iv) {
+  float g4[4] = {p[0], p[1], p[2], p[3]};
+  return rot_pack(g4, iv);
+}
+#endif
+inline void h8n_rotate(__local float* rowv, __local float* red, int K, int m, __global uint* restrict aqh,
                        __global float* restrict asch) {
   const int lane = get_sub_group_local_id();
   // ---- h8r_act on the row in local memory: sub-group bk rotates block bk, lane l holds values 64 r + 4 l + b
@@ -175,12 +194,68 @@ inline void h8n_rotate(__local const float* rowv, __local float* red, int K, int
 #pragma unroll
     for (int rr = 0; rr < ROT_NV / 4; ++rr)
 #pragma unroll
-      for (int b = 0; b < 4; ++b) hv[4 * rr + b] = rot_sign(rowv[b0 + 64 * rr + 4 * l + b], 64 * rr + 4 * l + b);
+      for (int b = 0; b < 4; ++b) {
+#if H8N_FORM == 2
+        const float x = mine ? rowv[b0 + 64 * rr + 4 * l + b] : 0.0f;
+#else
+        const float x = rowv[b0 + 64 * rr + 4 * l + b];
+#endif
+        hv[4 * rr + b] = rot_sign(x, 64 * rr + 4 * l + b);
+      }
   }
   rot_block(hv);
   float amax = sub_group_reduce_max(rot_amax(hv));
   if (mine && l == 0) red[bk] = amax;
+#if H8N_FORM == 2
+  if (mine) {  // (the block's only reader is this sub-group, done above: its slots take the rotated values)
+    __local float* wb = rowv + bk * HB + 4 * l;
+#pragma unroll
+    for (int rr = 0; rr < ROT_NV / 4; ++rr)
+#pragma unroll
+      for (int b = 0; b < 4; ++b) wb[64 * rr + b] = hv[4 * rr + b];
+  }
+#endif
   barrier(CLK_LOCAL_MEM_FENCE);
+#if H8N_FORM != 0
+  {
+    amax = 0.0f;
+    for (int i = 0; i < nblk; ++i) amax = fmax(amax, red[i]);
+    if (bk == 0 && l == 0) asch[m] = rot_scale(amax);
+    const float iv = amax > 0.0f ? 127.0f / amax : 0.0f;
+#if H8N_FORM == 2
+    __local const float* rb = rowv + min(bk, nblk - 1) * HB + 4 * l;
+#define H8N_WORD(rr) h8n_word_l(rb + 64 * (rr), iv)
+#else
+#define H8N_WORD(rr) rot_pack(hv + 4 * (rr), iv)
+#endif
+#ifdef XW_PACKA_OUT
+#ifdef XW_WGLA
+    __global uint* ar = aqh + ((size_t)(m / 8 / XW_WGLA) * (K / 64) + bk * (HB / 64)) * (128 * XW_WGLA) +
+                        (size_t)(m / 8 % XW_WGLA) * 128 + (l / 8) * 64 + (m % 8) * 8 + (l % 8);
+#pragma unroll
+    for (int rr = 0; rr < ROT_NV / 4; ++rr) {
+      const uint wd = H8N_WORD(rr);
+      if (mine) ar[128 * XW_WGLA * rr] = wd;
+    }
+#else
+    __global uint* ar = aqh + ((size_t)(m / 8) * (K / 64) + bk * (HB / 64)) * 128 + (l / 8) * 64 + (m % 8) * 8 + (l % 8);
+#pragma unroll
+    for (int rr = 0; rr < ROT_NV / 4; ++rr) {
+      const uint wd = H8N_WORD(rr);
+      if (mine) ar[128 * rr] = wd;
+    }
+#endif
+#else
+    __global uint* ar = aqh + (size_t)m * (K / 4) + bk * (HB / 4);
+#pragma unroll
+    for (int rr = 0; rr < ROT_NV / 4; ++rr) {
+      const uint wd = H8N_WORD(rr);
+      if (mine) intel_sub_group_block_write(ar + rr * SG, wd);
+    }
+#endif
+#undef H8N_WORD
+  }
+#else
   if (mine) {
     amax = 0.0f;
     for (int i = 0; i < nblk; ++i) amax = fmax(amax, red[i]);
@@ -206,6 +281,7 @@ inline void h8n_rotate(__local const float* rowv, __local float* red, int K, int
     for (int rr = 0; rr < ROT_NV / 4; ++rr) intel_sub_group_block_write(ar + rr * SG, rot_pack(hv + 4 * rr, iv));
 #endif
   }
+#endif  // H8N_FORM
 }
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const float* w, int K, int M, int M_valid,
@@ -245,6 +321,9 @@ __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const f
     for (int i = 0; i < 16; ++i) rowv[base + i] = v[i];
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#if H8N_FORM != 0
+  h8n_rotate(rowv, red, K, m, aqh, asch);  // (ARC_H8N_FORM: the shared rotation's other shapes)
+#else
   // ---- h8r_act on the row in local memory: sub-group bk rotates block bk, lane l holds values 64 r + 4 l + b
   const int nblk = K / HB, bk = get_sub_group_id();
   const uint l = lane;
@@ -288,6 +367,7 @@ __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const f
     for (int rr = 0; rr < ROT_NV / 4; ++rr) intel_sub_group_block_write(ar + rr * SG, rot_pack(hv + 4 * rr, iv));
 #endif
   }
+#endif  // H8N_FORM
 }
 #endif  // H8NORM
 

@@ -33,6 +33,12 @@ lines, 50 kernel and GPU pairs. What it shows:
   their own budget, not Xe-LPG's.
 - **Every Qwen model on every family:** `gdn_conv` 1.0-1.9 KB and `attn_prep` 0.2-0.6 KB. Both fitted on 2026-12-02:
   the laptop's driver reports 0 for both (the 4B's spill scan: 0 of 61 forms); the other families' scans to come.
+- **The fused H8 norms on Alchemist and the 140T:** `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` 1.3-1.5 KB
+  under Linux 26.35 / 26.40, in their default forms there (1,024-value rotation blocks, the packed order of the 8-lane
+  XMX GEMM). The laptop's driver builds the same forms with 0, so only the owners can tell; `ARC_H8N_FORM=1` / `=2`
+  (2026-12-02, opt-in) build the rotation in two other shapes with the same words and scales bit for bit, and their
+  spill scans pick the one to keep. ocloc 26.40 (a hint only: it said 1,472 for a form the laptop's driver builds with
+  0) gives form 2 0 on dg2-g10 and arl-h, form 1 the default's 1.2-1.6 KB.
 - **The experts on every family:** `moe_gateup_q` / `moe_down_q` at 8 and 16 tokens a tile 0.8-1.8 KB, `moe_rg` 0.3-0.8
   KB.
 - **Generation:** `gemv_mt` 1.0-1.6 KB on the B70, a token's own GEMV.
