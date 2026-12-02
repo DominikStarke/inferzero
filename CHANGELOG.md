@@ -2,6 +2,10 @@
 
 ## 2026-12-02 (unreleased): Inkling 2 on B-series
 
+- **A GPU that runs out of memory while the expert cache fills no longer stops the load** (#118: GPU 2 of three Pro
+  B50s with Flash Next). The cache gives back its last piece, says so in one line, and the model runs with the slots
+  it filled; the answers are the same.
+
 - **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
   B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
   1,062 tok/s, generation 17.3 -> 39.4 tok/s; after a 32K prompt 527 / 29.8. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
