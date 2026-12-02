@@ -485,6 +485,10 @@
       xw_src_ = read_file(opt.kernel_dir + "/gemm_xw.cl");
       if (xw_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_xw.cl");
     }
+    if (which == "gemv_xmx" && gv_xmx_src_.empty()) {  // (16-lane XMX Q4_K multi-token GEMV, zero/kernels/gemv_xmx.cl)
+      gv_xmx_src_ = read_file(opt.kernel_dir + "/gemv_xmx.cl");
+      if (gv_xmx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemv_xmx.cl");
+    }
     if (which == "xw8" && xw8_src_.empty()) {  // (its 8-lane form, the 140T: zero/xe2/engine_xw.h)
       xw8_src_ = read_file(opt.kernel_dir + "/gemm_xw8.cl");
       if (xw8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_xw8.cl");
@@ -512,7 +516,7 @@
     }
     const std::string& src = which == "gemm" ? gemm_src_ : which == "decode" ? dec_.for_kernel(name) : which == "moe" ? moe_src_
                              : which == "asr" ? asr_src_ : which == "x16" ? x16_src_ : which == "h8" ? h8_src_ : which == "x8" ? x8_src_
-                             : which == "gdnx" ? gdnx_src_ :which == "attnx" ? attnx_src_ : which == "attnfx" ? attnfx_src_ : which == "xw" ? xw_src_ : which == "xw8" ? xw8_src_
+                             : which == "gdnx" ? gdnx_src_ :which == "attnx" ? attnx_src_ : which == "attnfx" ? attnfx_src_ : which == "xw" ? xw_src_ : which == "gemv_xmx" ? gv_xmx_src_ : which == "xw8" ? xw8_src_
                              : ops_.for_kernel(name);
     // (the H8 rotation, kernels/rot.cl, in front of the kernels that use it: h8.cl's, decode.cl's h8r_decode and
     //  ops.cl's rmsnorm_h8r)

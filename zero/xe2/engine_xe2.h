@@ -452,6 +452,7 @@
     return e < 0 ? true : e == 1;  // (every GPU since 2026-12-03; before it, discrete cards only)
   }
   // ARC_GEMV_MT_XMX=1: 16-lane XMX (DPAS) multi-token Q4_K GEMV (zero/kernels/gemv_xmx.cl) for 2..8 tokens.
+  std::string gv_xmx_src_;
   bool xe2_gemv_mt_xmx() const {
     static const int e = getenv("ARC_GEMV_MT_XMX") ? atoi(getenv("ARC_GEMV_MT_XMX")) : 0;
     return e != 0 && cl_.xmx && !cl_.sg8;
