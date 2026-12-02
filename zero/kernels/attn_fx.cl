@@ -95,6 +95,19 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
 
   // q as the scores' A operand, held in 32 registers: qa[kb] row r = token m0 + r's dims 32 kb + 2 lane, + 1 (one
   // ushort a lane per 32-dim slice); rows past M_valid zero
+#ifdef FX_QRE
+  // (-DFX_QRE, through ARC_ATTN_FX_DEFS, 2026-12-02, a test: q's slices read again for each span from global memory
+  //  (L1 after the first), not held. The same bytes into the same DPAS: the same results. For the Windows drivers,
+  //  which report attn_fx (HD 256, 16 x 2) spilling 2.2-2.5 KB a thread on the B390, B60 and B70 (#117) where Linux
+  //  26.40 reports 0: 32 registers less. Measured slower once (a B70, 4K 64 -> 96 ms, held q the default since))
+  const size_t qstride = (size_t)nh * HD / 2;  // (ushorts from one token's row to the next)
+  __global const ushort* qbase = (__global const ushort*)(qi + ((size_t)m0 * nh + h) * HD) + lane;
+#define FX_QR(r, kb) ((r) < nrow ? qbase[(r) * qstride + (kb) * 16] : (ushort)0)
+#define FX_QA(kb)                                                                                             \
+  as_short8((ushort8)(FX_QR(0, kb), FX_QR(1, kb), FX_QR(2, kb), FX_QR(3, kb), FX_QR(4, kb), FX_QR(5, kb), \
+                      FX_QR(6, kb), FX_QR(7, kb)))
+#else
+#define FX_QA(kb) qa[kb]
   short8 qa[FX_KB];
   {
     __global const ushort* qrow[FX_RT];
@@ -108,6 +121,7 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
                                    4 < nrow ? qrow[4][kb * 16] : (ushort)0, 5 < nrow ? qrow[5][kb * 16] : (ushort)0,
                                    6 < nrow ? qrow[6][kb * 16] : (ushort)0, 7 < nrow ? qrow[7][kb * 16] : (ushort)0));
   }
+#endif
   float8 qsv = (float8)0.0f;
   int8 posv = (int8)(-1);  // (a row past M_valid sees no key)
   {
@@ -156,10 +170,11 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
 #pragma unroll
     for (int kb = 0; kb < FX_KB; ++kb) {
 #ifndef FX_ABL_QK  // (ablations, timing only, wrong results; ARC_ATTN_FX=2 skips the start-up check)
-      a0 = intel_sub_group_i8_i8_matrix_mad_k32(qa[kb], as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
-      a1 = intel_sub_group_i8_i8_matrix_mad_k32(qa[kb], as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
+      const short8 qk = FX_QA(kb);
+      a0 = intel_sub_group_i8_i8_matrix_mad_k32(qk, as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
+      a1 = intel_sub_group_i8_i8_matrix_mad_k32(qk, as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
 #else
-      a0 ^= as_int8(intel_sub_group_block_read8(kp0 + kb * 128)) ^ convert_int8(qa[kb]);
+      a0 ^= as_int8(intel_sub_group_block_read8(kp0 + kb * 128)) ^ convert_int8(FX_QA(kb));
       a1 ^= as_int8(intel_sub_group_block_read8(kp1 + kb * 128));
 #endif
     }
@@ -225,4 +240,8 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
   }
   FX_WR(0, s0) FX_WR(1, s1) FX_WR(2, s2) FX_WR(3, s3) FX_WR(4, s4) FX_WR(5, s5) FX_WR(6, s6) FX_WR(7, s7)
 #undef FX_WR
+#undef FX_QA
+#ifdef FX_QRE
+#undef FX_QR
+#endif
 }

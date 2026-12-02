@@ -80,6 +80,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `attn_fx -DFX_QRE` (through `ARC_ATTN_FX_DEFS`), a test form** (`zero/kernels/attn_fx.cl`: the query's
+  32-dim slices read from global memory in each span's score loop, `FX_QA(kb)`, instead of `qa[FX_KB]` held from the
+  start; the default reads `qa[kb]` as before). For the Windows drivers' spill on the B390 (9033), B60 and B70 (8976):
+  2,176-2,496 bytes a thread at HD 256, 16 x 2, where Linux 26.40 reports 0 for the same form (#117). The same bytes
+  into the same DPAS: the same output; the start-up check against `attn_q8` runs on the form as on any.
+  - ocloc 26.40, bmg-g21 and lnl-m, `-DHD=256 -DHPG=6 -DNT=16 -DNH=2 -DFX_PF -DNO_SG8`: both forms build, no spill
+    (as Linux reports), ~2,320 instructions the default and ~2,187 FX_QRE. The laptop has no XMX: nothing to run here.
+  - To be measured on Windows by a B60 / B70 owner: the spill scan with and without, and the 27B 4K / 16K prompt (a
+    B70 measured q read again each span slower once, 4K attention 64 -> 96 ms, before the spill was known).
+
 - **2026-12-02, `ARC_H8N_FORM=1` / `=2`: the fused H8 norms' rotation in two other shapes** (`zero/kernels/ops.cl`
   `h8n_rotate`, `-DH8N_FORM`; `rmsnorm_h8r` takes the shared function in forms 1 and 2, its own copy in 0;
   `zero/engine_h8.h` `h8n_form_defs`). Form 1: the scale computed by every sub-group, each packed store tested on its

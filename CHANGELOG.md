@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): a test form of the XMX prompt attention for the Windows drivers' spill
+
+- **`ARC_ATTN_FX_DEFS=-DFX_QRE` builds `attn_fx` without holding the query in registers.** The Windows drivers report
+  the prompt attention spilling 2.2-2.5 KB a thread on the B390, B60 and B70 (#117); Linux reports 0. In this form each
+  32-key span reads the 8 query rows again from memory (L1) instead of holding them: 32 registers fewer, the same bytes
+  into the same matrix instructions, so the same results. Opt-in, for the owners' spill scans and a speed A/B on
+  Windows; the default is unchanged.
+
 ## 2026-12-02 (unreleased): two other shapes of the fused H8 norms, for spill scans
 
 - **`ARC_H8N_FORM=1` / `=2` (opt-in) build the fused H8 norm kernels' rotation in another shape.** On Alchemist and
