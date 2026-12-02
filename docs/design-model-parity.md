@@ -92,8 +92,10 @@ the iGPU path unchanged by discrete-only work.
    one feature in front of whatever drafts (the user: "can it be general, like working with or without mtp,
    dflash/flash2, dspark"): each step first looks for the last tokens earlier in the context; a match drafts what
    followed there, and otherwise the loaded drafter drafts as it does now: the MTP head, DFlash2, Gemma's drafter,
-   DSpark, or nothing (one token as usual). Today it runs only in front of MTP (`--copy-draft`); DSpark returns before
-   the lookup (`engine_drafters.h`) and DFlash2 isn't wired to it. One lookup and one verification path shared by all
+   DSpark, or nothing (one token as usual). Today (`engine_drafters.h` `mtp_draft`, checked 12-02) it already runs in
+   front of MTP, DFlash2 and Gemma's drafter with `--copy-draft`; the gaps: (a) DSpark returns before the lookup;
+   (b) with no drafter, the lookup is never reached (the server gates drafting on `has_mtp`, and the verify buffers
+   exist only with a drafter); (c) DSpark's own verification (`dsp_verify`) must take copied drafts too. One lookup and one verification path shared by all
    drafters, as the block contract's drafting part (section 2), and the same switch and launcher option for every
    model, so a user never has to know which drafter the file has. Today the server drafts only with a
    drafter (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`; about 40 places assume `has_mtp`, and the
