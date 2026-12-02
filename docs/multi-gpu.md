@@ -23,6 +23,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 
 | Switch | Default | What it does |
 |---|---|---|
+| `ARC_GPU_ORDER=a,b,...` | by the host links, timed once and kept (#113) | the split's GPUs in this order, by their numbers in the driver's list (e.g. `1,2,0`; `0,1,2`: the driver's order). Not set, with `--gpus N` above 1: the N GPUs the split takes are ordered by their copies to and from host memory, timed when the runtime starts (16 MiB, the best of 3 each way), so GPU 0, which takes the largest shares and the server's threads, is the best-linked card; links within 15 % keep the driver's order. Alike discrete cards only. The order is kept in `gpu_order.txt` in the data folder, keyed by the driver's version and the GPUs' PCI addresses, so later starts don't time again; the start line says which. Three Pro B50s, the driver's first on PCIe 3.0 x4 (2.8 GB/s) and two on x8 (5.6): `1,2,0` |
 | `ARC_TP_SIM=1` | off | every shard on GPU 0, on its compute queues in turn: correctness only, not speed ("Accuracy" below) |
 | `ARC_TP_SUM=f32`, `ARC_TP_RS_MIN=N` | the f16 reduce-scatter from 64 rows | the one-step f32 sum for prompts too; the rows from which the reduce-scatter runs |
 | `ARC_TP_P2P=0` / `1` | by the links timed at load, where the driver reports peer access | the sums through host memory always / directly whenever there is peer access ("Sums straight between GPUs") |

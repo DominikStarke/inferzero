@@ -153,6 +153,7 @@ ARC_GEMV_WAVE_MT	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GPREP_GRF	the prompt GEMMs	yes	none	catalog GRF setting, the switch retired
 ARC_GPU_FAULT_TEST	the failsafe	no	kind	stays hidden: test / log / profile
 ARC_GPU_MEM_GB	memory and the memory plan	no	kind	registry row
+ARC_GPU_ORDER	multi-GPU	no	docs	stays: a user option
 ARC_GPU_WAIT_S	the failsafe	no	kind,userdoc	stays: the failsafe
 ARC_GV_IQ3S	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GV_K4	the generation GEMVs and the head	yes	docs	catalog + tuner
