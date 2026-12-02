@@ -289,6 +289,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_QWEN_DSPLIT_FROM",
     "ARC_QWEN_DS_S",
     "ARC_QWEN_PS",
+    "ARC_REPLAY",
     "ARC_RG_IMUL",
     "ARC_SELFTEST_DRAFT",
     "ARC_SELFTEST_IMAGES",
