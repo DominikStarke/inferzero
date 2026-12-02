@@ -92,14 +92,22 @@ typedef struct _z_event* cl_event;
 #define CL_PROFILING_COMMAND_END 0x1283
 struct cl_buffer_region { size_t origin, size; };
 
-#define CL_CHECK(expr)                                                                       \
-  do {                                                                                       \
-    cl_int _e = (expr);                                                                      \
-    if (_e != CL_SUCCESS) {                                                                  \
-      zlog::eprintf("inferzero error %d at %s:%d: %s\n", _e, __FILE__, __LINE__, #expr); \
-      fflush(stderr);                                                                        \
-      _Exit(1); /* (as ZE_CHECK: exit() runs destructors under running threads) */            \
-    }                                                                                        \
+// (an OpenCL-style call of the shim that failed: the same way out as ZE_CHECK's ze_fail, its error line through the log,
+//  the failure hook (the GPU and RAM numbers, the marker) and gpufail's exit code, not a bare _Exit(1): table B finding
+//  5, 2026-12-02, a CL error was neither a hang nor a lost device to the launchers. _Exit: exit() runs destructors
+//  under running threads)
+[[noreturn]] inline void cl_fail(int e, const char* file, int line, const char* expr) {
+  char d[512];
+  snprintf(d, sizeof d, "inferzero error %d at %s:%d: %s", e, file, line, expr);
+  LOG_ERR("%s\n", d);
+  if (ze_fail_hook) ze_fail_hook();
+  fflush(stderr);
+  _Exit(gpufail::Other);
+}
+#define CL_CHECK(expr)                                                \
+  do {                                                                \
+    cl_int _e = (expr);                                               \
+    if (_e != CL_SUCCESS) cl_fail(_e, __FILE__, __LINE__, #expr);    \
   } while (0)
 
 // ---- the runtime state: one context for every GPU of the driver; per GPU (Dev) its device, one in-order immediate
@@ -2078,7 +2086,9 @@ struct ClRt {
           static std::mutex mu;
           static std::set<std::string> said;
           std::lock_guard<std::mutex> g(mu);
-          if (said.insert(std::string(name) + "|" + prog->opts).second)
+          // (once per kernel, options and GPU kind (device_id: its name and driver), table B finding 4, 2026-12-02: a layer
+          //  split of unlike cards reports the same kernel spilling on the second kind too)
+          if (said.insert(std::string(name) + "|" + prog->opts + "|" + device_id).second)
             LOG_WRN("inferzero: kernel %s spills %u bytes per thread to memory (build options: %s): slower than it "
                     "should be; please report it with your GPU's name\n", name, kp.spillMemSize, prog->opts.c_str());
         }

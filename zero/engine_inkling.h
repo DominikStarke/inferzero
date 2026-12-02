@@ -56,6 +56,7 @@
   std::vector<size_t> ink_conv_off_;
   cl_mem moe_yb_ = nullptr;  // (alloc_buffers' buffer of my_ and Qwen's attention rows; Inkling's attention rows too)
   size_t moe_yb_bytes_ = 0;
+  mutable bool ink_chunk_said_ = false;  // (ink_chunk_igpu's line, once an engine)
   cl_mem ink_sub(cl_mem parent, size_t off, size_t bytes) {
     if (opt.dry) return nullptr;
     cl_int err;
@@ -488,8 +489,9 @@
     if (env == 0) return 512;
     int c = 4096;
     while (c > 512 && ctx > 0 && c / 2 >= ctx) c /= 2;
-    static bool said = false;  // (once: a dry plan or another engine in the process asks again)
-    if (!said && (said = true))
+    // (once an engine, not for a dry plan: a server that loads again with another context says its chunk again; the
+    //  Researcher's review of the merge, 2026-12-02, a process-wide flag said only the first engine's)
+    if (!opt.dry && !ink_chunk_said_ && (ink_chunk_said_ = true))
       zlog::eprintf("inferzero: Inkling 2 on an integrated GPU: chunk %d, the prompt's experts through decode + GEMM from "
                     "1,024 rows (%s; ARC_INK_CHUNK_AUTO=0: 512 per tile)\n",
                     c, c < 4096 ? "the context's length" : "~0.5 MB a chunk token more than at 512");
