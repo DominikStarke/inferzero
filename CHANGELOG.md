@@ -2,6 +2,10 @@
 
 ## 2026-12-02 (unreleased): Inkling 2 on B-series
 
+- **`gemm_check` no longer reports the SwiGLU-in-the-up-GEMM rows as errors with two-pass activations** (#117: 12 `not ok`
+  on a Pro B50 with Gemma 4 26B). The engine never takes that fused form there (Gemma 4, `ARC_H8_Q2`); the rows now
+  say `not taken`.
+
 - **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
   B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
   1,062 tok/s, generation 17.3 -> 39.4 tok/s; after a 32K prompt 527 / 29.8. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,

@@ -969,6 +969,15 @@
         if (Mp > mmax || F > kmax) continue;
         GcRow r = row("SwiGLU in the up GEMM", type, F, E, T);
         GcRow r3 = row("down GEMM rotating the SwiGLU (H8_SWI)", type, E, F, T);
+        // (two-pass activations (q2mm_: Gemma 4, ARC_Q2; ARC_H8_Q2): the engine never fuses the SwiGLU into the up
+        //  GEMM there (engine_qwen.h layer_ffn, engine_moe.h: fused needs !q2mm_ && !h8_q2()), and matmul refuses the
+        //  fused epilogue with two passes. Not taken, not an error: catduckgnaf's B50, Gemma 4 26B, #117, 12 rows)
+        if (q2mm_ || h8_q2()) {
+          r.status = "not taken";
+          r.note = "two-pass activations: the engine keeps gate and up apart (no fused SwiGLU epilogue)";
+          rows.push_back(r);
+          continue;
+        }
         try {
           GcW g(this, type, F, E, 7), u(this, type, F, E, 8), d(this, type, E, F, 9);
           const std::vector<float> xs = gc_randf((size_t)Mp * E, -2, 2), ws = gc_randf(E, 0.5f, 1.5f);
