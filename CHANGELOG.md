@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 (unreleased): `ARC_DUMP_ROWS` with Gemma 4
+
+- **`runz` with `ARC_DUMP_ROWS=file` now writes Gemma 4's residual rows** after each half of every layer, as for the
+  other models; the Gemma layer returned before the dump, so the file stayed empty (duracell, #125). Debug only: the
+  logits are unchanged.
+
 ## 2026-12-03 (unreleased): resident decoded weights as large as memory allows, and always said
 
 - **runz keeps the decoded weights resident where they fit, as the server does.** Without `--budget` it no longer
