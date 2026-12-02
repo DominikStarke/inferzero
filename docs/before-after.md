@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `ARC_REPLAY=1` (opt-in): one-token generation steps recorded once into mutable command lists and
+  replayed, every model** (`zero/replay.h`, `zero/engine.h` `replay_family` / `zrt::RpScope`; the command-list replay
+  plan's (b), written 11-24, first run here today). Laptop, correctness only (its launches are cheap): its driver lists
+  `ZE_experimental_mutable_command_list` but the device reports mutable command flags 0x3e, without the
+  kernel-arguments bit, so the runs force it (`ARC_REPLAY_FORCE=1`, a test switch); the argument updates then go
+  through (none refused). `runz --dump-logits` against `ARC_REPLAY=0`, the exit line's counts:
+
+  | Model | Golden base (512 + 16) | 128 generated tokens |
+  |---|---|---|
+  | Inkling 2 Mini UD-IQ4_XS | bit for bit; 15 replayed, 2 recorded, 0 fell back | bit for bit; 128 / 1 / 0 (12,384 arguments updated) |
+  | Inkling 2 Mini Q4_K_M (bartowski) | bit for bit; 15 / 2 / 0 | bit for bit; 128 / 1 / 0 |
+  | Qwen3.5 4B | bit for bit; 16 / 1 / 0 | bit for bit; 128 / 1 / 0 |
+  | Qwen3.8 27B (MTP file) | bit for bit; 15 / 2 / 0 | bit for bit; 60 / 1 / 0 (its MTP drafts: the verification passes, 2-8 rows, run as without replay) |
+  | Qwen3.6 35B-A3B | bit for bit; 16 / 1 / 0 | bit for bit; 128 / 1 / 0 |
+
+  Also Inkling after a 512-token prompt with 128 generated: bit for bit, 127 / 2 / 0. A second recording follows a
+  prompt chunk that frees or makes buffers (the exit line's "memory freed 1").
+  - Speed on the laptop, Inkling tg128 after 512, off / on / on / off: 11.59 / 10.72 / 10.40 / 11.38 tok/s (-8 %):
+    the 125H appends kernels cheaply; replay is for the discrete cards (replay_probe: a B60's launch -49 %, a B70's
+    1.19 -> 0.57-0.63 us). Their owners measure it.
+  - Not covered yet: drafting's verification passes (one recording per row count would; `RpScope` takes a key),
+    DSpark, the profiler, split models. Each says so in one line.
+  - Memory: the recorded lists (a few hundred KB).
+
 - **2026-12-02, Inkling 2's decode attention in 32-lane sub-groups on Panther Lake (`ARC_INK_ATTN_DEC_SG`)**
   (`zero/kernels/ops_inkling.cl` `ink_attn_dec` `IAD_SG`: 4 values of D a lane, the 16-lane code unchanged;
   `zero/engine_inkling.h` `ink_attn_dec_sg`: 32 where `zrt::panther_lake()`, else 16; `=16` / `=32` force; the local

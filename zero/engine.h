@@ -937,11 +937,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   mutable bool rp_said_ = false;
   bool replay_family() const {
     if (!zrt::rp_env()) return false;
-    // (ARC_REPLAY_ALL=1, a test, 2026-12-02: every model's one-token steps, to see which replay as they are: the exit
-    //  line counts each step's fallbacks by reason; --dump-logits against ARC_REPLAY=0 checks them bit for bit)
-    static const bool all = getenv("ARC_REPLAY_ALL") && atoi(getenv("ARC_REPLAY_ALL")) != 0;
-    const char* why = !hp.inkling && !all ? "only Inkling 2 so far"
-                      : dsp_ ? "not with DSpark drafting"
+    // (every model's one-token steps since 2026-12-02: the laptop's 125H, golden base and 128 generated tokens against
+    //  ARC_REPLAY=0 bit for bit with 0 steps falling back on the 4B, the 27B, the 35B-A3B and both Inkling 2 Mini files;
+    //  drafting's verification passes, 2-8 rows, run as without it)
+    const char* why = dsp_ ? "not with DSpark drafting"
                       : profile ? "not with the profiler"
                       : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
                       : nullptr;
@@ -985,7 +984,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
       // (ARC_REPLAY=1, zero/replay.h: a generated token's step recorded once and replayed; until here the step's code
-      //  runs unchanged, the launches compared with the recording. Opt-in, one model family at a time)
+      //  runs unchanged, the launches compared with the recording. Opt-in, every model, replay_family)
       zrt::RpScope replay_step(n == 1 && replay_family());
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)

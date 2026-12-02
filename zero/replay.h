@@ -1,5 +1,7 @@
-// ARC_REPLAY=1 (opt-in, 2026-11-24, the command-list replay plan's (b); UNTESTED HERE: no build or run on the laptop,
-// the user's rule of 2026-11-24): a generation step recorded once into mutable command lists (Level Zero
+// ARC_REPLAY=1 (opt-in, 2026-11-24, the command-list replay plan's (b); run on the laptop 2026-12-02, with
+// ARC_REPLAY_FORCE=1 since its driver reports no kernel-argument bit: every model's one-token steps replayed bit for
+// bit against ARC_REPLAY=0, 0 falling back; slower there, the iGPU's launches are cheap): a generation step recorded
+// once into mutable command lists (Level Zero
 // ZE_experimental_mutable_command_list), and later steps replayed from them with only what changed updated, instead of
 // every kernel appended again. Included at the end of zero/clrt.h; the engine marks a step with zrt::RpScope.
 //

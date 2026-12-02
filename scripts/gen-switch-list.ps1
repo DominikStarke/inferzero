@@ -15,7 +15,10 @@ $cpp = Get-ChildItem -Path (Join-Path $root "zero"), (Join-Path $root "tools"), 
 foreach ($f in $cpp) {
   foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), '"(ARC_[A-Z0-9_]+)"')) { [void]$names.Add($m.Groups[1].Value) }
 }
-$scripts = @(Get-ChildItem -Path (Join-Path $root "bench"), (Join-Path $root "scripts"), (Join-Path $root "tests") -Recurse -Include *.ps1, *.sh, *.tsv) +
+# (not switches.tsv: gen-switch-registry writes it from this list, so a name it holds would keep itself in the list
+#  after every program stopped reading it; 2026-12-02, a replay test switch removed)
+$scripts = @(Get-ChildItem -Path (Join-Path $root "bench"), (Join-Path $root "scripts"), (Join-Path $root "tests") -Recurse -Include *.ps1, *.sh, *.tsv |
+  Where-Object { $_.Name -ne "switches.tsv" }) +
   @(Get-ChildItem -Path $root -File -Include *.ps1, *.sh -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -eq $root })
 foreach ($f in $scripts) {
   foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), '\b(ARC_[A-Z0-9_]+)\b')) { [void]$names.Add($m.Groups[1].Value) }
