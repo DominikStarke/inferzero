@@ -745,7 +745,7 @@ inline bool Engine::tpo_out(const char* name, const GpuWeight& w, int Mp, int ac
   const int s = o.next_part;
   o.next_part ^= 1;
   if (o.part_done[s]) tpo_wait(o.part_done[s]);
-  matmul(name, w, Mp, o.parts[s], hp.n_embd, 0, 0, act32);
+  linear(name, w, Mp, o.parts[s], hp.n_embd, 0, 0, act32);
   TpOverlap::Job j;
   j.rows = cur_T_;
   j.x = x_;

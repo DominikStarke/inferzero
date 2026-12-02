@@ -21,6 +21,10 @@
   with the switch on the layer notes the route and checks that the GPU kind's catalog lists it (a warning once if
   not). The dense H8 and XMX products already went through `linear` (they are branches of `matmul`). Bit for bit with
   the switch off and on.
+- **A split model's shards on the layer.** The shards' output projections (`tp_out`, `tp_out_hc`, the overlapped sum's
+  part) and the DeltaNet a / b projection of a split model (`gdn_ab`) call `linear`: every GPU product of one model,
+  on one GPU or several, now goes through the layer. Bit for bit with the switch off and on (`ARC_TP_SIM=1`, 2 and 3
+  shards).
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 
