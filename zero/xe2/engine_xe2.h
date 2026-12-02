@@ -40,8 +40,19 @@
   // ---- Inkling 2 on Alchemist (discrete, 8-lane XMX: A770 / A750 / A580), 2026-12-02: ARC_INK_ATTN_PP, ARC_INK_ATTN_DEC,
   // ARC_INK_DOWN_TILE, ARC_INK_CTRL_TILE, ARC_MOE_GU2 and ARC_INK_MOE_GEMM on by default, each as its =1 (#117: two A770s,
   // pp4096 / tg128, defaults against the six on: lact-lab, Windows, UD-IQ4_XS 252 / 10.7 -> 836 / 18.5; casteng, Linux,
-  // GSQ IQ3_S 312 / 11.8 -> 868 / 23.6). =0 turns each off. B-series keeps its defaults until its owners measure
+  // GSQ IQ3_S 312 / 11.8 -> 868 / 23.6). =0 turns each off.
+  // (2026-12-02, after the B70 below: ARC_MOE_GU2 there back to the iGPUs' rule, chunks of up to 8 rows: in prompt chunks
+  //  the per-tile form with it was 6 % slower on the B70, and the A770 owners only ran it on)
   bool ink_alch() const { return hp.inkling && cl_.sg8 && xmx_ && !zrt::integrated(); }
+  // ---- Inkling 2 on B-series (discrete, 16-lane XMX: B580, Pro B50 / B60 / B70 / B65), 2026-12-02: ARC_INK_ATTN_PP,
+  // ARC_INK_ATTN_DEC, ARC_INK_CTRL_TILE and ARC_INK_MOE_GEMM on by default (#117, hb12za45b-collab's Pro B70, Linux,
+  // Inkling Q4_K, release 2026.12.01.03, pp4096 / tg128: defaults 448 / 17.3 -> the four 1,062 / 39.4; at 32K 527 /
+  // 29.8. Each alone: PP 657 / 17.3, DEC 448 / 39.6, CTRL 474 / 17.3, MOE_GEMM 562 / 17.2). ARC_INK_DOWN_TILE (neutral)
+  // and ARC_MOE_GU2 (-6 % prompt) stay off there. =0 turns each off
+  bool ink_bseries() const { return hp.inkling && !cl_.sg8 && xmx_ && !zrt::integrated(); }
+  // (the four switches above on: either discrete kind)
+  bool ink_disc4() const { return ink_alch() || ink_bseries(); }
+  const char* ink_kind() const { return ink_alch() ? "Alchemist" : ink_bseries() ? "B-series" : "an integrated GPU"; }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never
