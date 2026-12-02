@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, Inkling 2's decode attention in 32-lane sub-groups on Panther Lake (`ARC_INK_ATTN_DEC_SG`)**
+  (`zero/kernels/ops_inkling.cl` `ink_attn_dec` `IAD_SG`: 4 values of D a lane, the 16-lane code unchanged;
+  `zero/engine_inkling.h` `ink_attn_dec_sg`: 32 where `zrt::panther_lake()`, else 16; `=16` / `=32` force; the local
+  size 32 x G, explicit). The user: "make sure to use simd32 for xe3 igpu"; the speed is for the B390 owners to
+  measure. Checked on the laptop, which takes 32-lane sub-groups too:
+  - Answers: 16 lanes bit for bit (golden base / short = baseline). 32 lanes another order of the dot's sums, against
+    f32 token by token (`--kl-decode`, Inkling 2 Mini UD-IQ4_XS, KL mean / max / the same top token without
+    near-ties):
+
+    | Tokens | 16 lanes | 32 lanes |
+    |---|---|---|
+    | 480 | 0.00397 / 0.084 / 98.5 % | 0.00351 / 0.056 / 98.3 % |
+    | 2,048 | 0.00636 / 0.211 / 98.1 % | 0.00629 / 0.439 (one position) / 98.2 % |
+
+  - Spills, the users' ocloc 26.40 (`tools/kernel_isa.sh`), 4 keys ahead: ptl-h 0 at 16 and 32 lanes; bmg-g21 0 / 0;
+    dg2-g10 0 / 35 scratch messages; mtl-h 0 / 45 (32 lanes at 2 keys: 0 everywhere). 32 is taken only on Panther
+    Lake, where it does not spill; the laptop's forced 32 spills, so its speed there says nothing (attn_dec a token
+    after 512: 8.4 at 16, 9.0 at 32 ms; after 4,096: 19.7 / 20.0).
+  - Memory: none.
+
 - **2026-12-02, Inkling 2 on B-series (B580, Pro B50 / B60 / B70 / B65): four switches on by default; the decode
   attention on every GPU; Alchemist's GU2 for generation only** (`zero/xe2/engine_xe2.h` `ink_bseries`: a discrete
   card with 16-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`, `ARC_INK_CTRL_TILE` and
