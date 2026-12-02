@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 (unreleased): the shared GEMM layer, Phase 1 begins
+
+- **The shared GEMM layer's interface, behind `ARC_GEMM_SHARED=1` (off by default).** `zero/gemm/` holds the
+  description of one product (`GemmOp`), today's routes, the eight GPU kinds and one catalog per kind listing the routes
+  that kind can build (docs/design-shared-gemm.md 3.1, 3.5; plan item 4). The model files' call, `linear`, runs today's
+  code unchanged either way, so every result stays bit for bit the same; the model files move onto it in the next
+  branches. `ARC_GEMM_PLAN=1` with the switch on names the GPU kind and its catalog once. The switch is registered and
+  goes at Phase 4.
+
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 
 - **gemm_check no longer reports false failures with Gemma 4 26B / 31B, Qwen3 dense and Qwen3-ASR.** These models

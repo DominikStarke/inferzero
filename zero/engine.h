@@ -13,6 +13,7 @@
 #include "../src/gguf.h"
 #include "../src/quants.h"
 #include "xe2/cpu_experts.h"  // (CPU dot products for expert rows in their GGUF blocks, ARC_XCPU: zero/xe2/engine_xcpu.h)
+#include "gemm/catalog.h"  // (the shared GEMM layer's types and per-GPU-kind catalogs, zero/gemm/: Phase 1)
 #include "xram_plan.h"  // (the RAM tier's room and its runtime guard, pure functions: engine_stream.h, tests/test_xram_plan.cpp)
 #include "../src/json.h"
 #include "../src/load_progress.h"
@@ -1529,6 +1530,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     lb_xmx_ = false;
   }
 #include "gemm_plan.h"  // (ARC_GEMM_PLAN=1: the log of each launch's kernel and options)
+#include "gemm/layer.h"  // (the shared GEMM layer's calls: linear, gemm_run; ARC_GEMM_SHARED, Phase 1)
   void collect_profile() {
     if (!profile) return;
     clFinish(cl_.queue);
