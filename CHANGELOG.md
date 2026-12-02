@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 (unreleased): the fused H8 norm for wider rows on Meteor Lake and Arrow Lake
+
+- **On Xe-LPG iGPUs the norm and H8's rotation now run as one kernel for the 9B too.** It was on only for rotation
+  blocks of up to 512 values (the 4B), because a compiler count said the 1,024 form spills. That form now builds in the
+  shape that does not spill (`h8n_rotate`'s form 2), and the laptop's driver reports 0 for it. The laptop's 9B, 4K
+  prompt: the norm and the rotation 441-445 ms -> 358-362 ms, about 80 ms less; tok/s within noise. The same logits
+  bit for bit. `ARC_H8_NORM=0` turns the fused norm off as before; `ARC_H8N_FORM=0` keeps the old shape.
+
 ## 2026-12-02 (unreleased): a test form of the XMX prompt attention for the Windows drivers' spill
 
 - **`ARC_ATTN_FX_DEFS=-DFX_QRE` builds `attn_fx` without holding the query in registers.** The Windows drivers report

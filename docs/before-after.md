@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, the fused H8 norm on Xe-LPG for rotation blocks of 1,024, in form 2** (`zero/engine_h8.h`
+  `h8_norm_env`: `h8_dp4a_ && hb > 0`, was `hb <= 512`; `h8n_form_defs(hb)`: form 2 where `h8_dp4a_` and HB 1,024
+  unless `ARC_H8N_FORM` is set). The rule came from ocloc mtl's 42 scratch messages at HB 1,024 (2026-11-26); the
+  laptop's driver (9175) builds form 0 and form 2 with 0. ocloc 26.40 `rmsnorm_h8r -DHB=1024 -DH8N_K=4096`: form 0
+  1,472 bytes on mtl-h and arl-s, form 2 0 on both (HB 512, the 4B's, 0 as before): form 2, for Linux's drivers.
+  - Laptop, Qwen3.5 9B UD-Q4_K_XL (H8 by default: Q4_K FFN, just-in-time W8), `runz --bench-pp 4096 --prof`, A B B A:
+    the rule kept: rmsnorm_quant + h8_act 211.2 + 233.8 = 445.0 ms and 216.2 + 224.4 = 440.6 (pp 463.8-469.7 /
+    480.2-488.9 tok/s); form 2: rmsnorm_h8r + h8_act 203.1 + 154.9 = 358.0 and 208.1 + 153.9 = 362.0 (pp 464.0-468.1 /
+    485.6-495.4); form 0 in an earlier A B B A: 214.7 + 152.0 = 366.7 and 215.4 + 153.3 = 368.7. h8_act 128 -> 64
+    launches. tok/s within the runs' drift.
+  - Answers: the 9B's golden base / short 5E65E3BD605C2168 / 63E6B8DDF0B15F32 with the rule kept, forms 0 and 2 forced
+    and the branch's default; golden 4B / 27B / 35B / Inkling = baseline. The 9B's spill scan: 0 of 59 forms
+    (`rmsnorm_h8r -DHB=1024 -DH8N_K=4096 -DH8N_FORM=2`, 0).
+  - Other Xe-LPG iGPUs (Arrow Lake-S on Linux, #129): the spill scan's line for that form, to confirm.
+
 - **2026-12-02, `attn_fx -DFX_QRE` (through `ARC_ATTN_FX_DEFS`), a test form** (`zero/kernels/attn_fx.cl`: the query's
   32-dim slices read from global memory in each span's score loop, `FX_QA(kb)`, instead of `qa[FX_KB]` held from the
   start; the default reads `qa[kb]` as before). For the Windows drivers' spill on the B390 (9033), B60 and B70 (8976):
