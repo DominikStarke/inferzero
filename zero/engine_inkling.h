@@ -464,12 +464,33 @@
     return fl * 4 + 2 * E;                       // (+ the int8 activations)
   }
   int ink_chunk_default() const {
-    if (zrt::integrated()) return 512;
+    if (zrt::integrated()) return ink_chunk_igpu();
     const uint64_t mem = zrt::D().global_mem;
     int c = mem >= (30ull << 30) ? 8192 : mem >= (22ull << 30) ? 4096 : 2048;
     uint64_t w = 0;
     for (const GgufTensor& t : f_.tensors) w += t.nbytes;
     while (c > 2048 && (double)(w + (uint64_t)c * ink_row_bytes()) > 0.92 * (double)mem) c /= 2;
+    return c;
+  }
+  // An integrated GPU's chunk (2026-12-02, by default; ARC_INK_CHUNK_AUTO=0: 512 as before): 4,096, with the prompt's
+  // experts through the decode + GEMM path (ink_moe_gemm_on, chunks from ARC_INK_MOE_GEMM_MIN rows): each expert decoded
+  // once a chunk, not every 16 tokens. The laptop's 125H (32 GB), Inkling 2 Mini UD-IQ4_XS, against chunk 512 per tile:
+  // pp4096 122 -> 189 tok/s, pp16384 91 -> 118-130; every expert still in the cache there (at 8192 85 %, and slower).
+  // 4,096 on every iGPU whatever its memory (the user: "just make it 4096, we'll ask users to test"): on a smaller one
+  // the experts the chunk's buffers leave no room for are read from the RAM tier. Never longer than the context needs
+  // (the smallest power of two from 512 that holds it). --chunk N still sets it outright. The start line says the chunk.
+  // (from fix/ink-chunk-igpu-r, opt-in there, 11-29, sized to keep every expert in the cache; its per-tile path alone
+  //  gained nothing from bigger chunks)
+  int ink_chunk_igpu() const {
+    static const int env = getenv("ARC_INK_CHUNK_AUTO") ? (atoi(getenv("ARC_INK_CHUNK_AUTO")) != 0 ? 1 : 0) : -1;
+    if (env == 0) return 512;
+    int c = 4096;
+    while (c > 512 && ctx > 0 && c / 2 >= ctx) c /= 2;
+    static bool said = false;  // (once: a dry plan or another engine in the process asks again)
+    if (!said && (said = true))
+      zlog::eprintf("inferzero: Inkling 2 on an integrated GPU: chunk %d, the prompt's experts through decode + GEMM from "
+                    "1,024 rows (%s; ARC_INK_CHUNK_AUTO=0: 512 per tile)\n",
+                    c, c < 4096 ? "the context's length" : "~0.5 MB a chunk token more than at 512");
     return c;
   }
 

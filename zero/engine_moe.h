@@ -212,12 +212,17 @@
     //  takes the XMX form as it is)
     const bool rgx = rg_ok && gemm_ok && rgx_layer(L);
     // (ARC_INK_MOE_GEMM=1: this layer's gate / up through decode + GEMM where its types take it; see ink_moe_gemm_on)
-    static const int ink_gemm_min = getenv("ARC_INK_MOE_GEMM_MIN") ? atoi(getenv("ARC_INK_MOE_GEMM_MIN")) : 256;
+    // (integrated GPUs since 2026-12-02: from 1,024 rows by default (more than 1,023), the per-tile kernels below, where
+    //  they are faster: the laptop's 125H at chunk 4096, per tile / GEMM: pp512 151 / 112-123, pp1024 141-143 /
+    //  160-167, pp2048 133-142 / 190-195; discrete cards more than 256 as before)
+    static const int ink_gemm_min_env = getenv("ARC_INK_MOE_GEMM_MIN") ? atoi(getenv("ARC_INK_MOE_GEMM_MIN")) : -1;
+    const int ink_gemm_min = ink_gemm_min_env >= 0 ? ink_gemm_min_env : zrt::integrated() ? 1023 : 256;
     const bool ink_g = ink_moe_gemm_on() && hp.inkling && moe_group_ > 0 && ink_gemm_part_ok(L, 0) &&
                        ink_gemm_part_ok(L, 1) && !tp_moe() && !q2g && tm == 16 && T > ink_gemm_min;
     // (each layer's choice said once, the Researcher's run of a31263f: only 8 GEMM launches a forward against 96 per
     //  tile, as the per-32 types (NVFP4, IQ4_NL, Q5_0) were left out; they take the tiles' Q8_0 form now)
-    if (ink_moe_gemm_on() && hp.inkling && tm == 16 && T > ink_gemm_min && L.il >= 0 && L.il < 64 &&
+    // (the per-layer lines with ARC_INK_MOE_GEMM=1 asked for only; a default on prints its one line below)
+    if (ink_moe_gemm_env() == 1 && hp.inkling && tm == 16 && T > ink_gemm_min && L.il >= 0 && L.il < 64 &&
         !(ink_gemm_layer_said_ >> L.il & 1ull)) {
       ink_gemm_layer_said_ |= 1ull << L.il;
       // (the form: Q8_16 for NVFP4 (exact per 16, from the expert cache), Q8_0 for the other per-32 types, else W8)
@@ -689,8 +694,11 @@
     static const int v = getenv("ARC_INK_MOE_GEMM") ? (atoi(getenv("ARC_INK_MOE_GEMM")) != 0 ? 1 : 0) : -1;
     return v;
   }
-  // (and on B-series since 2026-12-02, engine_xe2.h ink_bseries)
-  bool ink_moe_gemm_on() const { return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && ink_disc4()); }
+  // (and on B-series since 2026-12-02, engine_xe2.h ink_bseries; and on integrated GPUs for chunks of more than
+  //  ARC_INK_MOE_GEMM_MIN rows, 1,024 there, with the big chunks of ink_chunk_igpu, the same day)
+  bool ink_moe_gemm_on() const {
+    return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && (ink_disc4() || (hp.inkling && zrt::integrated())));
+  }
   // moe_rg's types: no per-block mins, not requantized by decode_w8 (IQ1_M: its own scale layout)
   static bool moe_rg_type(uint32_t t) {
     return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||
