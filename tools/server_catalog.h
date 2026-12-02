@@ -691,7 +691,10 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
          // (the GPU memory kept free, in MiB: a row worked out with another margin is not this plan's. The laptop's 27B
          //  got a row of the old plan back, "kept free 1.17" and "left -0.59", #117 review, 2026-12-01)
          "|k" + std::to_string((long long)(Engine::driver_slack() / 1048576.0)) +
-         "|m27";  // engine memory layout version (m27: the key holds the kept-free margin, older rows computed again;
+         "|m30";  // engine memory layout version (m30: a row holds the resident W8 bytes the launchers show, 2026-12-02;
+                  // m29: --fit auto, the default: the faster form when it leaves at least
+                  // 75 % of the most context, item 3 C, 2026-12-02; m28: a row holds the W8 budget its probe used, so a just-in-time
+                  // plan loads just in time, 2026-12-02; m27: the key holds the kept-free margin, older rows computed again;
                   // m26: a dense model larger than a discrete card keeps weights in RAM,
                   // 2026-11-16: a cached 0 from before must not keep it refused; m25: Gemma 4's K rows in f16, 2026-11-11; m24: 0 when nothing fits, not raised to 4096) (m2: Q8_0 not stored twice, m4: MoE stacked router, m5: 3 MTP drafts
                  // for 27B, m6: MoE prompt GEMM staging, m7: MoE buffers shared, m8: MoE MTP 1 draft, Q3_K experts, m9: memory parts in the cache,
@@ -712,6 +715,16 @@ struct AutoCtx {
   double dev = 0, keep = 0, snap = 0, reserve = 0, weights = 0, mtp = 0, buffers = 0, context = 0, per_1k = 0;
   double host_gb = 0;  // (weights the probe put in host memory, Engine::plan_tight: the load puts the same; not cached)
   int chunk = 0;  // (the prompt chunk a choice below took, mtp_trade_chunk / moe_grow_chunk; 0: the engine's default)
+  // (the W8 budget of the probe whose context was chosen (1e9 every weight resident, the asked or default budget, or 0
+  //  just in time): the load takes the same, so it allocates what the plan counted. Only `resident` was passed on: a
+  //  plan that fell back to 0 loaded with the default 9 GB budget, which kept W8 resident again; the laptop's 4B under
+  //  an 8 GiB cap planned 147,456 tokens just in time and loaded 9.04 GiB resident, over the cap. Item 3 C,
+  //  2026-12-02. -1: not known)
+  double budget_gb = -1;
+  bool tight = false;  // (the chosen probe forced the tight plan, EngineOptions::tight: the load does too; not cached)
+  // (bytes of the decoded W8 copies kept resident beside the model file, Engine::w8_resident_bytes: the launchers'
+  //  summary shows them, so the memory they take is never a surprise; the user, 2026-12-02: "user must be aware of this")
+  double w8 = 0;
 };
 static bool cached_ctx(const std::string& key, AutoCtx& r) {
   std::ifstream f(ctx_cache_file());
@@ -738,6 +751,8 @@ static bool cached_ctx(const std::string& key, AutoCtx& r) {
     r.resident = c[1] == "1";
     double* mem[] = {&r.dev, &r.keep, &r.snap, &r.reserve, &r.weights, &r.mtp, &r.buffers, &r.context, &r.per_1k};
     for (size_t i = 0; i < 9 && i + 2 < c.size(); ++i) *mem[i] = atof(c[i + 2].c_str());
+    if (c.size() > 11) r.budget_gb = atof(c[11].c_str());  // (m28's last column; the key's version keeps older rows out)
+    if (c.size() > 12) r.w8 = atof(c[12].c_str());  // (m30's)
     // (a row whose own figures are not this plan's is computed again, never reused as is: its device size or the memory
     //  kept free differ from now (the key holds both since m27; this check catches a row written otherwise). The probe
     //  stores keep = Engine::driver_slack(), one figure a process; a margin of its own per GPU kind or per split would
@@ -782,14 +797,25 @@ static size_t encoder_reserve(const std::string& model, const std::string& mmpro
 // (set while the model list sizes its rows: its "--ctx auto:" lines are only the picker's figures, at debug level.
 //  At the info level they read as the loaded model's context being changed, while it kept its --ctx: issue #39)
 inline thread_local bool g_ctx_listing = false;
+// --fit: what --ctx auto puts first when memory is short (item 3 C, the user's rules of 2026-12-02). 0 auto, the
+// default: the faster form when it leaves at least 75 % of the most context; 1 speed: the faster form whenever it fits
+// (the rule before); 2 weights: as 3, with weights in host memory on discrete cards too (over PCIe); 3 context: the
+// most context, the faster form only where it gives as much, so the context never shrinks as the share grows. An
+// iGPU's weights partly in host memory in 0, 2 and 3
+inline int g_fit_mode = 0;
 struct CtxListing {
   bool was = g_ctx_listing;
   CtxListing() { g_ctx_listing = true; }
   ~CtxListing() { g_ctx_listing = was; }
 };
-static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_given = false, size_t reserve = 0) {
+// (asked > 0: a --ctx given, not auto (a dense model on one GPU, server_load.h): the fastest form that holds it, the
+//  context itself left as asked; item 3 C, the user, 2026-12-02: "make sure memory tier still works for people choose
+//  speed with big ctx")
+static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_given = false, size_t reserve = 0, int asked = 0) {
   namespace fs = std::filesystem;
   const std::string key = ctx_key(model, eo) + (budget_given ? "|b" + std::to_string(eo.w8_budget_gb) : "|auto") +
+                          (g_fit_mode ? "|fit" + std::to_string(g_fit_mode) : std::string()) +
+                          (asked > 0 ? "|a" + std::to_string(asked) : std::string()) +
                           (reserve ? "|r" + std::to_string(reserve >> 20) : std::string());
   AutoCtx r;
   if (cached_ctx(key, r)) return r;
@@ -821,9 +847,10 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
   AutoCtx m1, m2;  // (memory counts of each probe)
   // (a model that nearly fills the share, Engine::plan_tight: contexts under 4096 too, in steps of 1024, and the result
   //  not remembered, as its weights in host memory follow the RAM free at each start)
-  bool tight = false, host = false;
+  bool tight = false, host = false, force_tight = false;
   auto fit = [&](double budget_gb, bool& res, AutoCtx& mo) {
     EngineOptions e2 = eo;
+    e2.tight = e2.tight || force_tight;
     e2.ctx = std::min(16384, trained);
     e2.dry = true;
     e2.stream_reserve = std::max(e2.stream_reserve, reserve);  // (streamed experts: the cache leaves room for the encoders)
@@ -845,9 +872,11 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     for (int c = 4096; c <= trained; c += 4096)
       if (need(c) <= budget) ctx = c;
     if (trained % 4096 && need(trained) <= budget) ctx = trained;
+    if (asked > ctx && need(asked) <= budget) ctx = asked;  // (a --ctx given: past the trained context too)
     const int cc = std::max(ctx, probe.tight() ? 1024 : 4096);  // (the numbers shown: the context chosen)
     {
       mo.host_gb = (double)probe.host_weight_bytes() / gib;
+      mo.w8 = probe.w8_resident_bytes();
       const Engine::MemParts mp = probe.mem_parts(cc);
       mo.dev = (double)probe.device_mem();
       mo.keep = Engine::driver_slack();  // (what budget above keeps free; it said 1.17 GiB, a figure of an old plan, so the
@@ -879,18 +908,120 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     r = m1;
     r.ctx = floor_of(c);
     r.resident = res;
+    r.budget_gb = eo.w8_budget_gb;
+  } else if (asked > 0) {
+    // (a --ctx given: the forms fastest first (every weight resident, the default budget, just in time, part of the
+    //  weights in host memory), the first that holds it, in every --fit mode: speed keeps the fastest that holds the
+    //  context asked rather than one that pages. None holds it: the form with the most context, and the load's own
+    //  check warns of paging, as before)
+    const double forms[4] = {1e9, eo.w8_budget_gb, 0.0, 0.0};
+    int best = -1, pick = -1;
+    bool bt = false, bh = false;
+    for (int i = 0; i < 4 && pick < 0; ++i) {
+      if (i == 3 && eo.tight) break;
+      tight = false, host = false;
+      force_tight = i == 3;
+      bool rr = false;
+      AutoCtx mm;
+      const int c = fit(forms[i], rr, mm);
+      force_tight = false;
+      if (c > best || c >= asked) {
+        best = c;
+        r = mm;
+        r.ctx = c;
+        r.resident = rr;
+        r.budget_gb = forms[i];
+        r.tight = i == 3;
+        bt = tight, bh = host;
+        if (c >= asked) pick = i;
+      }
+    }
+    tight = bt, host = bh;
+    if (pick > 0 && !g_ctx_listing)
+      zlog::eprintf("--ctx %d: the weights %s, the fastest form that holds it\n", asked,
+                    pick == 3 ? (r.host_gb > 0 ? "partly in host memory" : "in the tight plan (smaller prompt chunks)")
+                    : r.resident ? "resident within the default budget" : "decoded just in time");
+                    // (the probe's own answer, not the form's place in the list: the default budget's probe decodes
+                    //  just in time where its copies do not fit beside the context; the 9B at a 12 GiB share said
+                    //  "resident within the default budget" and loaded "W8 just-in-time", 2026-12-02)
+    else if (pick < 0 && !g_ctx_listing)
+      zlog::eprintf("--ctx %d: no form of the weights holds it on the GPU (at most %d tokens); the weights %s\n", asked,
+                    std::max(best, 0), r.tight ? "partly in host memory" : r.resident ? "resident" : "decoded just in time");
+  } else if (g_fit_mode != 1) {
+    // (--fit auto / context / weights, item 3 C, the user's rules of 2026-12-02. The forms, fastest first: every
+    //  weight's decoded copy resident, the default budget, the weights decoded just in time, part of them in host
+    //  memory (plan_tight's plan, forced). auto: the fastest whose context is at least 75 % of the most any form gives
+    //  (the 4B on the laptop's iGPU at an 8.5 GiB share took 4,096 tokens resident where just in time gives ~163,840);
+    //  context and weights: the fastest that gives the most. Host memory on an integrated GPU (the same DRAM, read at
+    //  ~91 % of the device memory's speed) in all three, on a discrete card (over PCIe) with weights only, or where no
+    //  other form leaves any context)
+    struct Cand {
+      AutoCtx m;
+      int ctx = 0;
+      bool res = false, tight = false, host = false, forced = false;
+      double budget = 0;
+    };
+    std::vector<Cand> cs;
+    auto probe_c = [&](double b, bool forced) {
+      tight = false, host = false;  // (this form's own: floor_of and the cache below follow the form chosen)
+      force_tight = forced;
+      Cand c;
+      c.ctx = fit(b, c.res, c.m);
+      force_tight = false;
+      c.ctx = floor_of(c.ctx);
+      c.tight = tight, c.host = host, c.forced = forced, c.budget = b;
+      cs.push_back(c);
+    };
+    probe_c(1e9, false);
+    if (!(cs[0].res && cs[0].ctx >= trained)) {  // (resident at the trained context: no form gives more)
+      probe_c(eo.w8_budget_gb, false);
+      probe_c(0.0, false);
+      int best = 0;
+      bool hosted = false;
+      for (const Cand& c : cs) best = std::max(best, c.ctx), hosted = hosted || c.tight || c.host;
+      const bool host_ok = g_fit_mode == 2 || zrt::integrated();
+      if (((best < trained && host_ok) || best <= 0) && !hosted && !eo.tight) {
+        // (the tight plan counts even when it moves no weight: its smaller chunks and rings alone free room, 0.66 GiB
+        //  on the 4B, 28,672 tokens at a 5.5 GiB share where the other forms leave none)
+        probe_c(0.0, true);
+      }
+    }
+    int best = 0;
+    for (const Cand& c : cs) best = std::max(best, c.ctx);
+    const int need_ctx = g_fit_mode == 0 ? (int)std::ceil(0.75 * best) : best;
+    size_t pick = 0;
+    for (size_t i = 0; i < cs.size(); ++i)
+      if (cs[i].ctx > 0 && cs[i].ctx >= need_ctx) {
+        pick = i;
+        break;
+      }
+    const Cand& c = cs[pick];
+    r = c.m;
+    r.ctx = c.ctx;
+    r.resident = c.res;
+    r.budget_gb = c.budget;
+    r.tight = c.forced;
+    tight = c.tight, host = c.host;
+    if (pick > 0 && c.ctx > 0 && !g_ctx_listing)
+      zlog::eprintf("--ctx auto: %d tokens with the weights %s (--fit %s; the fastest form leaves %d)\n", c.ctx,
+                    c.forced ? (c.m.host_gb > 0 ? "partly in host memory" : "in the tight plan (smaller prompt chunks)")
+                             : c.res ? "resident within the default budget" : "decoded just in time",
+                    g_fit_mode == 0 ? "auto: under 75 % of the most" : g_fit_mode == 2 ? "weights" : "context", cs[0].ctx);
   } else {
+    // (--fit speed: the rule before item 3 C, resident from min(128K, trained) tokens, with its two fixes below)
     const int c_res = fit(1e9, res, m1);  // everything resident
     if (res && c_res >= std::min(131072, trained)) {
       r = m1;
       r.ctx = c_res;
       r.resident = true;
+      r.budget_gb = 1e9;
     } else {
       bool r2 = false;
       const int c = fit(eo.w8_budget_gb, r2, m2);
       r = m2;
       r.ctx = floor_of(c);
       r.resident = r2;
+      r.budget_gb = eo.w8_budget_gb;
     }
     // (the memory tiers, 2026-11-25, issue #99 (the user: "4B should use memory tiers too"): resident weights that
     //  leave no context fall back to the weights just in time (the file's copy only), whose own plan then puts part of
@@ -904,8 +1035,35 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
         r = m3;
         r.ctx = floor_of(c);
         r.resident = r3;
-        zlog::eprintf("--ctx auto: no context with the weights resident; %d tokens with them decoded just in time%s\n",
-                      r.ctx, m3.host_gb > 0 ? " (part of them in host memory)" : "");  // (this probe's own)
+        r.budget_gb = 0.0;
+        if (!g_ctx_listing)  // (the model list's rows: not the loaded model's, issue #39)
+          zlog::eprintf("--ctx auto: no context with the weights resident; %d tokens with them decoded just in time%s\n",
+                        r.ctx, m3.host_gb > 0 ? " (part of them in host memory)" : "");  // (this probe's own)
+      }
+    }
+    // (a dense model under plan_tight's line that still leaves no context: the tight plan all the same, part of its
+    //  weights in host memory. The 27B on this laptop's iGPU under ARC_GPU_MEM_GB 13-15 was refused ("needs 12.6 GiB
+    //  without any context") while it loaded at 12.5 (tight, 65,536 tokens) and 15.5 (8,192): its weights were under
+    //  85 % of the share, so no probe moved any to host memory. Item 3 C, 2026-12-02)
+    if (r.ctx <= 0 && !tight && !host && !eo.tight) {
+      force_tight = true;
+      bool r4 = false;
+      AutoCtx m4;
+      const int c = floor_of(fit(0.0, r4, m4));
+      force_tight = false;
+      if (c > 0) {  // (with no weight moved too: its smaller chunks alone may leave room)
+        r = m4;
+        r.ctx = c;
+        r.resident = r4;
+        r.budget_gb = 0.0;
+        r.tight = true;
+        // (not for the model list's rows: a 35B start printed the 4B's "1.05 GiB of the weights in host memory",
+        //  read as the loaded model's own, 2026-12-02)
+        if (!g_ctx_listing)
+          zlog::eprintf("--ctx auto: no context with the usual plan; %d tokens with the tight one (%.2f GiB of the weights in "
+                        "host memory, smaller prompt chunks)\n", r.ctx, m4.host_gb);
+      } else {
+        tight = false, host = false;  // (not taken: the row may be remembered; tight and host were false before it)
       }
     }
   }
@@ -933,7 +1091,7 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     std::ofstream o(ctx_cache_file(), std::ios::app);
     o << key << "\t" << r.ctx << "\t" << (r.resident ? 1 : 0);
     for (double v : {r.dev, r.keep, r.snap, r.reserve, r.weights, r.mtp, r.buffers, r.context, r.per_1k}) o << "\t" << (long long)v;
-    o << "\n";
+    o << "\t" << r.budget_gb << "\t" << (long long)r.w8 << "\n";
   }
   return r;
 }
@@ -1278,6 +1436,10 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
       // (bytes of the weights kept in host memory, Engine::plan_tight: an iGPU's tight share, or a discrete card the
       //  model does not fit, read over PCIe; not in "weights", which is GPU memory)
       mem.set("host_weights", a.host_gb * 1073741824.0);
+      // (bytes of the decoded W8 copies kept resident for faster prompts: system RAM on an iGPU, GPU memory on a card;
+      //  part of "weights" above. The launchers' summary names them; --budget 0 frees them)
+      mem.set("w8_resident", a.w8);
+      mem.set("integrated", device_integrated());  // (where they live: an iGPU's share is system RAM)
       j.set("memory", mem);
     }
     out.push(j);

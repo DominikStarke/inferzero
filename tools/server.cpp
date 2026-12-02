@@ -1062,7 +1062,7 @@ static int server_main(int argc, char** argv) {
       {"--port", "a port, 1..65535"}, {"--ctx", "a number of tokens, or auto"}, {"--chunk", "a number of tokens, 0 = auto"},
       {"--expert-cache-gb", "GiB, e.g. 6"}, {"--expert-cache-pct", "a percentage, e.g. 40"}, {"--expert-ram-gb", "GiB, e.g. 200"}, {"--driver-reserve-gb", "GiB, 0 to 8, e.g. 0.5"},{"--no-stream", ""},
       {"--pack", "a MoE .gguf file (its -00001-of- part when split)"}, {"--alias", "a model id"},
-      {"--webui", "a folder with index.html"}, {"--budget", "GiB"}, {"--attn-f32", ""}, {"--act256", ""}, {"--precise", ""}, {"--fast", ""}, {"--npu", "on, off or force"},
+      {"--webui", "a folder with index.html"}, {"--budget", "GiB"}, {"--fit", "auto, speed, context or weights"},{"--attn-f32", ""}, {"--act256", ""}, {"--precise", ""}, {"--fast", ""}, {"--npu", "on, off or force"},
       {"--mtp", ""}, {"--mtp-model", "an MTP head .gguf"}, {"--dflash", "a DFlash2 drafter folder (with model.safetensors)"}, {"--dspark", "a DSpark drafter .gguf"}, {"--no-dflash", ""},
       {"--draft", "auto, mtp or dflash"}, {"--mmproj", "an mmproj .gguf file"}, {"--no-mmproj", ""},
       {"--image-min-tokens", "a number of tokens"}, {"--image-max-tokens", "a number of tokens"},
@@ -1160,6 +1160,14 @@ static int server_main(int argc, char** argv) {
     else if (a == "--alias") alias = next();
     else if (a == "--webui") so.webui = next();
     else if (a == "--budget") { so.eo.w8_budget_gb = to_double(a, next()); so.eo.w8_budget_set = true; so.budget_given = true; }
+    else if (a == "--fit") {
+      const std::string v = next();
+      if (v == "auto") g_fit_mode = 0;
+      else if (v == "speed") g_fit_mode = 1;
+      else if (v == "weights") g_fit_mode = 2;
+      else if (v == "context") g_fit_mode = 3;
+      else throw std::runtime_error("--fit: expected auto, speed, context or weights (got \"" + v + "\")");
+    }
     else if (a == "--attn-f32") so.eo.attn_int8 = false;
     else if (a == "--act256") so.eo.act32_all = false;
     else if (a == "--precise") precise = true;
@@ -1428,6 +1436,12 @@ static int server_main(int argc, char** argv) {
             "                        context, or the trained context if smaller. Discrete cards, dense models on one\n"
             "                        GPU: also part of them, in the room the context leaves; Alchemist cards without\n"
             "                        --budget: none, for the Arc 140T preset; GPU: below)\n"
+            "  --fit auto|speed|context|weights  what --ctx auto puts first when memory is short. auto (default):\n"
+            "                        the faster form (decoded weights resident, every weight on the GPU) when it leaves\n"
+            "                        at least 75 % of the most context; speed: the faster form whenever it fits;\n"
+            "                        context: the most context, the faster form only where it gives as much. An\n"
+            "                        integrated GPU's weights go partly to host memory (the same RAM) for more context\n"
+            "                        under auto and context; weights: on a discrete card too (over PCIe, slower)\n"
             "MoE models (experts read from the SSD into a GPU cache; expert file next to a GGUF inside\n"
             ARC_HOME_HELP ", else in its own " ARC_DATA_HELP "models" ARC_SEP_HELP "<name>,\n"
             "made on the first start, safe to delete):\n"

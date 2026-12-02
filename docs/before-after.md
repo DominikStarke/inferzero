@@ -80,6 +80,82 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, the memory plan under every share size** (item 3 C; `tools/server_catalog.h` `auto_ctx`: the chosen
+  probe's W8 budget kept with its row, `AutoCtx::budget_gb`, and taken by the load, `tools/server_load.h`; a last
+  probe with `plan_tight`'s tight plan forced, `EngineOptions::tight`, when no context fits with every weight on the
+  GPU; `--fit auto|speed|context|weights`, `g_fit_mode`, in the ctx-auto key (m30, with the resident W8 bytes); a
+  `--ctx N` on a dense model through the same forms; `Engine::w8_resident_bytes` in the start line and
+  `--list-models`; `Engine::expert_room_bytes` in the memory line). Laptop (Core Ultra 5 125H, 20.4
+  GiB device), serverz `--ctx auto` under `ARC_GPU_MEM_GB` from 4 to 20 GiB in steps of 0.5, a fresh ctx-auto.txt each
+  run; context, GPU GiB loaded, the W8 form, weights in host memory. Before (main 23dbe8ea):
+  - Qwen3.5 4B: refused at 4-5.5; 6: 20,480, 4.35, just in time; 6.5-8: 49,152 / 81,920 / 114,688 / 147,456 planned
+    just in time but **loaded resident, 7.51 / 8.02 / 8.53 / 9.04 GiB** (over the cap at 7.5 and 8); 8.5: 4,096
+    resident, 6.81; then 32,768 more a GiB to 262,144 at 12.5 and up (10.84).
+  - Qwen3.8 27B GSQ IQ3_S: refused at 4-7; 7.5-12.5: 4,096 to 65,536, just in time, 6.72 to 3.97 GiB of the weights in
+    host memory; **refused at 13-15** ("needs 12.6 GiB without any context"); 15.5-20: 8,192 to 151,552, no host
+    weights.
+  - Qwen3.6 35B-A3B: refused at 4-4.5; 28,672 at 5 up to 241,664 at 20, resident throughout: never decreasing.
+  - Inkling 2 Mini IQ4_XS, 16-20: 73,728 to 106,496, resident; the memory line "left 0.78" at every cap.
+
+  After, `--fit speed` (the rule before, with its two fixes): the 4B at 6.5-8 loads just in time, **4.79 / 5.30 / 5.81
+  / 6.32 GiB**, the same contexts; the 27B at 13-15 loads **73,728 to 102,400** tokens with 3.70 to 2.60 GiB of the
+  weights in host memory (the load's own line agrees: "3.15 GiB of the weights in host memory" at 14). Every load at
+  or under its cap.
+
+  After, the four `--fit` modes (`auto` the default: the faster form when it leaves at least 75 % of the most context
+  any form gives; `context`: the most context; `speed`: as above; `weights`: as context, host weights on a discrete card
+  too, not measured here: the laptop has no discrete card). Context at each cap, r = W8 resident, j = just in time,
+  +h = GiB of the weights in host memory (the 9B, Qwen3.5 9B UD-Q4_K_XL, new in this sweep):
+
+  | cap GiB | 4B auto | 4B context | 4B speed | 9B auto | 9B context | 9B speed | 27B auto | 27B context | 27B speed |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 6 | 61,440 j | 61,440 j | 20,480 j | 8,192 j +2.00 | same | same | refused | refused | refused |
+  | 8 | 147,456 j | 192,512 j | 147,456 j | 61,440 j +0.90 | same | same | 8,192 j +6.45 | same | same |
+  | 8.5 | 180,224 j | 221,184 j | **4,096 r** | 73,728 j +0.63 | same | same | 12,288 j +6.17 | same | same |
+  | 9 | 212,992 j | 253,952 j | 36,864 r | 90,112 j +0.35 | 90,112 j +0.35 | **12,288 j** | 16,384 j +5.90 | same | same |
+  | 10 | 262,144 j | 262,144 j | 102,400 r | 131,072 j | 131,072 j | 77,824 j | 32,768 j +5.35 | same | same |
+  | 11.5 | 196,608 r | 262,144 j | 196,608 r | 172,032 j | 225,280 j | 172,032 j | 53,248 j +4.52 | same | same |
+  | 12 | 229,376 r | 262,144 j | 229,376 r | 204,800 j | 258,048 j | 204,800 j | 61,440 j +4.25 | same | same |
+  | 13-14 | 262,144 r | 262,144 r | 262,144 r | 262,144 j | same | same | 73,728-90,112 j +3.70-3.15 | same | same |
+  | 15.5 | 262,144 r | same | same | 262,144 j | same | same | 110,592 j +2.32 | 110,592 j +2.32 | **8,192 j** |
+  | 16 | 262,144 r | same | same | 262,144 j | same | same | 118,784 j +2.05 | 118,784 j +2.05 | 20,480 j |
+  | 17 | 262,144 r | same | same | 262,144 j | 262,144 j | 147,456 r | 131,072 j +1.50 | same | 53,248 j |
+  | 18 | 262,144 r | same | same | 212,992 r | 262,144 j | 212,992 r | 147,456 j +0.95 | same | 86,016 j |
+  | 19.5 | 262,144 r | same | same | 262,144 r | same | same | 135,168 j | 167,936 j +0.12 (tight) | 135,168 j |
+  | 20 | 262,144 r | same | same | 262,144 r | same | same | 151,552 j | 180,224 j (tight) | 151,552 j |
+
+  The 35B-A3B is the same in all three modes at every cap (28,672 at 5 to 241,664 at 20, resident: a MoE model keeps its
+  own expert tiers). Checks over all 132 rows a mode (`capcheck.sh`): `context` never decreases as the cap grows on the
+  4B, 9B, 27B and 35B; `auto` is at least 75 % of `context` at every cap (lowest: the 4B at 11.5, 196,608 of 262,144)
+  and never refused where `context` loads; no mode refuses where a lower cap loaded. Where `auto` gives less than the
+  cap below, it is the 75 % rule taking the faster form (the 4B at 8 and 11.5, the 9B at 11.5 and 18, the 27B at 19.5).
+  `speed` keeps its drops (bold): the 4B at 8.5 (147,456 -> 4,096), the 9B at 9 (73,728 -> 12,288), the 27B at 15.5
+  (102,400 -> 8,192). Inkling 2 Mini IQ4_XS, 16-20 in `auto` and `context`: the same in both and as before, 73,728 to
+  106,496 resident, never decreasing, so `context` needs no one-step tolerance (nor the 35B).
+
+  The 27B's generation with part of its weights in host memory (what `auto` / `context` take at 16 GiB) against every
+  weight on the GPU (`speed`): runz `--bench-pp 1024 --n 128`, `ARC_HOST_WEIGHTS_GB` 2.05 against 0, A B B A: **5.21 /
+  5.23 / 5.09 / 5.37 tok/s, 5.29 on the GPU against 5.16 (-2.5 %)**, median step 188 -> 194 ms: on an iGPU host memory
+  is the same DRAM. On a discrete card the weights would be read over PCIe, much slower, which is why only `weights`
+  puts them there.
+
+  A large `--ctx` under each mode (131,072 and 262,144 tokens at 8 / 12 / 16 GiB, then one 24-token chat request):
+  every one of the 72 loads takes the context asked and answers. The 4B 19.5-21.1 tok/s, the 9B 10.2-12.2, the 27B
+  4.5-4.9 (with 6.45 / 4.25 / 2.05 GiB of its weights in host memory at 8 / 12 / 16), the 35B 5.5-18.0 with its expert
+  cache at 3-66 % of its 14.70 GiB of experts (8 GiB, 262,144: 0.48 GiB, 3 %, 5.6 tok/s; 16 GiB, 131,072: 9.69 GiB, 66
+  %, 18.0). Where no form holds the context on the GPU (the 27B at 8 and 12, the 27B at 16 with 262,144, the 9B at 8
+  with 262,144) the load warns "does not fit ... expect paging"; they ran here because the laptop's real share is 20.4
+  GiB.
+
+  The resident W8 copies are named at the start: "W8 resident for faster prompts: 6.61 GiB of system RAM (the GPU's
+  share) hold the decoded weights, beside the model's 5.71 GiB (a speed choice, not a leak)" (the 9B, `--ctx 32768`
+  at 16 GiB); `serverz --list-models` gives the same bytes (`memory.w8_resident`), the Windows launcher shows them.
+
+  Inkling's "left 0.78" is the expert staging (0.68 GiB of host USM) and the 0.1 GiB margin the automatic cache size
+  keeps: the line now reads "expert staging 0.78 + left 0.00"; its buffers are the same in the dry plan and the load
+  (`ARC_DUMP_BUFS=8`). Extra memory: none beyond the share at the default; the resident W8 copies are what the plan
+  counted before. Logits bit for bit (4B, 27B, 35B, Inkling).
+
 - **2026-12-02, `gemm_check` without a dense model's matrices on the GPU** (`EngineOptions::no_weights`, set by
   `tools/gemm_check.cpp`: `upload_padded` registers each matrix of the model's load as a buffer with no memory,
   `zrt::absent_buffer`; no resident W8 or repacked Q8_0 copy; `h8_e2e_check`, `buffers_placement_check` and

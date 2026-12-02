@@ -12,6 +12,14 @@
                                    #  its /props speech_reserve_bytes; zero-server passes it for Pi's model list)
 ```
 
+- **`--fit auto|speed|context|weights`** (with `--ctx auto`): what comes first when the GPU's memory is short.
+  `auto` (the default): the faster form (decoded weights resident, every weight on the GPU) when it leaves at least
+  75 % of the most context any form gives. `speed`: the faster form whenever it fits. `context`: the most context,
+  the faster form only where it gives as much, so a larger share never gives a smaller context. On an integrated GPU,
+  `auto` and `context` may keep part of the weights in host memory (the same RAM); `weights` is `context` with weights
+  in host memory on a discrete card too (read over PCIe). The launchers' switch "Speed (on) or context (off)" sets
+  `speed` or `context`, `auto` when left at the default. `--budget` decides the resident weights itself and takes no
+  part.
 - **Speech to text only**: `serverz -m none` (`zero-server start -Model none`, the launcher's More >
   **Start speech to text only**) loads Qwen3-ASR alone (~3.2 GB of GPU memory; `--whisper auto` adds Whisper) for the Transcripts tab and
   `POST /v1/audio/transcriptions`. A chat model loads later, when a chat asks for one.

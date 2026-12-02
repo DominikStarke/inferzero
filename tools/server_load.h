@@ -202,6 +202,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       zrt::Dev* const saved = zrt::cur;
       struct Back { zrt::Dev* s; ~Back() { zrt::cur = s; } } back{saved};
       AutoCtx m;
+      double min_budget = -1;
       pp_host_gb.assign(so.gpus, -1.0);
       for (int r = 0; r < so.gpus; ++r) {
         zrt::cur = zrt::devs[PpEngine::gpu_of(r, so.gpus)];
@@ -209,6 +210,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
         zlog::eprintf("--ctx auto: stage %d (GPU %d, layers %d-%d): %d tokens\n", r, PpEngine::gpu_of(r, so.gpus), c[r],
                       c[r + 1] - 1, s.ctx);
         if (s.host_gb > 0) pp_host_gb[r] = s.host_gb;
+        if (s.budget_gb >= 0) min_budget = min_budget < 0 ? s.budget_gb : std::min(min_budget, s.budget_gb);
         if (r == 0 || s.ctx < m.ctx) {
           const bool res = r == 0 ? s.resident : m.resident && s.resident;
           m = s;
@@ -218,6 +220,11 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
         }
       }
       m.host_gb = 0;  // (each stage's own: pp_host_gb)
+      // (the W8 budget and the forced tight plan are one stage's, and the load gives them to every stage: the smallest
+      //  budget of the stages (a stage planned just in time keeps every stage from going resident past its plan), the
+      //  tight plan never (each stage's host weights are its own, pp_host_gb). Item 3 C's self review, 2026-12-02)
+      m.budget_gb = min_budget;
+      m.tight = false;
       return m;
     };
     auto probe = [&](EngineOptions o) {
@@ -278,10 +285,31 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     }
     eo.ctx = a.ctx;
     used_ctx = a, have_ctx = true;
-    if (!so.budget_given) eo.w8_budget_gb = a.resident ? 1e9 : eo.w8_budget_gb;
+    // (the chosen probe's own W8 budget, AutoCtx::budget_gb: a plan that fell back to the weights just in time loads
+    //  them so; with the default budget the load kept them resident, past what the plan counted. Item 3 C, 2026-12-02)
+    if (!so.budget_given) eo.w8_budget_gb = a.budget_gb >= 0 ? a.budget_gb : a.resident ? 1e9 : eo.w8_budget_gb;
     // (the weights the probe put in host memory: the load puts the same, not fewer when RAM got scarcer since, so the
     //  context chosen still fits on the GPU)
     if (a.host_gb > 0 && eo.host_weights_gb < 0) eo.host_weights_gb = a.host_gb;
+    if (a.tight) eo.tight = true;  // (the tight plan the probe forced: its chunks and rings, item 3 C)
+  } else if (so.gpus <= 1 && !so.budget_given && eo.ctx > 0) {
+    // (a --ctx given on a dense model, one GPU: the fastest form of the weights that holds it (auto_ctx's asked), not
+    //  the default budget's form whatever the context: a resident copy that left the context no room paged, and the
+    //  memory tiers (just in time, host weights) went unused. A MoE model keeps its own tiers (the expert cache shrinks
+    //  for the context, the RAM tier and the SSD hold the rest). Item 3 C, the user, 2026-12-02)
+    bool moe = false;
+    try {
+      const GgufFile g(model);
+      moe = g.get_int(g.get_str("general.architecture", "") + ".expert_count", 0) > 0;
+    } catch (const std::exception&) {
+    }
+    if (!moe) {
+      const size_t enc = encoder_reserve(model, so.mmproj, so.img_max) + so.whisper_bytes;
+      const AutoCtx a = auto_ctx(model, eo, false, enc, eo.ctx);
+      if (a.budget_gb >= 0) eo.w8_budget_gb = a.budget_gb;
+      if (a.host_gb > 0 && eo.host_weights_gb < 0) eo.host_weights_gb = a.host_gb;
+      if (a.tight) eo.tight = true;
+    }
   }
   eo.stream_reserve = encoder_reserve(model, so.mmproj, so.img_max) + so.whisper_bytes;  // (streamed experts' cache)
   if (so.gpus > 1) {
@@ -313,6 +341,13 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
           eng.hp.n_layer, eng.ctx, eng.slot_count() > 1 ? (" in each of " + std::to_string(eng.slot_count()) + " slots").c_str() : "",
           eng.max_chunk, eng.gpu_bytes / 1073741824.0, L->pp ? (" on GPU 0, the last of " + std::to_string(so.gpus) + " stages").c_str() : so.gpus > 1 ? (" on each of " + std::to_string(so.gpus) + " GPUs").c_str() : "",
           eng.w8_resident ? "W8 resident" : "W8 just-in-time");
+  // (the resident decoded copy said with its size and how to cap it: --ctx auto keeps it whenever memory allows, so a
+  //  big-memory PC can give it many GiB; the user's rule of 2026-12-02, "user must be aware of this", item 3 C)
+  if (const double w8b = eng.w8_resident_bytes(); w8b > 0 && !so.budget_given)
+    LOG_INF("W8 resident for faster prompts: %.2f GiB of %s hold the decoded weights, beside the model's %.2f GiB (a "
+            "speed choice, not a leak); --budget 0 frees it, prompts then decode the weights each time\n",
+            w8b / 1073741824.0, zrt::integrated() ? "system RAM (the GPU's share)" : "GPU memory",
+            gguf_bytes(model) / 1073741824.0);
   // (a context given with --ctx, not auto: the same check as runz's, Engine::fits_share, which counts drafting's
   //  memory as plain's. Before 2026-11-21 the server checked nothing here, and a --ctx past the card's share paged
   //  without a word: a 16 GB A770's 27B at 92K with --mtp, 11 tok/s, issue #45. It warns; the context stays the one
@@ -389,11 +424,15 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
         mp = eng.mem_parts(eng.ctx);
         mp.weights = std::max(0.0, mp.weights - w8p);
       }
+      // (the expert cache's staging and margin, sized to the rest of the share: a term of its own, taken from "left",
+      //  which said 0.78 on Inkling 2 Mini for it and read as 0.70 GiB planned too high; item 3 C, 2026-12-02)
+      const double xr = one ? (double)eng.expert_room_bytes() : 0.0;
       const double left = used_ctx.dev - used_ctx.keep - used_ctx.snap - used_ctx.reserve - mp.weights - mp.mtp -
-                          mp.buffers - mp.context - w8p;
-      char tail[96] = "";
-      if (one && w8p > 0) snprintf(tail, sizeof tail, " + resident W8 %.2f + left %.2f", w8p / g, left / g);
-      else if (one) snprintf(tail, sizeof tail, " + left %.2f", left / g);
+                          mp.buffers - mp.context - w8p - xr;
+      char tail[128] = "", xs[48] = "";
+      if (xr > 0) snprintf(xs, sizeof xs, " + expert staging %.2f", xr / g);
+      if (one && w8p > 0) snprintf(tail, sizeof tail, " + resident W8 %.2f%s + left %.2f", w8p / g, xs, left / g);
+      else if (one) snprintf(tail, sizeof tail, "%s + left %.2f", xs, left / g);
       LOG_INF("memory (--ctx auto): device %.2f GiB = kept free %.2f + snapshots %.2f + encoders / speech %.2f + "
               "weights %.2f + MTP / drafter %.2f + buffers %.2f + context %.2f%s (%.1f MiB per 1K tokens)%s\n",
               used_ctx.dev / g, used_ctx.keep / g, used_ctx.snap / g, used_ctx.reserve / g, mp.weights / g,

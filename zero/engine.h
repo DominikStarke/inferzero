@@ -160,6 +160,10 @@ struct EngineOptions {
   // weights in host memory (iGPU: the same DRAM, read at ~91 % of device memory's speed, not counted in the GPU share),
   // GiB: < 0 automatic (a dense model whose weights fill more than 85 % of the share: Gemma 4 31B), 0 none
   double host_weights_gb = -1;
+  // the tight plan (plan_tight: weights in host memory, smaller chunks) even where the weights are under its line: the
+  // server's --ctx auto sets it when no context fits without it. The 27B on a 13-15 GiB iGPU share was under the 85 %
+  // line yet left no context, so it was refused there while it loaded at 12.5 and 15.5 (item 3 C, 2026-12-02)
+  bool tight = false;
 };
 
 class VisionQwen3VL;

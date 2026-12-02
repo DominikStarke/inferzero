@@ -412,6 +412,7 @@
     const double budget =
         opt.w8_budget_gb / (tp_on() && getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0 ? opt.tp_size : 1);
     const double res_need = tp_on() ? raw_s + w8_s : (double)(raw + w8);
+    w8_plan_bytes_ = tp_on() ? w8_s : (double)w8;  // (the decoded copy's size, said by the server when it is kept)
     w8_resident = res_need / 1073741824.0 <= budget;
     // (2026-11-25, issue #99: an Arc A380, 5.6 GiB, and the 4B: its file + W8 copy, 7.3 GiB, were within the 9 GB
     //  budget, so the weights stayed resident on a card that cannot hold them, --ctx auto found no context, and the load

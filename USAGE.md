@@ -758,6 +758,24 @@ for the driver, or the model's training limit. The context adjusts itself when t
 | Gemma 4 12B | 262,144 tokens (full) |
 | Gemma 4 E4B | 131,072 tokens (full) |
 
+**Speed or context.** When memory is short, a model can run in a faster form (its decoded weights kept on the GPU,
+or every weight on the GPU) or leave more room for context (the weights decoded as needed, and on an integrated GPU
+part of them in host memory: the same RAM, read at ~91 % of the speed). The launcher's switch "Speed (on) or context
+(off)" chooses (serverz `--fit`):
+- **automatic** (the default, `--fit auto`): the faster form when it leaves at least 75 % of the most context;
+- **on, speed** (`--fit speed`): the faster form whenever it fits: short prompts up to ~4x sooner on a small model,
+  much less context in that range;
+- **off, context** (`--fit context`): the most context; a larger GPU share then never gives a smaller context.
+
+serverz's `--fit weights` is context with weights in host memory on a discrete card too, read over PCIe and so much
+slower.
+
+Kept decoded weights take memory, on purpose: about 0.7 GiB per billion parameters beside the model file, used to
+make prompts faster (not a leak). On an integrated GPU that is system RAM, so a big model can make inferzero look
+large in Task Manager. The server's start log says how much; the 9B on the laptop: "W8 resident for faster prompts:
+6.61 GiB of system RAM (the GPU's share) hold the decoded weights, beside the model's 5.71 GiB". The launcher's
+model details show the same figure. `--budget 0` frees it: prompts then decode the weights each time.
+
 `zero-pi --ctx N` sets a context, `zero-pi --ctx auto` goes back to the automatic one (restarting a server that runs a
 fixed context). `--chunk 1024` frees 1.1 GiB on the 27B for more context (118,784 at 18.3 GiB; prompts of ~11K
 tokens ~4 % slower, from ~34K on no difference).
