@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, `ARC_H8N_FORM=1` / `=2`: the fused H8 norms' rotation in two other shapes** (`zero/kernels/ops.cl`
+  `h8n_rotate`, `-DH8N_FORM`; `rmsnorm_h8r` takes the shared function in forms 1 and 2, its own copy in 0;
+  `zero/engine_h8.h` `h8n_form_defs`). Form 1: the scale computed by every sub-group, each packed store tested on its
+  own (`mine`), no branch around the stores. Form 2: the sub-groups past the row read zeros instead of the row's last
+  block, so each block has one reader, which writes its rotated values back over it in local memory before the
+  barrier and packs from there, one 4-value group per store. Opt-in; the default form is unchanged.
+  - Answers: the laptop, `ARC_H8=1 ARC_H8_NORM=1 ARC_H8_OUT=1`, golden's base run, forms 0 / 1 / 2: the 27B
+    5BBD0D45B20C102E in all three (rotation blocks of 1,024), the 4B 70906E39A9EE61BB in all three.
+  - Spills: the laptop's driver (9175) 0 for every fused form in all three, as before (so the laptop cannot choose).
+    ocloc 26.40, `-DXW_PACKA_OUT -DXW_WGLA=32` (a hint: it gives 1,472 for a form the laptop's driver builds with 0):
+    dg2-g10 form 0 1,216 / 1,440 / 1,344 (rmsnorm / gated_norm / attn_gate), form 1 1,216 / 1,344 / 1,344, form 2 0 / 0
+    / 0; arl-h form 0 1,344 / 1,568 / 1,472, form 1 the same, form 2 0 / 0 / 0. The drivers' counts on Alchemist and
+    the 140T and form 2's speed (a local-memory write and read of the row more) are the owners' to measure.
+
 - **2026-12-02, `gdn_conv` and `attn_prep` without register spills** (`zero/kernels/ops.cl` `gdn_conv`: each channel's
   four conv taps read as a float4 where its sum takes them, not all eight channels' taps held; `zero/kernels/ops_attn.cl`
   `attn_prep`: each RoPE partner value shuffled in its own step, by every lane, not 16 shuffled first). The drivers'

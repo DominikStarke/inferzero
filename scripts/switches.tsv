@@ -180,6 +180,7 @@ ARC_H8_Q2	H8 (rotated int8 prompt GEMMs)	yes	user,kind,test	stays: a user option
 ARC_H8_REUSE	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_SB	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_SWI	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
+ARC_H8N_FORM	H8 (rotated int8 prompt GEMMs)	yes	docs	decide in Phase 1
 ARC_HC_F32	a model's own path: Flash Next	yes	docs	registry row
 ARC_HC_UPQ	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HCF_NB	a model's own path: Flash Next	yes	kind	catalog + tuner

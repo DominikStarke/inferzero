@@ -316,6 +316,13 @@
   //  two alternated rounds: h8_act + the norm 297-305 -> 244-249 ms, tok/s within noise (883-914 -> 887-919), logits
   //  bit-identical. ocloc 26.40 mtl: HB 512 0 scratch messages, HB 1024 (the 9B's 4,096-wide rows) 42: that form
   //  is never built by default)
+  // (ARC_H8N_FORM=1 / 2, 2026-12-02, opt-in: the fused kernels' rotation in another code shape, ops.cl h8n_rotate's
+  //  H8N_FORM; the same words and scales bit for bit. For the drivers' spill counts on Alchemist and the 140T, where
+  //  the default form spills 1.3-1.5 KB under Linux (#117) and the laptop cannot tell: their spill scans pick one)
+  static std::string h8n_form_defs() {
+    static const int f = getenv("ARC_H8N_FORM") ? atoi(getenv("ARC_H8N_FORM")) : 0;
+    return f == 1 || f == 2 ? " -DH8N_FORM=" + std::to_string(f) : std::string();
+  }
   bool h8_norm_env(int hb = 0) const {
     static const char* e = getenv("ARC_H8_NORM");
     if (e) return atoi(e) != 0;
@@ -338,7 +345,8 @@
     //  GEMMs read the packed order, can take the fused norm; before, ARC_H8_NORM fell back to rmsnorm_quant there)
     cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" +
                                     std::to_string(hb) + " -DH8N_K=" + std::to_string(K) +
-                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K), "rmsnorm_h8r");
+                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) + h8n_form_defs(),
+                         "rmsnorm_h8r");
     float eps = hp.eps;
     int wh = 0, KK = K, MM = Mp, TT = T, a32 = act32;
     set_args(k, 0, x, row_off, w, KK, MM, TT, eps, aq_, asc_, absum_, big_, wh, a32, h8_aq_, h8_asc_);
@@ -370,7 +378,7 @@
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     return kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" + std::to_string(h8_block(K)) +
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
-                             xw_wgla_defs(Mp, K), name);
+                             xw_wgla_defs(Mp, K) + h8n_form_defs(), name);
   }
   void h8_out_run(const char* name, cl_kernel k, int K, int Mp) {
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

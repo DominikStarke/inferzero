@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-02 (unreleased): two other shapes of the fused H8 norms, for spill scans
+
+- **`ARC_H8N_FORM=1` / `=2` (opt-in) build the fused H8 norm kernels' rotation in another shape.** On Alchemist and
+  the Arc 140T under Linux, `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` spill 1.3-1.5 KB a thread (#117);
+  this laptop's driver builds them without a spill, so it cannot tell which change fixes them. Form 1 tests each store
+  on its own instead of one branch around all of them; form 2 puts the rotated values back in local memory and packs
+  them from there, so they are not held across the barrier. Both give the same rotated words and scales: the 27B's and
+  the 4B's logits with H8 on are the same bit for bit in forms 0, 1 and 2. The default is unchanged.
+
 ## 2026-12-02 (unreleased): two Qwen kernels no longer spill registers
 
 - **`gdn_conv` and `attn_prep` fit their registers.** Every Qwen 3.5 / 3.6 / 3.8 model runs both on every token, and
