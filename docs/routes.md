@@ -1,9 +1,10 @@
 # Routes: every kernel and where it goes
 
 Generated from the code by the Researcher on 2026-11-30, after the three checks of the migration plan (design
-section 6.0a). One row per `__kernel` in `zero/kernels/*.cl` and per inline kernel in the engine. A family rule gives
-each kernel its turn, destination and check, and a new kernel without a row fails `tests/test_route_table.ps1`. When a
-route moves, its row's status column changes (old default, both, new default, old deleted), with the commit.
+section 6.0a). One row per `__kernel` in `zero/kernels/*.cl` and per inline kernel in the engine, and one per product
+computed off the GPU (a CPU or NPU function, the file marked `(CPU)` / `(NPU)`). A family rule gives each kernel its
+turn, destination and check, and a new kernel without a row fails `tests/test_route_table.ps1`. When a route moves,
+its row's status column changes (old default, both, new default, old deleted), with the commit.
 
 | File | Kernel | Turn | Destination | Checked by | Status |
 |---|---|---|---|---|---|
@@ -154,9 +155,9 @@ route moves, its row's status column changes (old default, both, new default, ol
 | `ops_inkling.cl` | `ink_attn_ps` | item 7 (Inkling) | opt-in (`ARC_INK_ATTN_PS=S`): the prompt attention with each row's keys in slices of one work-group; kept as the prompt form or deleted with item 7 | KL against f32 (prompt chunks); golden Inkling with it off | old default |
 | `ops_inkling.cl` | `ink_attn_qb` | item 7 (Inkling) | opt-in (`ARC_INK_ATTN_QB=1`): the prompt attention in query blocks, flash-attention style; kept as the prompt form or deleted with item 7 | KL against f32 (prompt chunks); golden Inkling with it off | old default |
 | `ops_inkling.cl` | `ink_conv` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
+| `ops_inkling.cl` | `ink_conv1` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_conv_commit` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_conv_state` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
-| `ops_inkling.cl` | `ink_conv1` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_ctrl_apply` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_ctrl_fused` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_ctrl_fused_t` | item 7 (Inkling) | opt-in (`ARC_INK_CTRL_TILE=1`): the controller's gates for prompt chunks as a tiled product, the same values bit for bit; the default once a hash check shows it | golden Inkling with it on and off (bit for bit) | old default |
@@ -221,3 +222,9 @@ route moves, its row's status column changes (old default, both, new default, ol
 | `whisper.cl` | `wh_layernorm` | Phase 3: encoders | stays Whisper's own kernel (its GEMM: `f16_encoder`) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_qkv_split` | Phase 3: encoders | stays Whisper's own kernel (its GEMM: `f16_encoder`) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_self_attn` | Phase 3: encoders | stays Whisper's own kernel (its GEMM: `f16_encoder`) | contributor with Whisper | old default |
+| `engine_hostcpu.h (CPU)` | `host_cpu_gemv` | Phase 2 | the `host_cpu` strategy: one token's GEMV of a matrix kept in host memory, computed by the CPU (`ARC_HOST_CPU`, the discrete default) | golden with host weights (`ARC_HOST_WEIGHTS_GB`), gemm_check | old default |
+| `engine_npu.h (NPU)` | `npu_gemma_ffn` | Phase 3: Gemma 4 | the `npu` strategy for Gemma 4's FFN | laptop (Meteor Lake NPU), golden Gemma 4 with the NPU on | old default |
+| `engine_npu.h (NPU)` | `npu_qkv_start` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy for q / k / v, overlapped with the GPU | laptop (Meteor Lake NPU), golden with the NPU on | old default |
+| `engine_npu.h (NPU)` | `npu_rows` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy: a dense product's rows on the Meteor Lake NPU | laptop (Meteor Lake NPU), golden with the NPU on | old default |
+| `engine_xcpu.h (CPU)` | `xcpu_run` | item 7 | ExpertTiles' `cpu_experts` strategy: the experts the GPU cache misses, computed by the CPU (`ARC_XCPU`) | golden 35B with `ARC_XCPU=1`, gemm_check experts | old default |
+| `whisper_npu.h (NPU)` | `WhisperNpuEncoder` | Phase 3: encoders | stays Whisper's encoder graphs on the NPU (`transcribez --device npu`) | laptop (Meteor Lake NPU), Whisper's transcript against the GPU's | old default |
