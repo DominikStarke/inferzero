@@ -2041,6 +2041,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       cl_kernel k = kernel("decode", xe2_gemv_mt_grf() + "-DQT=" +
                                          std::to_string(w.type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
                                          std::to_string(fuse ? 2 * tb : tb) + head_defs(w) +
+                                         (vk ? std::string() : xe2_gemv_pf()) +
                                          (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + xe2_gv_sgn(),
                            vk ? "gemv_mt_v" : "gemv_mt");
       q2_fused_ = fuse;

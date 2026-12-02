@@ -362,6 +362,12 @@
   for gate and up) and the driver's spill and private bytes; `ARC_GEMM_PLAN=1` prints each as a `gemm-layer: form`
   line. The contributor kit's new `-Shared` (`--shared` in `contrib_kit.sh`) runs every step with the layer on, keeps
   those lines in step A and counts the forms and the spilling ones. Check-only: nothing is chosen by the record yet.
+## 2026-12-03 (unreleased): `GEMV_DB` read-ahead in `gemv_mt`
+
+- **Multi-token GEMV (`gemv_mt`) now uses one-window read-ahead (`-DGEMV_DB`) on discrete cards**, matching the
+  single-token `gemv` path (`ARC_GEMV_DB=0` turns it off). Each row's next superblock window is loaded into registers
+  while the current row decodes and the token loop runs; bit-identical logits. On 2× Arc Pro B60 with Qwen3.8 27B
+  Q4_K_M (`--gpus 2 --mtp --mtp-drafts 5`, 128 tokens): 70.76 -> 71.66 tok/s (+1.3 %).
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 
