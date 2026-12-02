@@ -1879,7 +1879,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   }
   void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
     int a = acc;
+    // (GemmRouteScope: the shared layer's route for each branch below, its spill record; nothing with the layer off,
+    //  zero/gemm/layer.h)
     if (cur_T_ == 1) {
+      const GemmRouteScope rs(*this, gemm::Route::Gemv);  // (the CPU's share, host_cpu_gemv, builds no kernel)
       // rows per sub-group: enough sub-groups for small N; very tall matrices (an lm_head of short rows) do better
       // with more sub-groups again (gemv1_rows)
       if (act32 && host_cpu_gemv(w, Mp, C, c_off, a)) {  // (a matrix in host memory, ARC_HOST_CPU=1: zero/xe2)
@@ -1965,6 +1968,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       return;
     }
     if (cur_T_ > 1 && cur_T_ <= 8) {
+      const GemmRouteScope rs(*this, gemm::Route::GemvMt);
       // small batch (e.g. speculative verification): read each weight once for all tokens
       // token-outer kernels (each token's activations loaded once for all of a sub-group's rows, no per-token
       // branches; bit-identical to the earlier row-outer ones), built for exactly T tokens with 256 registers.
@@ -2012,7 +2016,11 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                                std::to_string(c_off) + " not a multiple of 4 floats (16-byte block writes)");
     // (ARC_H8=1, zero/engine_h8.h; the 140T preset: H8 only where it takes the GEMM, p140_take)
     const bool pt = p140_take(w, Mp);
-    if (h8_takes(w, Mp)) return h8_matmul(name, w, Mp, C, ldc, c_off, a, act32);  // (the same test as layer_ffn's, engine_h8.h)
+    if (h8_takes(w, Mp)) {  // (the same test as layer_ffn's, engine_h8.h)
+      const GemmRouteScope rs(*this, gemm::Route::H8);
+      return h8_matmul(name, w, Mp, C, ldc, c_off, a, act32);
+    }
+    const GemmRouteScope rs(*this, gemm::Route::Tile);  // (its W8 form's decode too; X16 below in a scope of its own)
     cl_mem wq = w.wq, wh = w.wh;
     if (!wq) {
       wq = stage_q_[w.role];
@@ -2031,7 +2039,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         stage_packed_[w.role] = false;
       }
     }
-    if (x16_ && x16_matmul(name, w, wq, wh, Mp, C, ldc, c_off, a, act32)) return;  // (zero/xe2/engine_xe2.h)
+    if (x16_) {  // (zero/xe2/engine_xe2.h)
+      const GemmRouteScope rx(*this, gemm::Route::X16);
+      if (x16_matmul(name, w, wq, wh, Mp, C, ldc, c_off, a, act32)) return;
+    }
     // (the 140T preset: XMX with 32 tokens, 2 column groups and 128 registers where it takes the GEMM, else the DP4a
     //  default: 16 tokens, 256 registers, one column group)
     const int cg = pt ? 2 : p140_ ? 1 : xe2_cg_for(w.N);

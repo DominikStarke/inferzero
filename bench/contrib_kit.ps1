@@ -10,7 +10,7 @@
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (-Depth): generation after long prompts, the prompt's speed at their length.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model <a.gguf>[,<b.gguf>] [-Device N]
-#       [-Out <file>] [-Quick] [-Depth] [-Full] [-SelfTest]
+#       [-Out <file>] [-Quick] [-Depth] [-Full] [-Shared] [-SelfTest]
 # -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. Measured on a Core Ultra 5 125H:
 # the 4B with -Quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models (one load a set).
 # -Full: step S also over the tuner's forms (bench\gpu_sweep.ps1's lists, one value a run): for fitting kernels, many
@@ -18,6 +18,9 @@
 # -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in F,
 # less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
 # per-step times show the slope over depth); ~10-30 more minutes a model. Off with -Quick.
+# -Shared: every run with the shared GEMM layer on (ARC_GEMM_SHARED=1, docs/plan-2026-11-30.md item 4; the file's name
+# says "shared"). Its hashes and speed are to equal a run without it. Step A then also keeps the layer's record of the
+# kernel forms each route built on this GPU kind with the driver's spill bytes ("gemm-layer: form"), and counts them.
 # -SelfTest: the name hiding over fixed sample lines, no GPU run; exit 1 on any line that does not come out as expected.
 # bench/contrib_kit.sh is the same for Linux; the two must stay the same (change both together). Every GPU run goes
 # through bench\gpu_guard.ps1. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -35,6 +38,7 @@ param(
   [switch]$Quick,
   [switch]$Depth,
   [switch]$Full,
+  [switch]$Shared,
   [switch]$SelfTest
 )
 $ErrorActionPreference = "Stop"
@@ -181,7 +185,7 @@ if ($busy.Count) {
               ". Close it (a server of yours too) and start the kit again.") -ForegroundColor Red
   exit 2
 }
-if (-not $Out) { $Out = Join-Path (Get-Location) ("inferzero-kit-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt") }
+if (-not $Out) { $Out = Join-Path (Get-Location) ("inferzero-kit-" + $(if ($Shared) { "shared-" } else { "" }) + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt") }
 # (the file and the models as full paths from where the kit was started: the runs start in the package folder, below,
 #  and .NET's file calls do not follow PowerShell's location)
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -216,6 +220,7 @@ $rtVars = @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ZE_|IGC_|NEO)"
 $hadMask = Test-Path Env:ZE_AFFINITY_MASK
 $oldMask = $env:ZE_AFFINITY_MASK
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
+if ($Shared) { $env:ARC_GEMM_SHARED = "1" }  # (-Shared: every run on the shared layer; cleared at the end)
 
 # P: the proof that this card computes what the engine should. The logits of tests\gemm_golden.ps1's base and short
 # prompts, hashed as it hashes them (SHA-256, the first 16 hex digits of the --dump-logits file): equal hashes across a
@@ -450,6 +455,7 @@ try {
   } catch { Add-Line "(no system information: $($_.Exception.Message))" }
   Add-Line "device: $(if ($Device) { "ZE_AFFINITY_MASK=$Device" } else { 'the default' })"
   Add-Line "switches cleared for the runs: $(if ($saved.Count) { (@($saved.Keys | Sort-Object) -join ' ') } else { '-' })"
+  Add-Line "shared GEMM layer: $(if ($Shared) { 'on (ARC_GEMM_SHARED=1, -Shared)' } else { 'off (the default)' })"
   if ($rtVars.Count) { Add-Line "warning: driver / runtime variables set (kept for the runs): $($rtVars -join ' ')" }
   $runs = $(if ($Quick) { 1 } else { 2 })
   foreach ($m in $Model) {
@@ -457,8 +463,17 @@ try {
     Add-Line "# model: $([IO.Path]::GetFileName($m)) ($([math]::Round((Get-Item -LiteralPath $m).Length / 1GB, 2)) GB)"
     # A: the plan log and the start lines (gemm-plan anywhere in a line: a glued fragment must not hide one)
     $script:StepOut = ""
-    Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:)"
+    Invoke-Step "A. kernels (ARC_GEMM_PLAN=1)" $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|gemm-layer|^inferzero:|^loaded:)"
     $aOut = $script:StepOut
+    # (-Shared: the layer's record of step A, one line a kernel form with its route and spill bytes; counted here, the
+    #  spilling ones listed again. Check-only)
+    if ($Shared) {
+      $lf = @([regex]::Matches($aOut, '(?m)gemm-layer: form (\S+) \| (\S+) \| (\S+) \| spill (\d+) \| private (\d+) \|'))
+      $sp = @($lf | Where-Object { [int]$_.Groups[4].Value -gt 0 })
+      $kinds = @($lf | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique) -join ", "
+      Add-Line "shared layer: $($lf.Count) kernel forms recorded$(if ($kinds) { " (GPU kind $kinds)" }), $($sp.Count) of them spilling"
+      foreach ($f in $sp) { Add-Line ("  spills: {0} | {1} | {2} bytes" -f $f.Groups[2].Value, $f.Groups[3].Value, $f.Groups[4].Value) }
+    }
     # P: the proof (the logits' hashes, gemm_check --quick)
     Invoke-Proof $m
     # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
@@ -538,6 +553,7 @@ try {
   # (a file the kit began but did not finish (Ctrl+C, an error) says so in its last line, so it is told from a finished
   #  one; #117)
   if (-not $kitDone -and $sb.Length) { Add-Line ""; Add-Line "# the kit ended here, not finished (stopped or an error)" }
+  if ($Shared) { Remove-Item Env:ARC_GEMM_SHARED -ErrorAction SilentlyContinue }
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }
   if ($hadMask) { $env:ZE_AFFINITY_MASK = $oldMask } elseif ($Device) { Remove-Item Env:ZE_AFFINITY_MASK -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText($Out, $sb.ToString().Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))

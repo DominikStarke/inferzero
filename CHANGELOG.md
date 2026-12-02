@@ -25,6 +25,11 @@
   part) and the DeltaNet a / b projection of a split model (`gdn_ab`) call `linear`: every GPU product of one model,
   on one GPU or several, now goes through the layer. Bit for bit with the switch off and on (`ARC_TP_SIM=1`, 2 and 3
   shards).
+- **The layer's spill record.** With the switch on, every kernel a route builds is recorded once with the GPU kind,
+  the route (`matmul`'s own branches now name theirs: `gemv`, `gemv_mt`, `h8`, `x16`, `tile`; `xw_gu` / `gemv_gu`
+  for gate and up) and the driver's spill and private bytes; `ARC_GEMM_PLAN=1` prints each as a `gemm-layer: form`
+  line. The contributor kit's new `-Shared` (`--shared` in `contrib_kit.sh`) runs every step with the layer on, keeps
+  those lines in step A and counts the forms and the spilling ones. Check-only: nothing is chosen by the record yet.
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 

@@ -11,7 +11,7 @@
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
 #   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
-#       [--self-test]
+#       [--shared] [--self-test]
 # --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. Measured on a Core Ultra 5
 # 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models
 # (one load a set).
@@ -20,6 +20,9 @@
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
 # F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
 # per-step times show the slope over depth); ~10-30 more minutes a model. Off with --quick.
+# --shared: every run with the shared GEMM layer on (ARC_GEMM_SHARED=1, docs/plan-2026-11-30.md item 4; the file's name
+# says "shared"). Its hashes and speed are to equal a run without it. Step A then also keeps the layer's record of the
+# kernel forms each route built on this GPU kind with the driver's spill bytes ("gemm-layer: form"), and counts them.
 # --self-test: the name hiding over fixed sample lines, no GPU run; exit 1 on any line not as expected.
 # bench/contrib_kit.ps1 is the same for Windows; the two must stay the same (change both together). Every GPU run goes
 # through bench/gpu_guard.sh. It starts only when no other GPU job runs (a server of yours included: close it first),
@@ -33,7 +36,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SHARED=0 SELFTEST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
@@ -42,8 +45,9 @@ while [ $# -gt 0 ]; do
     --quick) QUICK=1; shift;;
     --depth) DEPTH=1; shift;;
     --full) FULL=1; shift;;
+    --shared) SHARED=1; shift;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--self-test])" >&2; exit 1;;
+    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--shared] [--self-test])" >&2; exit 1;;
   esac
 done
 TMP=$(mktemp -d)
@@ -166,7 +170,7 @@ for i in "${!MODEL_LIST[@]}"; do m="${MODEL_LIST[$i]}"; MODEL_LIST[$i]="$(cd "$(
 #  stop anything it did not start)
 BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward|gemm_check' 2>/dev/null | tr '\n' ' ')
 if [ -n "$BUSY" ]; then echo "Another GPU job runs: $BUSY. Close it (a server of yours too) and start the kit again." >&2; exit 2; fi
-[ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$(date '+%Y%m%d-%H%M').txt"
+[ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$([ "$SHARED" = 1 ] && printf 'shared-')$(date '+%Y%m%d-%H%M').txt"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac  # (where it was started, before the cd below)
 : > "$OUT"
 HIDE_SED="$TMP/hide.sed"
@@ -193,6 +197,7 @@ done
 # (driver and runtime switches stay as the user set them: their names, not values, go into the file as a warning)
 RTVARS=$(env | sed -n 's/^\(ZE_[A-Za-z0-9_]*\|IGC_[A-Za-z0-9_]*\|NEO[A-Za-z0-9_]*\)=.*/\1/p' | grep -v '^ZE_AFFINITY_MASK$' | sort | tr '\n' ' ')
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
+[ "$SHARED" = 1 ] && export ARC_GEMM_SHARED=1  # (--shared: every run on the shared layer)
 
 # the processes started by one process, its children's children too
 descendants() {
@@ -425,6 +430,7 @@ RT=$( { dpkg-query -W -f='${Package} ${Version}\n' intel-opencl-icd libze-intel-
 if [ -n "$RT" ]; then while IFS= read -r l; do add "runtime: $l"; done <<< "$RT"; else add "runtime: (no package versions found)"; fi
 if [ -n "$DEVICE" ]; then add "device: ZE_AFFINITY_MASK=$DEVICE"; else add "device: the default"; fi
 add "switches cleared for the runs: ${CLEARED:--}"
+if [ "$SHARED" = 1 ]; then add "shared GEMM layer: on (ARC_GEMM_SHARED=1, --shared)"; else add "shared GEMM layer: off (the default)"; fi
 [ -n "$RTVARS" ] && add "warning: driver / runtime variables set (kept for the runs): $RTVARS"
 RUNS=2; [ $QUICK = 1 ] && RUNS=1
 for m in "${MODEL_LIST[@]}"; do
@@ -432,8 +438,21 @@ for m in "${MODEL_LIST[@]}"; do
   # (stat -L: the file a symbolic link points to; without it a linked model said "(0.00 GB)", MaineTim's B60, #117)
   add "# model: $(basename "$m") ($(awk -v b="$(stat -L -c %s "$m")" 'BEGIN {printf "%.2f", b / 1073741824}') GB)"
   # (gemm-plan anywhere in a line: a glued fragment must not hide one)
-  step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|^inferzero:|^loaded:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
+  step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|gemm-layer|^inferzero:|^loaded:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
   A_OUT="${STEP_OUT:-}"
+  # (--shared: the layer's record of step A, one line a kernel form with its route and spill bytes; counted here, the
+  #  spilling ones listed again. Check-only)
+  if [ "$SHARED" = 1 ]; then
+    LF=$(printf '%s\n' "$A_OUT" | grep -oE 'gemm-layer: form [^ ]+ \| [^ ]+ \| [^ ]+ \| spill [0-9]+ \| private [0-9]+ \|' || true)
+    NF=$(printf '%s' "$LF" | grep -c . || true)
+    SP=$(printf '%s\n' "$LF" | awk -F' [|] ' '$4 ~ /^spill [1-9]/')
+    NS=$(printf '%s' "$SP" | grep -c . || true)
+    KINDS=$(printf '%s\n' "$LF" | awk '{print $3}' | grep . | sort -u | paste -sd, - | sed 's/,/, /g')
+    add "shared layer: $NF kernel forms recorded${KINDS:+ (GPU kind $KINDS)}, $NS of them spilling"
+    while IFS= read -r l; do
+      [ -n "$l" ] && add "  spills: $(printf '%s' "$l" | awk -F' [|] ' '{sub(/^spill /, "", $4); print $2 " | " $3 " | " $4 " bytes"}')"
+    done <<< "$SP"
+  fi
   # P: the proof (the logits' hashes, gemm_check --quick)
   proof "$m"
   # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)

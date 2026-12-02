@@ -22,6 +22,29 @@ gemm::Kind gemm_kind() const {
 const gemm::Catalog& gemm_catalog() const { return gemm::catalog(gemm_kind()); }
 // the route of the product running now, set by the branches of today's code as the layer takes them over (gemm_op.h)
 gemm::Route gemm_route_ = gemm::Route::None;
+// A route for a scope of today's code (a branch of matmul1, a product gemm_run runs): gemm_route_ and the thread's
+// spill record (zrt::gemm_form_route, zero/clrt.h: the kernels created inside are recorded under it), the outer
+// route back at its end. Nothing with the switch off: the record and the route are the layer's alone
+struct GemmRouteScope {
+  Engine* e = nullptr;
+  gemm::Route was = gemm::Route::None;
+  const char *wk = nullptr, *wr = nullptr;
+  GemmRouteScope(Engine& en, gemm::Route r) {
+    if (!gemm_shared()) return;
+    e = &en, was = en.gemm_route_, wk = zrt::gemm_form_kind, wr = zrt::gemm_form_route;
+    en.gemm_route_ = r;
+    zrt::gemm_form_kind = gemm::kind_name(en.gemm_kind());
+    zrt::gemm_form_route = gemm::route_name(r);
+  }
+  ~GemmRouteScope() {
+    if (!e) return;
+    e->gemm_route_ = was;
+    zrt::gemm_form_kind = wk;
+    zrt::gemm_form_route = wr;
+  }
+  GemmRouteScope(const GemmRouteScope&) = delete;
+  GemmRouteScope& operator=(const GemmRouteScope&) = delete;
+};
 
 // A dense layer's matrix: C[:, c_off..] (+)= x * w^T over Mp rows (today's matmul, its arguments unchanged)
 void linear(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32,
@@ -87,9 +110,11 @@ bool gemm_run(const gemm::GemmOp& op) {
     case gemm::OpKind::Dense:
       matmul(op.name, *op.w, op.Mp, op.C, op.ldc, op.c_off, op.acc, op.act32, *op.from);
       return true;
-    case gemm::OpKind::GateUp:
+    case gemm::OpKind::GateUp: {
+      const GemmRouteScope rs(*this, op.fused ? gemm::Route::XwGu : gemm::Route::GemvGu);
       return op.fused ? xw_gu_matmul(*op.w, *op.w2, op.Mp, op.C, op.ldc, op.act32)
                       : gemv_gu(*op.w, *op.w2, op.Mp, op.C, *op.from);
+    }
     case gemm::OpKind::Experts:
     case gemm::OpKind::F32:
     case gemm::OpKind::F16: {
@@ -101,10 +126,8 @@ bool gemm_run(const gemm::GemmOp& op) {
         LOG_WRN("gemm-layer: route %s (%s) is not in GPU kind %s's catalog\n", gemm::route_name(op.route), op.name,
                 gemm::kind_name(gemm_kind()));
       }
-      const gemm::Route was = gemm_route_;
-      gemm_route_ = op.route;
+      const GemmRouteScope rs(*this, op.route);
       op.body(op.ctx);
-      gemm_route_ = was;
       return true;
     }
     default:

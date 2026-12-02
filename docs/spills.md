@@ -85,3 +85,7 @@ kernel form the process creates, with the driver's own spill and private bytes, 
   new spilling form, or one that spills more, fails; one that spills less or no more is lowered or removed in the same
   commit. Its rows are this table's laptop rows;
 - with the shared GEMM layer, the scan walks the planner's catalog for this GPU kind instead of the switch sets.
+  Its first part since Phase 1 (2026-12-03): with `ARC_GEMM_SHARED=1` the layer records every kernel form a route
+  builds, with the GPU kind, the route and the driver's spill and private bytes (`zrt::gemm_forms`, `zero/clrt.h`);
+  `ARC_GEMM_PLAN=1` prints each as `gemm-layer: form KIND | ROUTE | KERNEL | spill N | private N | GPU | OPTIONS`, and
+  the kit with `-Shared` / `--shared` keeps those lines in step A and counts them. Check-only for now.
