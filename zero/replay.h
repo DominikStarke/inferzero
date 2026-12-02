@@ -108,19 +108,29 @@ inline RpFns& rp_fns() {
       else if (!batch_fns(false).ok) why = "the driver cannot append lists to an immediate list";
     }
     r.ok = !why;
-    if (r.ok) zlog::eprintf("inferzero: ARC_REPLAY=1: generation steps recorded once in mutable command lists and replayed\n");
+    // (the driver's side only: each GPU's device is checked at its first step, rp_dev_ok, with a line of its own when
+    //  it cannot; the exit line counts what was replayed)
+    if (r.ok) zlog::eprintf("inferzero: ARC_REPLAY=1: the driver has mutable command lists; generation steps recorded once and replayed\n");
     else zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used: %s\n", why);
     return r;
   }();
   return f;
 }
 // whether this GPU's device can update a mutable list's arguments, group counts and sizes (bits 0-2)
-inline bool rp_dev_ok(const Dev& d) {
+// (flags: the device's mutableCommandFlags and mutableCommandListFlags as read, for the line that says why not)
+inline bool rp_dev_ok(const Dev& d, uint32_t* flags = nullptr, uint32_t* list_flags = nullptr) {
   RpFns::DevProps mp{(ze_structure_type_t)0x00020015, nullptr, 0, 0};
   ze_device_properties_t p{};
   p.stype = ZE_STYPE_DEVICE_PROPERTIES;
   p.pNext = &mp;
-  return zeDeviceGetProperties(d.dev, &p) == ZE_RESULT_SUCCESS && (mp.mutableCommandFlags & 7u) == 7u;
+  const bool got = zeDeviceGetProperties(d.dev, &p) == ZE_RESULT_SUCCESS;
+  if (flags) *flags = got ? mp.mutableCommandFlags : 0xFFFFFFFFu;
+  if (list_flags) *list_flags = got ? mp.mutableCommandListFlags : 0xFFFFFFFFu;
+  // (ARC_REPLAY_FORCE=1, a test, 2026-12-02: the 125H's driver reports 0x3e, everything but the kernel arguments' bit;
+  //  tried anyway, an update the driver refuses falls back as any refused update does, RpUpdate)
+  static const bool force = getenv("ARC_REPLAY_FORCE") && atoi(getenv("ARC_REPLAY_FORCE")) != 0;
+  if (force && got) return true;
+  return got && (mp.mutableCommandFlags & 7u) == 7u;
 }
 // a launch's or step's leaving the replay, by reason (the exit line's counts)
 enum RpWhy { RpKernel, RpUntracked, RpMemGen, RpUpdate, RpOther, RpWhyN };
@@ -446,10 +456,12 @@ inline bool rp_begin(int key) {
   if (r.off) return false;
   if (!r.dev_known) {
     r.dev_known = true;
-    r.dev_ok = rp_dev_ok(d);
+    uint32_t fl = 0, lfl = 0;
+    r.dev_ok = rp_dev_ok(d, &fl, &lfl);
     if (!r.dev_ok)
       zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used on GPU %d: its device cannot update a mutable list's "
-                    "arguments, group counts and sizes\n", d.index);
+                    "arguments, group counts and sizes (mutable command flags 0x%x, list flags 0x%x; 0xffffffff: not "
+                    "read)\n", d.index, fl, lfl);
   }
   if (!r.dev_ok) return false;
   rp_stats_at_exit();

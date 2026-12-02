@@ -937,7 +937,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   mutable bool rp_said_ = false;
   bool replay_family() const {
     if (!zrt::rp_env()) return false;
-    const char* why = !hp.inkling ? "only Inkling 2 so far"
+    // (ARC_REPLAY_ALL=1, a test, 2026-12-02: every model's one-token steps, to see which replay as they are: the exit
+    //  line counts each step's fallbacks by reason; --dump-logits against ARC_REPLAY=0 checks them bit for bit)
+    static const bool all = getenv("ARC_REPLAY_ALL") && atoi(getenv("ARC_REPLAY_ALL")) != 0;
+    const char* why = !hp.inkling && !all ? "only Inkling 2 so far"
                       : dsp_ ? "not with DSpark drafting"
                       : profile ? "not with the profiler"
                       : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
