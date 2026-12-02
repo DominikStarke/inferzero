@@ -830,7 +830,7 @@
       //  272 ms of a 512-token prompt's GPU time, pp512 102 -> 120 tok/s); =0 off; =1 on discrete cards too, not
       //  measured there yet)
       static const int tile_env = getenv("ARC_INK_CTRL_TILE") ? (atoi(getenv("ARC_INK_CTRL_TILE")) != 0 ? 1 : 0) : -1;
-      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_alch()));  // (Alchemist: engine_xe2.h)
+      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (discrete: engine_xe2.h)
       if (tile && T > 8 && KR <= 64) {
         cl_kernel kt = ink_k("ink_ctrl_fused_t");
         set_args(kt, 0, x, L.ctrl_forget[c].f, L.ctrl_gain[c].f, ink_lo_, ink_msgs_, moff, mst, EE, KR, TT);
@@ -879,7 +879,9 @@
   // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, generation after a
   //  4,096-token prompt 7.0 / 7.8 -> 9.2 / 9.6 tok/s, after 16,384 5.2 -> 8.1; against f32 token by token over 480
   //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
-  //  =0 off; =1 on discrete cards too, where the B60's gain waits for its owners' runs)
+  //  =0 off)
+  // (on every GPU kind since 2026-12-02: Alchemist (two A770s, #117) and B-series (a Pro B70, tg128 17.3 -> 39.6 alone),
+  //  engine_xe2.h)
   cl_mem ink_apart_ = nullptr, ink_acnt_ = nullptr;
   cl_kernel ink_adk_ = nullptr;
   static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)
@@ -887,7 +889,7 @@
     return v;
   }
   bool ink_attn_dec_want() const {
-    return ink_attn_dec_env() == 1 || (ink_attn_dec_env() < 0 && (zrt::integrated() || ink_alch()));
+    return ink_attn_dec_env() != 0;
   }
   mutable bool ink_attn_dec_said_ = false;  // (the line once: the flag first, no lock in the per-layer path)
   bool ink_attn_dec_on(int T) const {
@@ -895,9 +897,7 @@
     if (on && !ink_attn_dec_said_ && (ink_attn_dec_said_ = true) && first_for_device("ink_attn_dec"))
       zlog::eprintf("inferzero: Inkling 2: the decode attention for rows of up to 8: the keys split over many work-groups, "
                     "a sub-group a query head, 128 registers (%s)\n",
-                    ink_attn_dec_env() == 1 ? "ARC_INK_ATTN_DEC=1"
-                    : ink_alch()            ? "Alchemist; ARC_INK_ATTN_DEC=0 off"
-                                            : "an integrated GPU; ARC_INK_ATTN_DEC=0 off");
+                    ink_attn_dec_env() == 1 ? "ARC_INK_ATTN_DEC=1" : "every GPU; ARC_INK_ATTN_DEC=0 off");
     return on && T <= 8;
   }
   // (at alloc_inkling: the chunks' parts, 8 rows x H x 64 chunks x (D + 2) floats, 6.4 MB on Inkling 2 Mini, and the
@@ -1111,7 +1111,7 @@
         //  0.268 (both at position 126, where the per-tile experts' error is too), the same top token without near-ties
         //  98.1 % both. =0 off; =1 on discrete cards too, not measured there yet)
         static const int attn_pp_env = getenv("ARC_INK_ATTN_PP") ? (atoi(getenv("ARC_INK_ATTN_PP")) != 0 ? 1 : 0) : -1;
-        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && (zrt::integrated() || ink_alch()));
+        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && (zrt::integrated() || ink_disc4()));
         const int G = H / HKV;
         static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
         const int pp_tt = std::clamp(pp_tt_env, 1, std::max(1, 16 / G));
@@ -1151,8 +1151,7 @@
             zlog::eprintf("inferzero: Inkling 2: the prompt attention one sub-group a row and head, %d rows a work-group "
                           "(%s)\n", pp_tt,
                           attn_pp_env == 1 ? "ARC_INK_ATTN_PP=1"
-                          : ink_alch()     ? "Alchemist; ARC_INK_ATTN_PP=0 off"
-                                           : "an integrated GPU; ARC_INK_ATTN_PP=0 off");
+                                           : (std::string(ink_kind()) + "; ARC_INK_ATTN_PP=0 off").c_str());
           cl_kernel kp = ink_k("ink_attn_pp");
           int TN = T, tt = pp_tt;
           set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap,

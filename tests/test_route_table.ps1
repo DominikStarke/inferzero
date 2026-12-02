@@ -7,7 +7,8 @@
 # Fails (exit 1) when:
 #   MISSING  a kernel with no row: add it (scripts\gen-routes.ps1 regenerates the table from its family rules)
 #   NONE     a row whose destination no family rule gave (**none** in the table): add a rule
-#   STALE    a row whose kernel is gone from the code, unless its status says the old kernel was deleted
+#   STALE    a row whose kernel is gone from the code, unless its status says the old kernel was deleted; for a row
+#            "HEADER.h (CPU)" / "(NPU)" (a product computed off the GPU), a function no longer in that header
 # Windows PowerShell 5.1 and PowerShell 7.
 param([string]$Routes = "")
 $ErrorActionPreference = "Stop"
@@ -38,6 +39,18 @@ foreach ($l in (Get-Content $Routes -Encoding UTF8)) {
   $status = $c[$c.Count - 1].Trim()
   $rows[$key] = $status
   if ($l -match '\*\*none\*\*') { Write-Host "NONE     $($key -replace '\|', ' | '): no family rule gave its destination"; $bad++ }
+}
+
+# the products computed off the GPU: rows "HEADER.h (CPU)" / "(NPU)" name a function; it must still be in that header
+# (zero/**/HEADER.h), else the row is STALE (unless its status says it was deleted)
+$headers = @{}
+foreach ($f in Get-ChildItem (Join-Path $root "zero") -Recurse -Filter *.h) { $headers[$f.Name] = $f.FullName }
+foreach ($k in @($rows.Keys)) {
+  if ($k -notmatch '^(.+\.h) \((CPU|NPU)\)\|(\w+)$') { continue }
+  $hdr = $Matches[1]; $fn = $Matches[3]
+  $found = $headers.ContainsKey($hdr) -and
+           (Select-String -Path $headers[$hdr] -Pattern ('\b' + $fn + '\s*[\({]') -Quiet -Encoding UTF8)
+  if ($found) { $code[$k] = $true }
 }
 
 foreach ($k in ($code.Keys | Sort-Object)) {

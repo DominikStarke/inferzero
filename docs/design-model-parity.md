@@ -84,15 +84,33 @@ the iGPU path unchanged by discrete-only work.
    Inkling takes it), docs/multi-gpu.md (the layer split's list without Inkling), CONTRIBUTING.md 3.3 (Inkling as the
    example while it misses most rows). Every refusal says what works instead.
 2. Float experts as Q8_0 records for every MoE model (Inkling's `float_to_q8` path, shared).
-3. Copy drafting in front of DSpark (Inkling), and **drafting with no drafter file for every model** (the user,
-   2026-12-02: "no additional drafter file"; a contributor on Discord built such a drafter):
-   - copy (n-gram) drafting from the context whatever is loaded. Today the server drafts only with a drafter
-     (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`), so a model without an MTP head or drafter file never
-     drafts, though verification (`verify` / `verify_batch`) needs no drafter. Greedy text equal with and without;
-     tg A B B A on code-editing and quoting prompts, where copies are long;
-   - Inkling 2's self-draft, to measure: draft a token with its loop core (layers 6-17) run once instead of three
-     times, verified by the full model (the same text). It pays only if the acceptance rate beats the draft's cost
-     (about a third of a token); the number decides, opt-in until then.
+3. Copy drafting in front of DSpark (Inkling). Inkling 2's self-draft, to measure: draft a token with its loop core
+   (layers 6-17) run once instead of three times, verified by the full model (the same text); it pays only if the
+   acceptance rate beats the draft's cost (about a third of a token), opt-in until the number decides.
+   **Copy drafting with no drafter file, for every model** (the user, 12-02: taken out, then after discussing it,
+   "keep it in"; "it should work with or without mtp"): copy (n-gram) drafting from the context whatever is loaded,
+   one feature in front of whatever drafts (the user: "can it be general, like working with or without mtp,
+   dflash/flash2, dspark"): each step first looks for the last tokens earlier in the context; a match drafts what
+   followed there, and otherwise the loaded drafter drafts as it does now: the MTP head, DFlash2, Gemma's drafter,
+   DSpark, or nothing (one token as usual). Today (`engine_drafters.h` `mtp_draft`, checked 12-02) it already runs in
+   front of MTP, DFlash2 and Gemma's drafter with `--copy-draft`; the gaps: (a) DSpark returns before the lookup;
+   (b) with no drafter, the lookup is never reached (the server gates drafting on `has_mtp`, and the verify buffers
+   exist only with a drafter); (c) DSpark's own verification (`dsp_verify`) must take copied drafts too. One lookup and one verification path shared by all
+   drafters, as the block contract's drafting part (section 2), and the same switch and launcher option for every
+   model, so a user never has to know which drafter the file has. Today the server drafts only with a
+   drafter (`tools/server_chat.h`: `spec = eng_.has_mtp && ...`; about 40 places assume `has_mtp`, and the
+   verification buffers exist only with a drafter), so a file without an MTP head or drafter never drafts. What it's
+   for: code editing and agents, where answers repeat the context (on top of MTP, 11-21: a code edit +39 % on the 4B,
+   +26 % on the 27B; a summary unchanged); chat and reasoning gain nothing. Verification takes sampled requests too
+   (checked 12-02, `tools/server_chat.h`: every drafter but DSpark, which is greedy-only unless `ARC_DSP_SAMPLED=1`):
+   the token is sampled from the model's own row and a draft is kept only if it equals it, so a draft's acceptance is
+   the model's probability of it; low-temperature editing keeps most of the gain. (Speculative sampling proper, a
+   draft kept with probability min(1, p/q), gains nothing for a one-token draft like a copy, the same acceptance; it
+   could raise sampled acceptance only for drafters with a full distribution drafted by sampling, MTP's head, DFlash2
+   and Gemma's drafter: low priority, measured by acceptance at temperature 0.7-1.0.) Built after Phase 2's GEMV
+   strategies, since verification runs on the
+   2-8-row GEMV that still spills on B-series; checked by the greedy text equal with and without, tg A B B A on code
+   edits and summaries, dense and MoE (a failed draft costs a MoE model its extra experts).
 4. DeepSeek-V4.1: its chat template and tool parser, and its catalog entry; Qwen3's catalog entry; Inkling 2's entry
    in the Linux launcher's catalog (Windows has one; on Linux it is reachable only with `--model FILE`, found 12-02).
 

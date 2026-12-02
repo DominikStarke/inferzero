@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-02 (unreleased): two fixes from users' runs
+
+- **`gemm_check` no longer reports the SwiGLU-in-the-up-GEMM rows as errors with two-pass activations** (#117: 12 `not ok`
+  on a Pro B50 with Gemma 4 26B). The engine never takes that fused form there (Gemma 4, `ARC_H8_Q2`); the rows now
+  say `not taken`.
+- **A GPU that runs out of memory while the expert cache fills no longer stops the load** (#118: GPU 2 of three Pro
+  B50s with Flash Next). The cache gives back its last piece, says so in one line, and the model runs with the slots
+  it filled; the answers are the same.
+
+## 2026-12-02 (unreleased): Inkling 2 on B-series
+
+- **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
+  B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
+  1,062 tok/s, generation 17.3 -> 39.4 tok/s; after a 32K prompt 527 / 29.8. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_CTRL_TILE` and `ARC_INK_MOE_GEMM` each turn off with `=0`.
+- **Inkling 2's decode attention (`ARC_INK_ATTN_DEC`) is on by default on every GPU** (it was on integrated GPUs and
+  Alchemist only).
+- **On Alchemist cards `ARC_MOE_GU2` now applies to generation only**, as on integrated GPUs: in prompts the per-tile
+  form with it was 6 % slower on a B70, and with the expert GEMM on (the default there) prompts do not use it.
+
+## 2026-12-02 (unreleased): Inkling 2's attention for new tokens
+
+- **Inkling 2's attention for each new token takes about a third less time**, with the same results bit for bit: it
+  loads the next 4 keys' rows before working on them, instead of waiting on each key's in turn, and the cache keeps
+  each KV head's keys together. On a Core Ultra 5 125H, Inkling 2 Mini's attention a token after a 4,096-token prompt
+  29.2 -> 19.7 ms, after 16,384 tokens 45.0 -> 32.1 ms. `ARC_INK_ATTN_DEC_KB=1` loads one key at a time as before.
+
 ## 2026-12-02 (unreleased): Inkling 2 on Alchemist
 
 - **Inkling 2 runs 2.8-3.3x faster on prompts and 1.7-2.0x faster in generation on Arc A-series cards (A770 / A750 /
