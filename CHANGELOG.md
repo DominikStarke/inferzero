@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02 (unreleased): a split model's GPU order
+
+- **A model split over several alike cards puts the best-linked card first.** GPU 0 does the most work (the largest
+  shares, the shared expert, the head), so a card in a slow slot there slows every token. At the start the GPUs the
+  split takes are timed copying to and from host memory, and the fastest becomes GPU 0; cards within 15 % of each
+  other keep the driver's order. The result is kept in `gpu_order.txt` and timed again only when the driver or the
+  GPUs change. `ARC_GPU_ORDER=a,b,...` sets the order by hand. One GPU, and the integrated GPUs, are not touched.
+  On 3 Arc Pro B50s with the driver's first card in a PCIe x4 slot: a 512-token prompt about 3-4 % faster. By
+  catduckgnaf (PR #120, issue #113).
+
 ## 2026-12-02 (unreleased): faster tool-call checks
 
 - **The server checks a constrained tool call's next token 4-41x faster.** When a tool call is held to its schema,

@@ -181,6 +181,17 @@ struct ze_pci_ext_properties_t {
 };
 typedef ze_result_t(__stdcall* PFN_zeDevicePciGetPropertiesExt)(ze_device_handle_t, ze_pci_ext_properties_t*);
 inline PFN_zeDevicePciGetPropertiesExt zeDevicePciGetPropertiesExt = nullptr;
+// (optional too: the driver's version, a key of the GPU order's cache, ClRt::link_order; ze_api.h's
+//  ze_driver_properties_t, ZE_STRUCTURE_TYPE_DRIVER_PROPERTIES)
+#define ZE_STYPE_DRIVER_PROPERTIES 0x1u
+struct ze_driver_properties_t {
+  ze_structure_type_t stype;
+  void* pNext;
+  uint8_t uuid[16];  // (ze_driver_uuid_t)
+  uint32_t driverVersion;
+};
+typedef ze_result_t(__stdcall* PFN_zeDriverGetProperties)(ze_driver_handle_t, ze_driver_properties_t*);
+inline PFN_zeDriverGetProperties zeDriverGetProperties = nullptr;
 // a GPU's PCI address "dddd:bb:dd.f", or "" when the loader or the driver does not say
 inline void ze_pci_address(ze_device_handle_t d, char* out, size_t n) {
   if (n) out[0] = 0;
@@ -203,6 +214,7 @@ inline bool ze_load() {
   zeCommandListAppendMemoryRangesBarrier =
       (PFN_zeCommandListAppendMemoryRangesBarrier)plat::dl_sym(m, "zeCommandListAppendMemoryRangesBarrier");
   zeDevicePciGetPropertiesExt = (PFN_zeDevicePciGetPropertiesExt)plat::dl_sym(m, "zeDevicePciGetPropertiesExt");
+  zeDriverGetProperties = (PFN_zeDriverGetProperties)plat::dl_sym(m, "zeDriverGetProperties");
   return true;
 }
 

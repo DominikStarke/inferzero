@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-02, a split's GPU 0 is the best-linked card** (`zero/clrt.h` `link_order`, `src/gpu_order.h`; PR #120 by
+  catduckgnaf, #113; `ARC_GPU_ORDER` the override). 3 x Arc Pro B50, Linux, driver 26.40, the driver's first card on
+  PCIe 3.0 x4 (2.8 GB/s each way), the others on x8 (5.6); Ornith 35B-A3B Q4_K_M, `--bench-pp 512 --n 64`,
+  `ARC_TP_P2P=0`:
+
+  | GPUs | Driver's order (`ARC_GPU_ORDER=0,1,2`) | From the links |
+  |---|---|---|
+  | 3 | 1,336 / 70.3 tok/s | **1,378-1,390** / 67.9-69.5 (order 1,2,0) |
+
+  Prompt +3-4 %, generation the same within noise; 2 GPUs order 1,0 (1,171 / 64.7). One GPU and iGPUs: the same
+  device as before (the link timing runs only for `--gpus` above 1 on alike discrete cards). Not run on the laptop's
+  GPU before merging (the user's call); `test_gpu_order` passes.
+
 - **2026-12-02, the tool-call constraint's step shares the call so far** (`tools/tool_constraint.h`, PR #111 by
   catduckgnaf; `ARC_TOOL_PREFIX=0` the old check). Laptop (CPU), `test_tool_constraint` with the Qwen3.5-4B
   vocabulary, 400 steps a call, one whole-vocabulary step before / after:
