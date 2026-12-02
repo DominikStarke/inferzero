@@ -369,16 +369,18 @@ class VisionQwen3VL {
       }
       return;
     }
-    cl_kernel k = kern("vit_gemm_f16", "-cl-intel-256-GRF-per-thread " + vgdefs_);  // (128 registers spill: 2.2x slower)
-    int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
-    set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
-    const int vtm = vgdefs_.find("-DVTM=") != std::string::npos ? atoi(vgdefs_.c_str() + vgdefs_.find("-DVTM=") + 6) : 16;
-    const int tiles = M / vtm;
-    int wgy = vwgy_, cg = vcg_;
-    while (tiles % wgy) wgy /= 2;
-    while ((w.N / 16) % cg) cg /= 2;
-    size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {(size_t)16 * cg, (size_t)wgy};
-    e_.run("vit_gemm", k, 2, g, lw);
+    e_.gemm_body(gemm::OpKind::F16, "vit_gemm", gemm::Route::VitF16, [&] {  // (the shared layer, zero/gemm/layer.h)
+      cl_kernel k = kern("vit_gemm_f16", "-cl-intel-256-GRF-per-thread " + vgdefs_);  // (128 registers spill: 2.2x slower)
+      int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
+      set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
+      const int vtm = vgdefs_.find("-DVTM=") != std::string::npos ? atoi(vgdefs_.c_str() + vgdefs_.find("-DVTM=") + 6) : 16;
+      const int tiles = M / vtm;
+      int wgy = vwgy_, cg = vcg_;
+      while (tiles % wgy) wgy /= 2;
+      while ((w.N / 16) % cg) cg /= 2;
+      size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {(size_t)16 * cg, (size_t)wgy};
+      e_.run("vit_gemm", k, 2, g, lw);
+    });
   }
   // LayerNorm of the n valid rows into `out` (f32)
   void ln(cl_mem x, cl_mem w, cl_mem b, int Mp, int n, cl_mem out) {

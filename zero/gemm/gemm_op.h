@@ -17,8 +17,8 @@ struct GpuWeight;
 namespace gemm {
 
 // What a product is (design 3.1's helpers): a dense layer's matrix, a stacked or fused gate and up, one MoE part, or
-// one of the f32 / bf16 products
-enum class OpKind : int { Dense, GateUp, Experts, F32 };
+// one of the f32 / bf16 products, or an encoder's f16 GEMM
+enum class OpKind : int { Dense, GateUp, Experts, F32, F16 };
 
 // Today's routes, each a branch of today's code (design 3.3's strategies before they are merged; docs/routes.md has
 // every kernel's row). Recorded per launch while the layer runs a product, so the catalog's spill record (branch 5)
@@ -36,8 +36,10 @@ enum class Route : int {
   ExpertSmall,  // layer_moe: the per-tile expert kernels (decode_moe.cl moe_gateup_q / moe_down_q)
   ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/xe2/engine_moe_xw.h)
   ExpertGemm,   // moe_gemm: decode_w8 then gemm.cl -DMOE_TILES (gemm_x8.cl on 8-lane XMX)
+  ExpertTile,   // layer_moe, GSQ experts (not moe_std): moe.cl moe_gateup / moe_down over the tiles
   ExpertCpu,    // xcpu_run: expert-cache misses computed by the CPU (ARC_XCPU)
   F32,          // gemv_bf16 / gemv_f32 / hc_gemm_f32 / ink_mm_f32
+  VitF16,       // the vision / audio encoders: ops_vit.cl vit_gemm_f16 on f16 rows
   Count
 };
 inline const char* route_name(Route r) {
@@ -54,8 +56,10 @@ inline const char* route_name(Route r) {
     case Route::ExpertSmall: return "expert_small";
     case Route::ExpertRg: return "expert_rg";
     case Route::ExpertGemm: return "expert_gemm";
+    case Route::ExpertTile: return "expert_tile";
     case Route::ExpertCpu: return "expert_cpu";
     case Route::F32: return "f32";
+    case Route::VitF16: return "vit_f16";
     default: return "?";
   }
 }
@@ -73,6 +77,9 @@ struct GemmOp {
   int acc = 0;                   // 0 store, 1 add, 2 SwiGLU (today's matmul acc)
   bool act32 = false;            // per-32 activation scales
   bool fused = false;            // GateUp: the prompt form (gate's output and SwiGLU in up's epilogue)
+  Route route = Route::None;     // Experts / F32 / F16: the branch of today's code that runs (gemm_run notes it)
+  void (*body)(void*) = nullptr; // Experts / F32 / F16: today's code for the product, unchanged (Phase 1)
+  void* ctx = nullptr;           // its captures
   const std::source_location* from = nullptr;  // the model file's line (ARC_GEMM_PLAN)
 };
 

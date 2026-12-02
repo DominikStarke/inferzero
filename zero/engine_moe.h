@@ -23,7 +23,7 @@
         size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
         run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
       }
-      {
+      linear_f32("gemm_router", [&] {
         // (prompt chunks: 4 rows x 4 tokens per sub-group, gemv_bf16 -DW_F32; single tokens as before)
         static const bool g4_rt = !getenv("ARC_G4_RTILE") || atoi(getenv("ARC_G4_RTILE")) != 0;
         int K = E, N = NR, ld = NR;  // (all the padded rows: the logit past the experts stays 0, not stale)
@@ -39,17 +39,19 @@
           size_t gws[2] = {(size_t)16 * NR, (size_t)T}, lws[2] = {16, 1};
           run("gemm_router", k, 2, gws, lws);
         }
-      }
+      });
       rmsnorm_quant(x_, 0, L.ffn_norm2, E, Mp, T, 1);
     } else if (L.router_bf16) {  // (Flash Next's precise mode: the router in f32 on the mixer's f32 block input, hco_)
       // (prompt chunks: 4 rows x 4 tokens per sub-group, 4K prompt 744 -> 229 ms; single tokens one row each, enough
       //  sub-groups to keep the reads going: 4 rows gave only 68 of them)
-      const int rt = T > 8 ? 4 : 1, tt = T > 8 ? 4 : 1;
-      cl_kernel k = kernel("ops", "-DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt), "gemv_bf16");
-      int K = E, N = NR, nt = T, ld = NR;
-      set_args(k, 0, hco_, K, L.router_bf16, N, nt, rl_, ld);
-      size_t g2[2] = {(size_t)16 * ((NR + rt - 1) / rt), (size_t)(T + tt - 1) / tt}, l2[2] = {16, 1};
-      run("gemm_router", k, 2, g2, l2);
+      linear_f32("gemm_router", [&] {
+        const int rt = T > 8 ? 4 : 1, tt = T > 8 ? 4 : 1;
+        cl_kernel k = kernel("ops", "-DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt), "gemv_bf16");
+        int K = E, N = NR, nt = T, ld = NR;
+        set_args(k, 0, hco_, K, L.router_bf16, N, nt, rl_, ld);
+        size_t g2[2] = {(size_t)16 * ((NR + rt - 1) / rt), (size_t)(T + tt - 1) / tt}, l2[2] = {16, 1};
+        run("gemm_router", k, 2, g2, l2);
+      });
     } else if (!hp.hc && !hp.ds41) {  // (DeepSeek-V4.1: ds_collapse wrote the input, f32 in hco_ and int8 in aq_)
       rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, 1);
     }
@@ -62,17 +64,17 @@
     if (g4 || ink) {
       // (done above; Inkling: by ink_layer)
     } else if (T == 1 && L.rgu.raw) {
-      matmul("gemm_router_sh", L.rgu, Mp, rgu_out_, 0, 0, 0, true);
+      linear("gemm_router_sh", L.rgu, Mp, rgu_out_, 0, 0, 0, true);
       rl = L.router_bf16 ? rl_ : rgu_out_;
       gu = rgu_gu_;
     } else if (fused) {
-      if (!L.router_bf16) matmul("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
-      matmul("gemm_gate_sh", L.gate_sh, Mp, big_, Fs, 0, 0, true);
-      matmul("gemm_up_sh", L.up_sh, Mp, big_, Fs, 0, 2, true);
+      if (!L.router_bf16) linear("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
+      linear("gemm_gate_sh", L.gate_sh, Mp, big_, Fs, 0, 0, true);
+      linear("gemm_up_sh", L.up_sh, Mp, big_, Fs, 0, 2, true);
     } else {
-      if (!L.router_bf16) matmul("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
-      matmul("gemm_gate_sh", L.gate_sh, Mp, big_, 2 * Fs, 0, 0, true);
-      matmul("gemm_up_sh", L.up_sh, Mp, big_, 2 * Fs, Fs, 0, true);
+      if (!L.router_bf16) linear("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
+      linear("gemm_gate_sh", L.gate_sh, Mp, big_, 2 * Fs, 0, 0, true);
+      linear("gemm_up_sh", L.up_sh, Mp, big_, 2 * Fs, Fs, 0, true);
     }
     if (gc_rl_) gc_route_set(rl, T, ldl);  // (tools/gemm_check.cpp: routings of its own, zero/gemm_check.h; null otherwise)
     // routing, then the slots grouped by expert and their tiles
@@ -503,9 +505,9 @@
       };
       if (nh > 0 && ng > 0) {
         write_lists();
-        gateup_q(xt_hit_);
+        experts("moe_gateup", gemm::Route::ExpertSmall, [&] { gateup_q(xt_hit_); });
         quant_h();
-        down_q(xt_hit_);
+        experts("moe_down", gemm::Route::ExpertSmall, [&] { down_q(xt_hit_); });
         tiles = xt_miss_;
       } else if (!xmiss.empty() && nh + ng > 0) {  // (the GPU's experts are the hits alone, or the copied misses alone)
         write_lists();
@@ -545,19 +547,26 @@
         zrt::sync();
       }
     }
-    if (use_rg) {
-      moe_rg(L, 0, Mp, max_tiles);
-    } else if (use_gemm_gu) {
-      moe_gemm(L, 0, Mp);
-    } else if (hp.moe_std) {
-      if (xgpu) gateup_q(tiles);  // (ARC_XCPU: none when the CPU takes all of the layer's experts)
-    } else {
-      cl_kernel k = kernel("moe", defs, "moe_gateup");
-      int M = Mp, K = E;
-      set_args(k, 0, L.ex_q[0], L.ex_s[0], L.ex_q[1], L.ex_s[1], aq_, asc_, M, K, F, mtiles_, stok_, mh_);
-      size_t gws[2] = {(size_t)F, max_tiles}, lws[2] = {16, 1};
-      run("moe_gateup", k, 2, gws, lws);
-    }
+    // (the experts' gate / up and down through the shared layer: today's branches unchanged, each named by its route)
+    const auto ex_route = [&](bool rg, bool gm) {
+      return rg ? gemm::Route::ExpertRg : gm ? gemm::Route::ExpertGemm
+             : hp.moe_std ? gemm::Route::ExpertSmall : gemm::Route::ExpertTile;
+    };
+    experts("moe_gateup", ex_route(use_rg, use_gemm_gu), [&] {
+      if (use_rg) {
+        moe_rg(L, 0, Mp, max_tiles);
+      } else if (use_gemm_gu) {
+        moe_gemm(L, 0, Mp);
+      } else if (hp.moe_std) {
+        if (xgpu) gateup_q(tiles);  // (ARC_XCPU: none when the CPU takes all of the layer's experts)
+      } else {
+        cl_kernel k = kernel("moe", defs, "moe_gateup");
+        int M = Mp, K = E;
+        set_args(k, 0, L.ex_q[0], L.ex_s[0], L.ex_q[1], L.ex_s[1], aq_, asc_, M, K, F, mtiles_, stok_, mh_);
+        size_t gws[2] = {(size_t)F, max_tiles}, lws[2] = {16, 1};
+        run("moe_gateup", k, 2, gws, lws);
+      }
+    });
     if (xgpu) quant_h();
     // shared expert down: its quantized input replaces the FFN input in aq_ (the expert GEMM above has read it)
     if (!g4 && !ink) {  // (Inkling: no shared expert)
@@ -566,21 +575,24 @@
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
       if (wide_rows(T)) run_rows_wide("swiglu_quant", k_swiglu_, Fs, T);
       else run("swiglu_quant", k_swiglu_, 2, gws, lws);
-      matmul("gemm_down_sh", L.down_sh, Mp, msh_, E, 0, 0, true);
+      linear("gemm_down_sh", L.down_sh, Mp, msh_, E, 0, 0, true);
     }
-    if (rg_down) {
-      moe_rg(L, 2, Mp, max_tiles);
-    } else if (use_gemm || ink_dn) {
-      moe_gemm(L, 2, Mp);
-    } else if (hp.moe_std) {
-      if (xgpu) down_q(tiles);
-    } else {
-      cl_kernel k = kernel("moe", defs, "moe_down");
-      set_args(k, 0, L.ex_q[2], L.ex_s[2], mhq_, mhsc_, slots_, F, E, mtiles_, swt_, my_);
-      size_t gws[2] = {(size_t)E, max_tiles}, lws[2] = {16, 1};
-      run("moe_down", k, 2, gws, lws);
-    }
-    if (!xmiss.empty()) xcpu_run(L, xmiss, Mp, q2f && xcpu_q2());  // (ARC_XCPU_Q2=0: one pass on the CPU)  // (the CPU's slots copied into my_ ahead of moe_combine)
+    experts("moe_down", ex_route(rg_down, use_gemm || ink_dn), [&] {
+      if (rg_down) {
+        moe_rg(L, 2, Mp, max_tiles);
+      } else if (use_gemm || ink_dn) {
+        moe_gemm(L, 2, Mp);
+      } else if (hp.moe_std) {
+        if (xgpu) down_q(tiles);
+      } else {
+        cl_kernel k = kernel("moe", defs, "moe_down");
+        set_args(k, 0, L.ex_q[2], L.ex_s[2], mhq_, mhsc_, slots_, F, E, mtiles_, swt_, my_);
+        size_t gws[2] = {(size_t)E, max_tiles}, lws[2] = {16, 1};
+        run("moe_down", k, 2, gws, lws);
+      }
+    });
+    // (ARC_XCPU_Q2=0: one pass on the CPU; the CPU's slots copied into my_ ahead of moe_combine)
+    if (!xmiss.empty()) experts("moe_cpu", gemm::Route::ExpertCpu, [&] { xcpu_run(L, xmiss, Mp, q2f && xcpu_q2()); });
     if (tp_moe()) {
       tp_moe_combine(T);  // (this GPU's experts + the shared expert on GPU 0, summed over the GPUs)
     } else if (ink && ink_defer_combine_) {

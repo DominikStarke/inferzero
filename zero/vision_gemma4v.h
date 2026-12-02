@@ -369,14 +369,16 @@ class VisionGemma4V : public GemmaImageEncoder {
       e_.cur_T_ = saved;
       return;
     }
-    cl_kernel k = kern("vit_gemm_f16", "-cl-intel-256-GRF-per-thread");
-    int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
-    set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
-    const int tiles = M / 16;
-    int wgy = 8;
-    while (tiles % wgy) wgy /= 2;
-    size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {16, (size_t)wgy};
-    e_.run("vit_gemm", k, 2, g, lw);
+    e_.gemm_body(gemm::OpKind::F16, "vit_gemm", gemm::Route::VitF16, [&] {  // (the shared layer, zero/gemm/layer.h)
+      cl_kernel k = kern("vit_gemm_f16", "-cl-intel-256-GRF-per-thread");
+      int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
+      set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
+      const int tiles = M / 16;
+      int wgy = 8;
+      while (tiles % wgy) wgy /= 2;
+      size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {16, (size_t)wgy};
+      e_.run("vit_gemm", k, 2, g, lw);
+    });
   }
   void norm(cl_mem x, int ldx, cl_mem w, float lo, float hi, cl_mem out, int ldo, int n) {
     cl_kernel k = kern("g4v_norm", "");

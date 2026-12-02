@@ -345,10 +345,10 @@
   // zero/engine_tp.h) when the model is split.
   void tp_out(const char* name, const GpuWeight& w, int Mp, int act32) {
     // (attention kept whole on every shard: its output is the same everywhere, added as in one piece)
-    if (!tp_on() || (tp_att_whole_ && !strcmp(name, "gemm_o"))) return matmul(name, w, Mp, x_, hp.n_embd, 0, 1, act32);
+    if (!tp_on() || (tp_att_whole_ && !strcmp(name, "gemm_o"))) return linear(name, w, Mp, x_, hp.n_embd, 0, 1, act32);
     if (tpo_ && tpo_out(name, w, Mp, act32)) return;  // (ARC_TP_OVERLAP: the sum on the sum thread)
     if (!tp_part_) tp_part_ = buf((size_t)max_chunk * hp.n_embd * 4);
-    matmul(name, w, Mp, tp_part_, hp.n_embd, 0, 0, act32);
+    linear(name, w, Mp, tp_part_, hp.n_embd, 0, 0, act32);
     tp_reduce(cur_T_);
   }
   // An attention layer on a shard without kv-heads (tp_att_idle_): no part of its own, the other shards' summed
@@ -362,9 +362,9 @@
   // Flash Next's block output (ssm_out, attn_output): into hco_, which hc_combine then adds to the residual streams;
   // split, the shards' partial outputs summed into hco_ (cleared first: the same sums as tp_out's, another destination)
   void tp_out_hc(const char* name, const GpuWeight& w, int Mp, int act32) {
-    if (!tp_on() || (tp_att_whole_ && !strcmp(name, "gemm_o"))) return matmul(name, w, Mp, hco_, hp.n_embd, 0, 0, act32);
+    if (!tp_on() || (tp_att_whole_ && !strcmp(name, "gemm_o"))) return linear(name, w, Mp, hco_, hp.n_embd, 0, 0, act32);
     if (!tp_part_) tp_part_ = buf((size_t)max_chunk * hp.n_embd * 4);
-    matmul(name, w, Mp, tp_part_, hp.n_embd, 0, 0, act32);
+    linear(name, w, Mp, tp_part_, hp.n_embd, 0, 0, act32);
     tp_reduce_hc(cur_T_);
   }
   void tp_reduce_hc(int rows) {
@@ -418,9 +418,9 @@
   // to a scratch buffer and are packed back, the kernels stay as they are.
   void gdn_ab(const Layer& L, int Mp, int act32) {
     const int nab = 2 * hp.ssm_nv;
-    if (L.ab.N == nab) return matmul("gemm_ab", L.ab, Mp, gb_, nab, 0, 0, act32);
+    if (L.ab.N == nab) return linear("gemm_ab", L.ab, Mp, gb_, nab, 0, 0, act32);
     if (!tp_ab_) tp_ab_ = buf((size_t)max_chunk * L.ab.N * 4);
-    matmul("gemm_ab", L.ab, Mp, tp_ab_, L.ab.N, 0, 0, act32);
+    linear("gemm_ab", L.ab, Mp, tp_ab_, L.ab.N, 0, 0, act32);
     tp_build();
     int ld = L.ab.N, n = nab, rows = cur_T_;
     set_args(k_tp_pack_, 0, tp_ab_, ld, gb_, n, rows);

@@ -1,7 +1,8 @@
 // A part of class Engine (zero/engine.h), included inside the class body: the shared GEMM layer's calls, Phase 1
 // (docs/design-shared-gemm.md 3.1 and step 1; docs/plan-2026-11-30.md item 4). The model files call linear (and, as
-// their routes move, linear_gu and experts) instead of naming a kernel's function. With ARC_GEMM_SHARED=1 a call is
-// described as a GemmOp and run by gemm_run; off (the default) it calls today's function directly, as before.
+// their routes move, linear_gu, experts, linear_f32 and gemm_body) instead of naming a kernel's function. With
+// ARC_GEMM_SHARED=1 a call is described as a GemmOp and run by gemm_run; off (the default) it calls today's function
+// directly, as before.
 // Both run today's code unchanged: the same functions, kernels, options and launches, so the results are bit for bit
 // the same either way (checked per branch: golden hashes, gemm_check, the launch budget, split models on ARC_TP_SIM).
 // ARC_GEMM_SHARED goes at Phase 4, when every route is the layer's own (design 6.0a point 2).
@@ -42,6 +43,33 @@ bool linear_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C, int ldc
   return gemm_run(op);
 }
 
+// The products whose code Phase 1 does not split into a GemmOp's fields yet: one MoE part over its tiles (experts) and
+// the f32 / bf16 products (linear_f32). The caller passes today's code as fn and the branch it takes as route; fn runs
+// as it is, off or on. On, it runs inside gemm_run, which notes the route first (its catalog check, ARC_GEMM_PLAN)
+template <class Fn>
+void gemm_body(gemm::OpKind k, const char* name, gemm::Route route, Fn&& fn,
+               const std::source_location from = std::source_location::current()) {
+  if (!gemm_shared()) {
+    fn();
+    return;
+  }
+  using F = std::remove_reference_t<Fn>;
+  gemm::GemmOp op;
+  op.op = k, op.name = name, op.route = route, op.from = &from;
+  op.body = [](void* c) { (*static_cast<F*>(c))(); };
+  op.ctx = const_cast<void*>(static_cast<const void*>(std::addressof(fn)));
+  gemm_run(op);
+}
+template <class Fn>
+void experts(const char* name, gemm::Route route, Fn&& fn,
+             const std::source_location from = std::source_location::current()) {
+  gemm_body(gemm::OpKind::Experts, name, route, std::forward<Fn>(fn), from);
+}
+template <class Fn>
+void linear_f32(const char* name, Fn&& fn, const std::source_location from = std::source_location::current()) {
+  gemm_body(gemm::OpKind::F32, name, gemm::Route::F32, std::forward<Fn>(fn), from);
+}
+
 // Runs one product with today's code for its kind; false: a GateUp form not taken (linear_gu)
 bool gemm_run(const gemm::GemmOp& op) {
   if (plan_on() && !gemm_said_) {  // (ARC_GEMM_PLAN=1: once an engine, the layer's GPU kind and its catalog)
@@ -58,8 +86,26 @@ bool gemm_run(const gemm::GemmOp& op) {
     case gemm::OpKind::GateUp:
       return op.fused ? xw_gu_matmul(*op.w, *op.w2, op.Mp, op.C, op.ldc, op.act32)
                       : gemv_gu(*op.w, *op.w2, op.Mp, op.C, *op.from);
+    case gemm::OpKind::Experts:
+    case gemm::OpKind::F32:
+    case gemm::OpKind::F16: {
+      // (a route this GPU kind's catalog does not list: the catalog is missing a branch of today's code; said once
+      //  per route, the product runs as it is)
+      const int ri = (int)op.route;
+      if (!gemm_catalog().has(op.route) && !(gemm_missing_ >> ri & 1)) {
+        gemm_missing_ |= 1u << ri;
+        LOG_WRN("gemm-layer: route %s (%s) is not in GPU kind %s's catalog\n", gemm::route_name(op.route), op.name,
+                gemm::kind_name(gemm_kind()));
+      }
+      const gemm::Route was = gemm_route_;
+      gemm_route_ = op.route;
+      op.body(op.ctx);
+      gemm_route_ = was;
+      return true;
+    }
     default:
       throw std::logic_error(std::string("gemm_run: ") + op.name + ": this product's kind is not on the layer yet");
   }
 }
 bool gemm_said_ = false;
+uint32_t gemm_missing_ = 0;  // (the routes said missing from the catalog, one bit each)
