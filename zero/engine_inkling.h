@@ -515,7 +515,9 @@
     for (int i = 0; i < 8; ++i) a_off[i] = a_end, a_end += (M * a_rows[i] * 4 + 255) / 256 * 256;
     cl_mem* a_dst[8] = {&ink_q_, &ink_g_, &ink_att_, &ink_k0_, &ink_v0_, &ink_kc_, &ink_vc_, &ink_r_};
     static const bool no_share = getenv("ARC_INK_ATTN_OWN") && atoi(getenv("ARC_INK_ATTN_OWN")) != 0;  // (A/B)
-    const bool shared = moe_yb_ && a_end <= moe_yb_bytes_ && !no_share;
+    // (on the size, not the pointer: a dry plan's buf() returns no buffer, and the plan must count the sharing as the
+    //  real load makes it; ink_sub returns nullptr when dry. The Researcher's review of be74cfd2)
+    const bool shared = moe_yb_bytes_ > 0 && a_end <= moe_yb_bytes_ && !no_share;
     for (int i = 0; i < 8; ++i) *a_dst[i] = shared ? ink_sub(moe_yb_, a_off[i], M * a_rows[i] * 4) : f(a_rows[i]);
     ink_s_ = f(hp.n_head);
     {  // (the stacked projections' one-token output and each layer's views of it, ink_stack_load)
