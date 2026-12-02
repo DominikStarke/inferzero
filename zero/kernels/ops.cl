@@ -425,12 +425,13 @@ __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global cons
   const int m0 = get_global_id(1) * CT, hg = get_global_id(0) / SG, lane = get_sub_group_local_id();
   const int c0 = hg * 128 + lane * 8;
   if (m0 >= M_valid) return;
-  // taps: cw [c][4] -> wt[t] = weights of tap t for channels c0..c0+7
-  const float16 wa = vload16(0, cw + (size_t)c0 * 4), wb = vload16(1, cw + (size_t)c0 * 4);
-  const float8 wt0 = (float8)(wa.s0, wa.s4, wa.s8, wa.sc, wb.s0, wb.s4, wb.s8, wb.sc);
-  const float8 wt1 = (float8)(wa.s1, wa.s5, wa.s9, wa.sd, wb.s1, wb.s5, wb.s9, wb.sd);
-  const float8 wt2 = (float8)(wa.s2, wa.s6, wa.sa, wa.se, wb.s2, wb.s6, wb.sa, wb.se);
-  const float8 wt3 = (float8)(wa.s3, wa.s7, wa.sb, wa.sf, wb.s3, wb.s7, wb.sb, wb.sf);
+  // taps: cw [c][4], the 4 taps of channel c0 + i read where channel i's sum takes them (GDN_TAP below). (Before,
+  //  two float16 loads and the four float8 tap vectors built from them were all live, and the kernel spilled 1,024
+  //  bytes a thread, 1,600 with CONV_UPD, on the Core Ultra 5 125H (Xe-LPG, driver 32.0.101.9175), as the driver
+  //  reports it; 1,728 / 1,536 on Alchemist and Arrow Lake (#117). The eight taps held as float4s still spilled 768:
+  //  with 32-byte registers a float takes 2 of the 128 at 16 lanes, so the taps alone were 64. The same products and
+  //  sums in the same order)
+  __global const float* cwp = cw + (size_t)c0 * 4;
   float8 h[3];
 #pragma unroll
   for (int t = 0; t < 3; ++t) {
@@ -447,7 +448,15 @@ __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global cons
     const int m = m0 + j;
     if (m >= M_valid) break;
     const float8 x = xs[j];
-    const float8 acc = wt0 * h[0] + wt1 * h[1] + wt2 * h[2] + wt3 * x;
+    float8 acc;
+#define GDN_TAP(s, i)                                                     \
+  {                                                                       \
+    const float4 wi = vload4(i, cwp);                                     \
+    acc.s = wi.x * h[0].s + wi.y * h[1].s + wi.z * h[2].s + wi.w * x.s;   \
+  }
+    GDN_TAP(s0, 0); GDN_TAP(s1, 1); GDN_TAP(s2, 2); GDN_TAP(s3, 3);
+    GDN_TAP(s4, 4); GDN_TAP(s5, 5); GDN_TAP(s6, 6); GDN_TAP(s7, 7);
+#undef GDN_TAP
     float8 v = acc / (1.0f + exp(-acc));
     if (qk) {
       const float ss = sub_group_reduce_add(dot(v.lo, v.lo) + dot(v.hi, v.hi));
