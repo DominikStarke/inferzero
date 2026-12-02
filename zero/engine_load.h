@@ -816,6 +816,7 @@
           mem_mtp_ += gpu_bytes - g0;  // (the state of a verification pass, for rejected drafts)
         }
       } else {
+        // ARC_TP_ATT_KVSPLIT: idle shards still load their one kv-head's weights and KV cache; attention compute is skipped.
         load_attn(L, p);
       }
       if (hp.moe) {
