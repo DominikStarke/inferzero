@@ -219,6 +219,18 @@ The order of the decision:
 2. **Presets** (3.2), if one matches.
 3. **The tuning cache.** For prompt shapes, the fastest of a few candidate tilings is measured on first use. It's saved in `%USERPROFILE%\.inferzero\tune\<device uuid>-<driver>.txt`, next to the kernel cache. Only exact candidates are tuned, so tuning never changes a result, only the speed. It starts opt-in (`ARC_GEMM_TUNE=1`) and becomes the default once contributors' cards show it is stable.
 
+**What is tuned covers every model's shapes and every exact form** (the user, 2026-12-02: Inkling on XMX everywhere
+with its KL where it is, "we need to pick the fastest tile and workgroup etc"):
+- the candidates per entry: the tile (M x N), the work-group, the K step, the register file (128 / 256), the
+  sub-group width (16, and 32 on Xe3 for the non-DPAS forms, 3.2), the 2D block loads, the submission form;
+- the shape classes include the small and skinny products models like Inkling have (n_embd 2,304: the controllers'
+  K = 64 and 2E -> 64, the router's 128 rows, q / rel / sink / kcp / vcp grouped, the experts' 1,152 / 1,280 K), not
+  only the Qwen sizes the catalogs were measured on;
+- attention (3.6) is tuned the same way among its exact forms (the int8 XMX attention against `attn_q8`); a
+  format-changing form (`attn_fx`'s f16 softmax, H8) is a candidate only for a model whose KL allows it (section 4);
+- the catalogs' starting values come from contributors' sweeps per architecture (`gpu_sweep`, `xw_peak --all`, the
+  kit's `-Full`), a test package per Phase 2 step, so each architecture's entries are measured on its own cards.
+
 The plan is computed once per weight and shape class and cached on the weight, as `g1k` / `guk` are today. The hot path does no string building or map lookups beyond today's.
 
 Switches:
