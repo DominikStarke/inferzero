@@ -6,6 +6,18 @@
   55 KB less GPU memory a prompt-chunk token (0.2 GiB at chunk 4,096), left to the expert cache. The same answers, bit
   for bit. `ARC_INK_ATTN_OWN=1` gives them buffers of their own again.
 
+## 2026-12-02 (unreleased): Inkling 2's prompts on integrated GPUs
+
+- **Inkling 2 reads prompts of 1,024 tokens and more up to 1.5x faster on integrated GPUs.** Its prompt chunk is 4,096
+  there (it was 512), and the experts of a chunk of more than 1,023 tokens go through one int8 GEMM, each decoded once
+  a chunk instead of every 16 tokens; shorter chunks keep the per-tile kernels, faster there. On a Core Ultra 5 125H,
+  Inkling 2 Mini: 1,024 tokens 143-150 -> 188-195 tok/s, 4,096 128-130 -> 197-202, 16,384 84-91 -> 113-121, 32,768
+  54-64 -> 75-80; 512 tokens as before. The chunk's buffers take ~0.5 MB a token more (~1.8 GiB at 4,096); where the
+  GPU's share cannot then hold every expert, the rest come from the RAM tier. Not bit-identical in long prompts (the
+  experts' sums in another order): against an f32 reference over 2,048 prompt tokens the KL mean is 0.0056 (0.0067
+  before) and the top token agrees as often. `ARC_INK_CHUNK_AUTO=0` keeps chunk 512 per tile; `--chunk` sets the chunk;
+  `ARC_INK_MOE_GEMM=0` keeps the per-tile kernels; `ARC_INK_MOE_GEMM_MIN=N` moves the GEMM's start.
+
 ## 2026-12-02 (unreleased): a split model's GPU order
 
 - **A model split over several alike cards puts the best-linked card first.** GPU 0 does the most work (the largest

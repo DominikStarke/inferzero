@@ -93,6 +93,37 @@ That property is what every speed change is held to:
     prompt tokens + 128 generated, shared against own, bit for bit (D37BDA77...).
   - Memory: ~55 KB a chunk token less.
 
+- **2026-12-02, Inkling 2 on integrated GPUs: chunk 4,096 and the prompt's experts through decode + GEMM from 1,024
+  rows** (`zero/engine_inkling.h` `ink_chunk_igpu`, from `fix/ink-chunk-igpu-r`; `zero/engine_moe.h`
+  `ink_moe_gemm_on` / `ink_gemm_min`: integrated GPUs more than 1,023 rows, discrete cards more than 256 as before;
+  `ARC_INK_CHUNK_AUTO=0`: 512 per tile; the start line says the chunk). 4,096 on every integrated GPU whatever its
+  memory (the user's choice: "just make it 4096, we'll ask users to test"), clamped only by the context's length. On
+  the laptop's 125H (32 GB) every expert stays in the cache at 4,096 (13.56 GiB, 100 %); at 8,192 the cache kept 81-88
+  % and was no faster. Unmeasured on the Arc 140T / 140V, the B390, Iris Xe and the Xe-LPG desktops: a 16 GB-RAM iGPU
+  may keep fewer experts resident at 4,096, the RAM tier holding the rest. Laptop, Inkling 2 Mini UD-IQ4_XS,
+  `--bench-pp N --n 1`, tok/s (3 runs each), old = `ARC_INK_CHUNK_AUTO=0 ARC_INK_MOE_GEMM=0` (chunk 512, per tile),
+  A B B A:
+
+  | Prompt | Old | New | |
+  |---|---|---|---|
+  | 512 | 153-158 | 152-156 | the same (below the GEMM's minimum; chunk 1,024 from the context's length) |
+  | 1,024 | 143-150 | 188-195 | +30 % |
+  | 4,096 | 128-130 | 197-202 | +54 % |
+  | 16,384 | 84-91 | 113-121 | +30 % |
+  | 32,768 | 54-64 | 75-80 | +30 % (one pair) |
+
+  - Where the GEMM starts, at chunk 4,096, per tile / GEMM: pp512 151 / 112-123 (at chunk 512), pp1024 141-143 /
+    160-167, pp2048 133-142 / 190-195, pp3072 131-135 / 194-195: from 1,024 rows.
+  - Chunk 8,192 against 4,096 (the GEMM): pp8192 150 / 152-170 (the cache 88 %), pp16384 113-121 / 105-115 (85 %),
+    pp32768 75-80 / 71-87 (81 %): no clear gain, 4,096 kept.
+  - Answers: KL against f32 (480 tokens: the prompt stays below the GEMM's minimum) prompt 0.00447 / max 0.268 / 98.1
+    %, decode 0.00397 / 0.084 / 98.5 % (as before); 2,048 prompt tokens at `--chunk 2048`, mean / max / the same top
+    token without near-ties: per tile 0.00672 / 0.626 / 98.4 %, the GEMM 0.00564 / 0.118 / 98.1 %. Golden base /
+    short on Inkling and the 35B = baseline (golden's `--chunk 512` stays on the per-tile path).
+  - Memory: ~0.5 MB a chunk token (`ARC_DUMP_BUFS`): ~1.8 GiB more at 4,096 than at 512 on Inkling 2 Mini, plus the
+    expert GEMM's W8 area of 64 experts.
+  - Discrete cards are unchanged (their chunk by memory: 8,192 on a B70, 4,096 on a B60, 2,048 on an A770 / B580).
+
 - **2026-12-02, a split's GPU 0 is the best-linked card** (`zero/clrt.h` `link_order`, `src/gpu_order.h`; PR #120 by
   catduckgnaf, #113; `ARC_GPU_ORDER` the override). 3 x Arc Pro B50, Linux, driver 26.40, the driver's first card on
   PCIe 3.0 x4 (2.8 GB/s each way), the others on x8 (5.6); Ornith 35B-A3B Q4_K_M, `--bench-pp 512 --n 64`,
