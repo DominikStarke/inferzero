@@ -1,11 +1,18 @@
-// Tuning switches for GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60), zero/xe2/: A/B settings that only the owners of
-// these cards can measure (docs/xe2-tuning.md). A part of class Engine (zero/engine.h), included inside the class
-// body like zero/mgpu/engine_tp_shard.h: not a header of its own.
-// On for every GPU that offers XMX: discrete cards (one or the multi-GPU shards) and iGPUs with it (Lunar Lake, Panther
-// Lake, Arrow Lake H). Off on the others, as Xe-LPG: there every kernel is built and launched exactly as without this
-// file (xe2_ stays false, so the GEMM keeps 256 registers per thread, one column group per work-group, the GEMV its
-// default register file). Only discrete B60s have measured these defaults. ARC_XMX_TRY turns it on anywhere, for the
-// tests of the switches themselves.
+// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md). Despite the folder's name, this
+// file is not for Xe2 only: it holds every kind's measured choices, each in a section of its own:
+// - GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60 / B70 / B65, and the iGPUs with it: Lunar Lake, Panther Lake, Arrow
+//   Lake H): the xe2_ switches, on for every GPU that offers XMX (discrete cards, one or the multi-GPU shards, and
+//   those iGPUs). Only discrete B60s / B70s have measured most of these defaults. ARC_XMX_TRY turns them on anywhere,
+//   for the tests of the switches themselves;
+// - the Arc 140T preset (iGPUs with 8-lane DPAS), Alchemist's 8-lane rules (A770 / A750 / A580), the Data Center GPU
+//   Max (Xe-HPC);
+// - iGPUs without XMX: H8 on DP4a for Xe-LPG (the Core Ultra 5 125H, Arrow Lake-S). Xe-LP (Iris Xe / UHD, e.g.
+//   Raptor Lake) is named only where a rule leaves it out, unmeasured there.
+// A kind no rule names keeps the engine's defaults: every kernel built and launched exactly as without this file
+// (xe2_ false: the GEMM keeps 256 registers per thread, one column group per work-group, the GEMV its default register
+// file). A part of class Engine (zero/engine.h), included inside the class body like zero/mgpu/engine_tp_shard.h: not
+// a header of its own. The shared GEMM layer replaces this file with one catalog per GPU kind (docs/design-shared-gemm.md
+// section 6, step 4).
 
   bool xe2_ = false;  // (set before the XMX check: the GPU offers XMX, or ARC_XMX_TRY)
   // ---- the Arc 140T preset (iGPUs with 8-lane DPAS, weights decoded just in time; issue #5, 2026-11-08). A 140T's 27B
@@ -30,6 +37,22 @@
   bool p140_take(const GpuWeight& w, int Mp) const {
     return p140_ && (!w.wq || p140_res_) && w.gemm_qtype >= 100 && w.gemm_qtype <= 103 && Mp >= p140_min(p140_res_) && Mp % 32 == 0 && w.N % 32 == 0;
   }
+  // ---- Inkling 2 on Alchemist (discrete, 8-lane XMX: A770 / A750 / A580), 2026-12-02: ARC_INK_ATTN_PP, ARC_INK_ATTN_DEC,
+  // ARC_INK_DOWN_TILE, ARC_INK_CTRL_TILE, ARC_MOE_GU2 and ARC_INK_MOE_GEMM on by default, each as its =1 (#117: two A770s,
+  // pp4096 / tg128, defaults against the six on: lact-lab, Windows, UD-IQ4_XS 252 / 10.7 -> 836 / 18.5; casteng, Linux,
+  // GSQ IQ3_S 312 / 11.8 -> 868 / 23.6). =0 turns each off.
+  // (2026-12-02, after the B70 below: ARC_MOE_GU2 there back to the iGPUs' rule, chunks of up to 8 rows: in prompt chunks
+  //  the per-tile form with it was 6 % slower on the B70, and the A770 owners only ran it on)
+  bool ink_alch() const { return hp.inkling && cl_.sg8 && xmx_ && !zrt::integrated(); }
+  // ---- Inkling 2 on B-series (discrete, 16-lane XMX: B580, Pro B50 / B60 / B70 / B65), 2026-12-02: ARC_INK_ATTN_PP,
+  // ARC_INK_ATTN_DEC, ARC_INK_CTRL_TILE and ARC_INK_MOE_GEMM on by default (#117, hb12za45b-collab's Pro B70, Linux,
+  // Inkling Q4_K, release 2026.12.01.03, pp4096 / tg128: defaults 448 / 17.3 -> the four 1,062 / 39.4; at 32K 527 /
+  // 29.8. Each alone: PP 657 / 17.3, DEC 448 / 39.6, CTRL 474 / 17.3, MOE_GEMM 562 / 17.2). ARC_INK_DOWN_TILE (neutral)
+  // and ARC_MOE_GU2 (-6 % prompt) stay off there. =0 turns each off
+  bool ink_bseries() const { return hp.inkling && !cl_.sg8 && xmx_ && !zrt::integrated(); }
+  // (the four switches above on: either discrete kind)
+  bool ink_disc4() const { return ink_alch() || ink_bseries(); }
+  const char* ink_kind() const { return ink_alch() ? "Alchemist" : ink_bseries() ? "B-series" : "an integrated GPU"; }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never
@@ -40,6 +63,32 @@
   //  plain XMX path 0.00175 (with attn_fx). There the 4-wide work-groups stay 1 (no gain measured), the decoded weights
   //  just in time (RAM is the GPU's memory), the GEMV rules off (generation 5.81 -> 4.40 tok/s with them). The 125H
   //  (no XMX) and the 140T (8 lanes, its own preset) never take it)
+  // ---- H8 on iGPUs without XMX (DP4a: the Core Ultra 5 125H's Xe-LPG, Arrow Lake-S), every prompt chunk, for the
+  // Qwen dense models (2026-11-26, the user: "keep the H8 only rather than this two way path": one path, so a prompt
+  // gives the same logits fed whole or resumed from the prompt cache). Measured on the 125H (tok/s, three passes,
+  // ARC_H8=0 / 1 alternated):
+  //  - 4K prompt: the 4B (W8 resident) 841-867 -> 852-896, the 9B (just in time) 455-461 -> 462-476;
+  //  - short prompts cost: 128 tokens 4B 789-804 -> 746-749, 9B 151-153 -> 108-109; the 9B at 512 / 1K / 2K
+  //    339-344 / 410-427 / 440-460 -> 287-289 / 382-386 / 434-449 (a just-in-time weight is decoded and rotated again
+  //    at every chunk); the 4B's first long prompt after loading rotates its copy in place once (~0.3 s);
+  //  - KL against f32 (480 tokens of USAGE.md): 4B 0.01221 (max 5.39: one markdown position the requantized weights
+  //    flip) -> 0.00166 (max 0.023); 9B 0.00109 -> 0.00168. Both far inside 0.015.
+  // H8's buffers and its float copy of the activations: ~0.02 GiB more on the 4B, 0.24 GiB on the 9B.
+  // Not the 27B GSQ-RCO IQ3_S (just in time, IQ3_S): 512 tokens 105-109 -> 98-100, 4K 124-127 -> 124-125, +0.33 GiB.
+  // So: decoded weights resident, or just in time with a Q4_K / Q5_K FFN (the types measured, layer 0's gate).
+  // Xe-LPG only (zrt::xe_lpg: Meteor Lake, Arrow Lake-S), not Xe-LP (Iris Xe, UHD: #76, #77), unmeasured there and its
+  // compiler spills H8's rotation (ocloc 26.40 tgllp: h8r_act at HB=1024 350 scratch messages, none on mtl; the
+  // Researcher's audit, 2026-11-26). ARC_H8=0: off; ARC_H8=1 still forces H8 anywhere
+  bool h8_dp4a_ = false;
+  bool h8_dp4a_wanted() const {
+    if (getenv("ARC_H8")) return false;  // (=0 off; =1 H8 as before, which is the same path)
+    if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || hp.gemma || hp.hc || hp.qwen3 || hp.ds41 ||
+        hp.inkling || !h8_row())
+      return false;
+    if (w8_resident) return true;
+    const GgufTensor* g = f_.find("blk.0.ffn_gate.weight");
+    return g && (g->type == GGML_Q4_K || g->type == GGML_Q5_K);
+  }
   bool h8_auto_wanted() const {
     if (getenv("ARC_H8") && atoi(getenv("ARC_H8")) == 0) return false;
     return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.gemma && !hp.hc && !hp.qwen3;
@@ -846,6 +895,8 @@
     cl_kernel k = kernel("x16", "-DACT_ONLY", "act_half");
     set_args(k, 0, aq, asc, Mp, K, act32, x16_ah_, x16_rs_);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    // (--prof's bytes: the int8 rows and their scales read, the f16 rows and their scales written)
+    launch_bytes((uint64_t)Mp * K + (uint64_t)Mp * (K / (act32 ? 32 : 256)) * 4 + (uint64_t)Mp * K * 2 + (uint64_t)Mp * 4);
     run("x16_act", k, 2, gws, lws);
   }
   // one GEMM, as matmul1 launches gemm.cl (row groups, split-K over ~17 superblocks of long rows); false: not a
@@ -868,6 +919,12 @@
     for (int sp = 0; sp < splits; ++sp) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1, M = Mp;
       set_args(k, 0, wq, wh, x16_ah_, x16_rs_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
+      {  // (--prof's bytes: the int8 weight and its scales, the f16 activations and their rows' scales, the output.
+         //  Its products are f16 on XMX, not int8: no operations counted against the int8 peak)
+        const uint64_t kp = (uint64_t)(s1 - s0) * 256;
+        launch_bytes((uint64_t)N * kp + (uint64_t)N * (kp / 256) * w8_hdr_bytes(qtype) + (uint64_t)Mp * (kp * 2 + 4) +
+                     (uint64_t)Mp * N * 4 * (ac ? 2 : 1));
+      }
       run(name, k, 2, gws, lws);
     }
     return true;

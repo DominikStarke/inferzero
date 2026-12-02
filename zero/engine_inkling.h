@@ -6,7 +6,10 @@
 //  - the experts on their raw GGUF rows by ink_expert_mv (NVFP4 per 16 exactly; BF16), not yet the MoE kernels;
 //  - attention in f32 over an f16 K / V cache per cache slot (llama's slots: the 24 physical layers, then the loop's
 //    later passes, 48 for Inkling 2 Mini), with each slot's short-convolution state;
-//  - one sequence: no slots, drafters, snapshots or multi-GPU yet (refused at load).
+//  - one sequence: --slots N runs one slot (with a line, engine.h); the MTP / DFlash2 drafters and the tensor split
+//    are refused at load (load_hparams_inkling), the layer split too (engine_load.h). DSpark drafts (--dspark FILE,
+//    engine_dspark.h), and the GPU and host snapshots work (ink_snapshot / ink_snapshot_host); the disk copy of the
+//    prompt cache and saved sessions do not (saved_size 0, engine_sessions.h).
 // Hooks outside this file, each under hp.inkling: load_hparams (engine_setup.h), build_kernels / load_weights
 // (engine_load.h), alloc_buffers (engine_alloc.h), forward / run_layer / head_rows / reset / snapshot / restore /
 // max_chunk (engine.h), ctx_bytes (engine_slots.h), and ops_inkling.cl in KernelParts::kOps (clrt.h).
@@ -35,7 +38,15 @@
     // a loop core layer's controllers (q, k, v, ffn) and its message queries
     cl_mem msg_q = nullptr;
     InkMat ctrl_down[4], ctrl_gain[4], ctrl_forget[4];
+    // (2026-11-24, the user's goal of under 600 launches a token: the projections of one input as one stack of rows,
+    //  ink_stack_load: q, gate, rel, then k and v on a sliding layer; stk the whole stack, stk3 its first n3 rows (q,
+    //  gate, rel: a visit whose k / v read other inputs). Each matrix a view of it, stored once. so[] the parts' first
+    //  rows (q, gate, rel, k, v), -1 for a part not in it)
+    InkMat stk, stk3;
+    int n3 = 0, so[5] = {-1, -1, -1, -1, -1};
+    cl_mem sv[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};  // (the parts' rows in ink_stk_out_, one token's)
   };
+  cl_mem ink_stk_out_ = nullptr;  // (one token's stacked projections: q, gate, rel, k, v rows, views in InkLayer::sv)
   struct InkSlot {  // per cache slot
     int ip = 0, cap = 0;
     cl_mem kc = nullptr, vc = nullptr, conv[4] = {nullptr, nullptr, nullptr, nullptr};  // (conv: K, V, attn out, ffn out)
@@ -217,6 +228,82 @@
     }
     return m;
   }
+  // (2026-11-24, the user's goal of under 600 launches a token) the projections that read the attention's input as
+  // one stack of rows, as load_gdn_in stacks Qwen's qkv and z: q and gate, then rel, then k and v on a sliding layer
+  // (a global layer's k and v read their own normed inputs), each only where it is a GEMM matrix (not f32 rows) of the
+  // first one's type with whole 64-row groups. Their GGUF blocks copied as they are (a float matrix as load_w's Q8_0
+  // rows): each matrix a view of the stack, stored once, so no more memory. A generated token then runs one GEMV over
+  // it (ink_layer), a row's sum as its own matrix's. Returns false (nothing loaded) where q and gate do not stack
+  bool ink_stack_load(InkLayer& L, const std::string& p) {
+    const InkHp& k = ink_;
+    const int E = hp.n_embd, H = hp.n_head, D = hp.head_dim, KG = hp.n_head_kv * D;
+    static const bool off = getenv("ARC_INK_STACK") && atoi(getenv("ARC_INK_STACK")) == 0;  // (A/B: the matrices apart)
+    if (off || E % 256) return false;
+    struct Part { const char* name; int N; InkMat* m; };
+    const Part parts[5] = {{"attn_q.weight", H * D, &L.q}, {"attn_gate.weight", H * D, &L.gate},
+                           {"attn_rel.weight", k.nrel * H, &L.rel}, {"attn_k.weight", KG, &L.k}, {"attn_v.weight", KG, &L.v}};
+    std::vector<GgufTensor> q8(5);
+    std::vector<std::vector<uint8_t>> keep(5);
+    const GgufTensor* t[5] = {};
+    uint32_t type = 0;
+    bool in[5] = {};
+    for (int i = 0; i < 5; ++i) {
+      if (i >= 3 && L.glob) break;
+      const GgufTensor& g = f_.get(p + parts[i].name);
+      if (g.dims.size() != 2 || (int)g.dims[0] != E || (int)g.dims[1] != parts[i].N)
+        throw std::runtime_error("unexpected tensor shape: " + p + parts[i].name);
+      if (f_.find(p + std::string(parts[i].name).substr(0, strlen(parts[i].name) - 7) + ".scale")) continue;
+      t[i] = float_type(g.type) ? &as_q8(g, q8[i], keep[i]) : &mat(g);
+      if (i == 0) type = t[i]->type;
+      in[i] = t[i]->type == type && parts[i].N % 64 == 0 && gguf_sb_bytes(type) > 0;
+      if (i == 1 && !(in[0] && in[1])) return false;
+    }
+    if (in[3] != in[4]) in[3] = in[4] = false;  // (k and v both or neither: one visit takes them together)
+    size_t bytes = 0;
+    int N = 0;
+    for (int i = 0; i < 5; ++i)
+      if (in[i]) bytes += t[i]->nbytes, L.so[i] = N, N += parts[i].N;
+    std::vector<uint8_t> cat(bytes);
+    size_t off_b = 0;
+    for (int i = 0; i < 5; ++i)
+      if (in[i]) memcpy(cat.data() + off_b, t[i]->data, t[i]->nbytes), off_b += t[i]->nbytes;
+    L.stk.N = N, L.stk.K = E;
+    L.stk.w.type = type, L.stk.w.N = N, L.stk.w.K = E, L.stk.w.role = kRoles - 1;
+    L.stk.w.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.stk.w.iq3t);
+    L.stk.w.host = up_host_;
+    const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
+    auto view = [&](int row0, int n) -> cl_mem {
+      if (!L.stk.w.raw) return nullptr;  // (dry load)
+      cl_buffer_region reg{(size_t)row0 * sbr, (size_t)n * sbr + kRawSlack};  // (the slack upload_padded leaves)
+      cl_int err;
+      cl_mem m = clCreateSubBuffer(L.stk.w.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
+      CL_CHECK(err);
+      mems_.push_back(m);
+      return m;
+    };
+    for (int i = 0; i < 5; ++i) {
+      if (!in[i]) continue;
+      const cl_mem v = view(L.so[i], parts[i].N);
+      InkMat& m = *parts[i].m;
+      m.N = parts[i].N, m.K = E;
+      m.w = make_weight(type, t[i]->data, t[i]->nbytes, parts[i].N, E, weight_role(p + parts[i].name), &v);
+      m.w.iq3t = L.stk.w.iq3t;  // (a view of the stack: its layout)
+      m.w.host = L.stk.w.host;  // (and its memory)
+    }
+    // (q, gate and rel: the stack's first rows when rel is in it, else q and gate)
+    L.n3 = in[2] ? L.so[2] + parts[2].N : L.so[1] + parts[1].N;
+    if (L.n3 < N) {
+      const cl_mem v3 = view(0, L.n3);
+      L.stk3.N = L.n3, L.stk3.K = E;
+      L.stk3.w = L.stk.w;
+      L.stk3.w.N = L.n3;
+      L.stk3.w.raw = v3;
+      L.stk3.w.g1k[0] = L.stk3.w.g1k[1] = L.stk3.w.guk = nullptr;  // (its own GEMV, chosen at its first launch)
+    } else {
+      L.stk3 = L.stk;
+    }
+    return true;
+  }
 
   void load_weights_inkling() {
     const InkHp& k = ink_;
@@ -227,12 +314,14 @@
       InkLayer& L = inkl_[il];
       const std::string p = "blk." + std::to_string(il) + ".";
       L.ext = L.glob ? k.ext : k.swa;
-      L.q = ink_mat(p + "attn_q.weight", H * D, E);
-      L.k = ink_mat(p + "attn_k.weight", KG, E);
-      L.v = ink_mat(p + "attn_v.weight", KG, E);
+      // (the stack first: the matrices it holds are views of it; the others apart, as before)
+      ink_stack_load(L, p);  // (L.so[i] >= 0: part i is in the stack; a dry load's views are null, so not by raw)
+      if (L.so[0] < 0) L.q = ink_mat(p + "attn_q.weight", H * D, E);
+      if (L.so[3] < 0) L.k = ink_mat(p + "attn_k.weight", KG, E);
+      if (L.so[4] < 0) L.v = ink_mat(p + "attn_v.weight", KG, E);
       L.o = ink_mat(p + "attn_output.weight", E, H * D);
-      L.gate = ink_mat(p + "attn_gate.weight", H * D, E);
-      L.rel = ink_mat(p + "attn_rel.weight", k.nrel * H, E);
+      if (L.so[1] < 0) L.gate = ink_mat(p + "attn_gate.weight", H * D, E);
+      if (L.so[2] < 0) L.rel = ink_mat(p + "attn_rel.weight", k.nrel * H, E);
       L.sink = ink_mat(p + "attn_sink_proj.weight", H, E);
       if (L.glob) {
         L.kcp = ink_mat(p + "attn_k_conv_proj.weight", k.nc * HKV, E);
@@ -396,6 +485,18 @@
     ink_k0_ = f(KG); ink_v0_ = f(KG); ink_kc_ = f(KG); ink_vc_ = f(KG);
     ink_r_ = f((size_t)k.nrel * hp.n_head);
     ink_s_ = f(hp.n_head);
+    {  // (the stacked projections' one-token output and each layer's views of it, ink_stack_load)
+      size_t nmax = 0;
+      for (const InkLayer& L : inkl_) nmax = std::max(nmax, (size_t)L.stk.N);
+      if (nmax) {
+        ink_stk_out_ = buf(nmax * 4);
+        const int pn[5] = {HD, HD, k.nrel * hp.n_head, KG, KG};
+        for (InkLayer& L : inkl_)
+          for (int i = 0; i < 5; ++i)
+            if (L.so[i] >= 0) L.sv[i] = ink_sub(ink_stk_out_, (size_t)L.so[i] * 4, (size_t)pn[i] * 4);
+      }
+    }
+    ink_attn_dec_alloc();  // (ARC_INK_ATTN_DEC=1: its parts and counters, once)
     ink_kd_ = f((size_t)k.nc * hp.n_head_kv); ink_vd_ = f((size_t)k.nc * hp.n_head_kv);
     ink_ao_ = f(E); ink_tmp_ = f(std::max(E, KG)); ink_xm_ = f(E); ink_mo_ = f(E);
     ink_mix_ = f(3 * (size_t)E);
@@ -475,17 +576,21 @@
     std::vector<InkSeg> v;
     const int lo = ink_ring_lo(p), n = p - lo;
     if (n <= 0) return v;
-    auto add = [&](cl_mem b, int cap, size_t rb) {
+    // (the caches are per KV head, [nkv][cap][D] (ops_inkling.cl ink_kv_store): a window is one run a head, two
+    //  where it wraps)
+    const size_t rb = (size_t)hp.head_dim * 2;
+    auto add = [&](cl_mem b, int cap, int nkv) {
       const int a = lo % cap, n1 = std::min(n, cap - a);
-      v.push_back({b, (size_t)a * rb, (size_t)n1 * rb});
-      if (n1 < n) v.push_back({b, 0, (size_t)(n - n1) * rb});
+      for (int h = 0; h < nkv; ++h) {
+        const size_t base = (size_t)h * cap * rb;
+        v.push_back({b, base + (size_t)a * rb, (size_t)n1 * rb});
+        if (n1 < n) v.push_back({b, base, (size_t)(n - n1) * rb});
+      }
     };
-    const size_t rb = (size_t)hp.n_head_kv * hp.head_dim * 2;
     for (const auto& S : inks_)
-      if (!inkl_[S.ip].glob) { add(S.kc, S.cap, rb); add(S.vc, S.cap, rb); }
-    const size_t drb = (size_t)dsp_HKV_ * hp.head_dim * 2;
+      if (!inkl_[S.ip].glob) { add(S.kc, S.cap, hp.n_head_kv); add(S.vc, S.cap, hp.n_head_kv); }
     for (const auto& L : dsp_l_)
-      if (L.local) { add(L.kc, L.cap, drb); add(L.vc, L.cap, drb); }
+      if (L.local) { add(L.kc, L.cap, dsp_HKV_); add(L.vc, L.cap, dsp_HKV_); }
     return v;
   }
   void ink_ring_read(int p, std::vector<std::vector<uint8_t>>& out) {
@@ -572,13 +677,16 @@
   }
 
   // ---- launches
-  void ink_run1(const char* name, cl_kernel kk, size_t n) {  // (element-wise kernels: any size, bounds-checked)
+  // (loc: the caller's line for ARC_GEMM_PLAN=1, zero/gemm_plan.h)
+  void ink_run1(const char* name, cl_kernel kk, size_t n,  // (element-wise kernels: any size, bounds-checked)
+                const std::source_location loc = std::source_location::current()) {
     size_t gws[1] = {(n + 63) / 64 * 64}, lws[1] = {64};
-    run(name, kk, 1, gws, lws);
+    run(name, kk, 1, gws, lws, loc);
   }
-  void ink_rung(const char* name, cl_kernel kk, size_t groups, size_t ls) {  // (one work-group per row / token)
+  void ink_rung(const char* name, cl_kernel kk, size_t groups, size_t ls,  // (one work-group per row / token)
+                const std::source_location loc = std::source_location::current()) {
     size_t gws[1] = {groups * ls}, lws[1] = {ls};
-    run(name, kk, 1, gws, lws);
+    run(name, kk, 1, gws, lws, loc);
   }
   cl_kernel ink_k(const char* name) {
     return kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024", name);
@@ -715,8 +823,22 @@
     }
     if (!unfused && L.ctrl_gain[c].f && L.ctrl_forget[c].f && L.ctrl_gain[c].K == L.ctrl_forget[c].K) {
       // (I2 step 1: gain, forget and apply in one launch where both are f32, the rank-64 matrices)
-      cl_kernel kf = ink_k("ink_ctrl_fused");
       int KR = L.ctrl_gain[c].K;
+      // (2026-11-29: prompt chunks (more than 8 rows) through the tiled form, ink_ctrl_fused_t: the same values bit for
+      //  bit, the weights and lo rows staged in local memory. ARC_INK_CTRL_TILE: on by default on an integrated GPU,
+      //  2026-12-01 (the laptop's 125H, Inkling 2 Mini UD-IQ4_XS: golden base / short bit for bit; the controller 986 ->
+      //  272 ms of a 512-token prompt's GPU time, pp512 102 -> 120 tok/s); =0 off; =1 on discrete cards too, not
+      //  measured there yet)
+      static const int tile_env = getenv("ARC_INK_CTRL_TILE") ? (atoi(getenv("ARC_INK_CTRL_TILE")) != 0 ? 1 : 0) : -1;
+      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (discrete: engine_xe2.h)
+      if (tile && T > 8 && KR <= 64) {
+        cl_kernel kt = ink_k("ink_ctrl_fused_t");
+        set_args(kt, 0, x, L.ctrl_forget[c].f, L.ctrl_gain[c].f, ink_lo_, ink_msgs_, moff, mst, EE, KR, TT);
+        size_t gws[2] = {((size_t)E + 15) / 16 * 16, ((size_t)T + 15) / 16 * 16}, lws[2] = {16, 16};
+        run("ink_ctrl_fused", kt, 2, gws, lws);  // (the same profile name: --prof compares them directly)
+        return;
+      }
+      cl_kernel kf = ink_k("ink_ctrl_fused");
       set_args(kf, 0, x, L.ctrl_forget[c].f, L.ctrl_gain[c].f, ink_lo_, ink_msgs_, moff, mst, EE, KR, TT);
       ink_run1("ink_ctrl_fused", kf, (size_t)E * T);
       return;
@@ -746,6 +868,108 @@
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, 0, n * 4, v.data(), 0, nullptr, nullptr));
     if (FILE* f = fopen(fn.c_str(), "wb")) { fwrite(v.data(), 4, n, f); fclose(f); }
   }
+  // (ARC_INK_ATTN_DEC, 2026-11-24: ink_attn's decode form in one launch, ops_inkling.cl ink_attn_dec, for up to 8 rows
+  //  (a token, DSpark's 8-row verification): the keys in chunks over many work-groups, one a KV head serving its query
+  //  heads, each with the bias of its own distances, the last of a (row, KV head) merging the chunks (a counter in
+  //  ink_acnt_, back to 0 after each launch). skipzx-lab's B60 (#45): ink_attn 37.6 % of generation's GPU time, 24
+  //  work-groups a token. Another order of sums than ink_attn: KL-checked, not bit for bit. One launch a layer visit, as
+  //  ink_attn (the user's goal: under 600 launches a token). A start line says it is on)
+  //  (128 registers, the default, the user's: one sub-group a query head, ~34 live floats a lane; built -DIAD_G = H /
+  //   HKV. Its buffers made once at load, ink_attn_dec_alloc: no allocation in the forward, so no mem_gen change)
+  // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, generation after a
+  //  4,096-token prompt 7.0 / 7.8 -> 9.2 / 9.6 tok/s, after 16,384 5.2 -> 8.1; against f32 token by token over 480
+  //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
+  //  =0 off)
+  // (on every GPU kind since 2026-12-02: Alchemist (two A770s, #117) and B-series (a Pro B70, tg128 17.3 -> 39.6 alone),
+  //  engine_xe2.h)
+  cl_mem ink_apart_ = nullptr, ink_acnt_ = nullptr;
+  cl_kernel ink_adk_ = nullptr;
+  static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)
+    static const int v = getenv("ARC_INK_ATTN_DEC") ? (atoi(getenv("ARC_INK_ATTN_DEC")) != 0 ? 1 : 0) : -1;
+    return v;
+  }
+  bool ink_attn_dec_want() const {
+    return ink_attn_dec_env() != 0;
+  }
+  mutable bool ink_attn_dec_said_ = false;  // (the line once: the flag first, no lock in the per-layer path)
+  bool ink_attn_dec_on(int T) const {
+    const bool on = ink_attn_dec_want() && ink_apart_;
+    if (on && !ink_attn_dec_said_ && (ink_attn_dec_said_ = true) && first_for_device("ink_attn_dec"))
+      zlog::eprintf("inferzero: Inkling 2: the decode attention for rows of up to 8: the keys split over many work-groups, "
+                    "a sub-group a query head, 128 registers (%s)\n",
+                    ink_attn_dec_env() == 1 ? "ARC_INK_ATTN_DEC=1" : "every GPU; ARC_INK_ATTN_DEC=0 off");
+    return on && T <= 8;
+  }
+  // (at alloc_inkling: the chunks' parts, 8 rows x H x 64 chunks x (D + 2) floats, 6.4 MB on Inkling 2 Mini, and the
+  //  counters, 8 x HKV, zero; only where it is on and the shapes it is written for)
+  void ink_attn_dec_alloc() {
+    const int H = hp.n_head, HKV = hp.n_head_kv, D = hp.head_dim;
+    if (!ink_attn_dec_want() || D != 128 || H % HKV || H / HKV > 4) return;
+    const size_t pb = (size_t)8 * H * 64 * (D + 2) * 4;
+    ink_apart_ = buf(pb * (ink_attn_pp() ? 2 : 1));
+    if (ink_attn_pp())  // (the two halves, used by turns)
+      for (int i = 0; i < 2; ++i) ink_apart_h_[i] = ink_sub(ink_apart_, pb * (size_t)i, pb);
+    ink_acnt_ = buf((size_t)8 * HKV * 4);
+    fill(ink_acnt_, (size_t)8 * HKV * 4);
+  }
+  // (ARC_INK_ATTN_DEC_PP=1, a test, 2026-11-24, after skipzx-lab's KL max (#45): the parts in two halves used by turns,
+  //  so a launch never writes the lines the previous visit's merge read (a stale L1 line, if that is the bug; the
+  //  Researcher's suggestion). The same values; 12.8 MB for Inkling 2 Mini instead of 6.4)
+  static bool ink_attn_pp() {
+    static const bool on = getenv("ARC_INK_ATTN_DEC_PP") && atoi(getenv("ARC_INK_ATTN_DEC_PP")) != 0;
+    return on;
+  }
+  // (ARC_INK_ATTN_DEC_SG=16 / 32, 2026-12-02: ink_attn_dec's sub-group lanes. 32 by default on Panther Lake's Xe3 iGPUs
+  //  (the user: "make sure to use simd32 for xe3 igpu"; their owners measure the speed), 16 elsewhere. 32 sums the dot's
+  //  lanes in another order: KL-checked against 16 on the laptop's 125H, which takes 32-lane sub-groups too)
+  static int ink_attn_dec_sg() {
+    static const int e = getenv("ARC_INK_ATTN_DEC_SG") ? atoi(getenv("ARC_INK_ATTN_DEC_SG")) : 0;
+    return e == 32 || e == 16 ? e : zrt::panther_lake() ? 32 : 16;
+  }
+  cl_mem ink_apart_h_[2] = {nullptr, nullptr};
+  int ink_apart_turn_ = 0;
+  void ink_attn_dec(const InkLayer& L, const InkSlot& S, int T, int p0, int win, int cap) {
+    const int H = hp.n_head, HKV = hp.n_head_kv, G = H / HKV, ext = L.ext, nrel = ink_.nrel;
+    // (the chunk: at most 64 a (row, KV head), at least 64 keys, a multiple of 16; the longest row's keys decide)
+    const int len = win > 0 ? std::min(win, p0 + T) : p0 + T;
+    // (ARC_INK_ATTN_DEC_CK=N, a test, 2026-11-24, after skipzx-lab's KL max over the limit (#45): N keys a chunk
+    //  instead (at least 16; the chunks still at most 64, so a short N grows back), 0 one chunk a row: then no merge
+    //  across work-groups, so a KL run tells the chunks' merge from the attention inside a chunk)
+    static const int ck_env = getenv("ARC_INK_ATTN_DEC_CK") ? std::max(0, atoi(getenv("ARC_INK_ATTN_DEC_CK"))) : -1;
+    int ck = std::max(64, ((len + 63) / 64 + 15) / 16 * 16);
+    if (ck_env == 0) ck = std::max(len, 1);
+    else if (ck_env > 0) ck = std::max(ck, std::max(16, ck_env));
+    const int nch = std::max(1, (len + ck - 1) / ck);
+    // (built once a model (a member: kernel() keeps it until the engine goes): ink_k's options with the query heads a KV
+    //  head)
+    // (ARC_INK_ATTN_DEC_KB=N, 2026-12-02: the keys' K / V rows loaded N at a time before their steps (ops_inkling.cl
+    //  IAD_KB), the same sums in the same order: bit for bit at 1 / 2 / 4 / 8. Default 4: the laptop's 125H, Inkling 2
+    //  Mini UD-IQ4_XS, ink_attn_dec a token 1 -> 4: after 512 11.5 -> 8.5-8.9 ms, 4,096 29.2 -> 19.7, 16,384 45.0 -> 32.1;
+    //  8 spills (2,656 bytes) and is slower. =1 a key at a time as before)
+    static const int kb_env = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 4;
+    const int sg = ink_attn_dec_sg();
+    if (!ink_adk_)
+      ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
+                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env) + " -DIAD_SG=" + std::to_string(sg),
+                         "ink_attn_dec");
+    int EX = ext, NR = nrel, HH = H, HK = HKV, P0 = p0, W = win, CP = cap, CK = ck, NCH = nch;
+    cl_kernel kk = ink_adk_;
+    cl_mem parts = ink_apart_;
+    if (ink_apart_h_[0]) parts = ink_apart_h_[ink_apart_turn_], ink_apart_turn_ ^= 1;  // (ARC_INK_ATTN_DEC_PP=1)
+    set_args(kk, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, EX, NR, ink_att_, HH, HK, P0, W, CP, CK, NCH,
+             parts, ink_acnt_);
+    // (an explicit local size: the kernel's sub-groups are laid out per query head, AGENTS.md's rule)
+    size_t g[2] = {(size_t)sg * G * nch, (size_t)T * HKV}, l[2] = {(size_t)sg * G, 1};
+    {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
+       //  rows' q / r / sink / gate floats read, the output written) and the chunks' parts, written once and read once
+       //  by the merge: T x H x nch x (D + 2) floats each way)
+      const int KG = HKV * hp.head_dim, D = hp.head_dim;
+      const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+      launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4 +
+                   2ull * T * H * nch * (D + 2) * 4);
+    }
+    run("ink_attn_dec", kk, 2, g, l);
+  }
   void ink_layer(int slot, int T, int Mp, bool msgs, int& nb) {
     const InkSlot& S = inks_[slot];
     const int ip = S.ip;
@@ -773,9 +997,21 @@
     if (msgs)
       for (int j = 0; j < 3; ++j) ink_control(L, in[j], j, T, Mp);
     // (I2 step 1: in[0]'s norm last, with its quantization for the q / rel / sink / gate GEMMs in the same launch)
+    // (2026-11-24, the user's goal of under 600 launches a token: in[1]'s and in[2]'s norms likewise, each with its
+    //  quantization in one launch, ink_rmsnorm_q, right before the k / kcp and the v / vcp GEMMs that take it; they
+    //  quantized it again before: -56 launches a token on Inkling 2 Mini (24 later-pass and 4 global visits x 2). The
+    //  same norm and the same int8 rows, bit for bit. UNTESTED HERE)
+    cl_mem src12[3] = {nullptr, nullptr, nullptr}, nw12[3] = {nullptr, nullptr, nullptr};  // (in[1], in[2]: norm later)
+    // (deferred only where its source is not ink_in_[0], which in[0]'s norm overwrites in place: a global layer whose
+    //  mix has one query has in[0] = in[1] = in[2] = ink_in_[0], and those are normed at once, before in[0]'s, as
+    //  before; the Researcher's review of 2e63603)
+    auto defer = [&](int j, cl_mem w) {
+      if (in[j] == ink_in_[0]) ink_rmsnorm(in[j], E, w, ink_in_[j], T);
+      else src12[j] = in[j], nw12[j] = w;
+    };
     if (!L.glob) {
       if (msgs) {
-        for (int j = 1; j < 3; ++j) ink_rmsnorm(in[j], E, L.an, ink_in_[j], T);
+        for (int j = 1; j < 3; ++j) defer(j, L.an);
         ink_rmsnorm_q(in[0], E, L.an, ink_in_[0], T, Mp);
         for (int j = 0; j < 3; ++j) in[j] = ink_in_[j];
       } else {
@@ -783,7 +1019,7 @@
         in[0] = in[1] = in[2] = ink_in_[0];
       }
     } else {
-      for (int j = 1; j < 3; ++j) ink_rmsnorm(in[j], E, L.inorm[j], ink_in_[j], T);
+      for (int j = 1; j < 3; ++j) defer(j, L.inorm[j]);
       ink_rmsnorm_q(in[0], E, L.inorm[0], ink_in_[0], T, Mp);
       for (int j = 0; j < 3; ++j) in[j] = ink_in_[j];
     }
@@ -791,13 +1027,33 @@
     // (I2 step 1: grouped by input, each input quantized once: in[0] for q / rel / sink / gate, in[1] for k / kcp,
     //  in[2] for v / vcp; a sliding layer outside the loop has one input for all. Independent outputs: the order of
     //  the launches changes no sum)
-    ink_mm("ink_q", L.q, in[0], ink_q_, T, Mp, true);  // (quantized by ink_rmsnorm_q)
-    ink_mm("ink_rel", L.rel, in[0], ink_r_, T, Mp, true);
+    // (2026-11-24, the user's goal of under 600 launches a token: one token runs one GEMV over the layer's stack,
+    //  ink_stack_load: q, gate, rel, and k and v where they read the same input (a sliding layer outside the loop's
+    //  later passes), the layer's q / gate / rel / k / v buffers then its output's views for this visit. Each row's sum
+    //  as its own matrix's. ARC_INK_STACK=0 at load: the matrices apart, the launches as before. UNTESTED HERE)
+    struct Back {  // (the chunk buffers back after this visit)
+      cl_mem *a[5], v[5];
+      ~Back() { for (int i = 0; i < 5; ++i) *a[i] = v[i]; }
+    } back{{&ink_q_, &ink_g_, &ink_r_, &ink_k0_, &ink_v0_}, {ink_q_, ink_g_, ink_r_, ink_k0_, ink_v0_}};
+    bool stk_q = false, stk_r = false, stk_kv = false;
+    if (T == 1 && L.so[0] >= 0 && ink_stk_out_) {
+      const bool all = L.so[3] >= 0 && in[1] == in[0] && in[2] == in[0];
+      ink_mm("ink_qkv_stack", all ? L.stk : L.stk3, in[0], ink_stk_out_, T, Mp, true);  // (quantized by ink_rmsnorm_q)
+      ink_q_ = L.sv[0], ink_g_ = L.sv[1], stk_q = true;
+      if (L.so[2] >= 0) ink_r_ = L.sv[2], stk_r = true;
+      if (all) ink_k0_ = L.sv[3], ink_v0_ = L.sv[4], stk_kv = true;
+    }
+    if (!stk_q) ink_mm("ink_q", L.q, in[0], ink_q_, T, Mp, true);  // (quantized by ink_rmsnorm_q)
+    if (!stk_r) ink_mm("ink_rel", L.rel, in[0], ink_r_, T, Mp, true);
     ink_mm("ink_sink", L.sink, in[0], ink_s_, T, Mp, true);
-    ink_mm("ink_gate", L.gate, in[0], ink_g_, T, Mp, true);
-    ink_mm("ink_k", L.k, in[1], ink_k0_, T, Mp, true);
+    if (!stk_q) ink_mm("ink_gate", L.gate, in[0], ink_g_, T, Mp, true);
+    // (the deferred norms after every GEMV of in[0], the stack's included: their quantization replaces in[0]'s;
+    //  a visit whose k / v were in the stack defers none)
+    if (src12[1]) ink_rmsnorm_q(src12[1], E, nw12[1], ink_in_[1], T, Mp);  // (in[1] normed and quantized for k / kcp)
+    if (!stk_kv) ink_mm("ink_k", L.k, in[1], ink_k0_, T, Mp, true);
     if (L.glob) ink_mm("ink_kcp", L.kcp, in[1], ink_kd_, T, Mp, true);
-    ink_mm("ink_v", L.v, in[2], ink_v0_, T, Mp, true);
+    if (src12[2]) ink_rmsnorm_q(src12[2], E, nw12[2], ink_in_[2], T, Mp);  // (in[2] for v / vcp)
+    if (!stk_kv) ink_mm("ink_v", L.v, in[2], ink_v0_, T, Mp, true);
     if (L.glob) ink_mm("ink_vcp", L.vcp, in[2], ink_vd_, T, Mp, true);
     ink_conv(ink_k0_, L.k_conv, L.glob ? ink_kd_ : nullptr, S.conv[0], ink_kc_, KG, T, nullptr, dsp_save(S, 0));
     ink_conv(ink_v0_, L.v_conv, L.glob ? ink_vd_ : nullptr, S.conv[1], ink_vc_, KG, T, nullptr, dsp_save(S, 1));
@@ -837,10 +1093,76 @@
         set_args(ks, 0, ink_kc_, ink_vc_, S.kc, S.vc, kg, TT, p0, cap);
         ink_run1("ink_kv_store", ks, (size_t)KG * T);
       }
-      cl_kernel ka = ink_k("ink_attn");
       int ext = L.ext, nrel = k.nrel, HH = H, HK = HKV, win = L.glob ? 0 : k.swa;
-      set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
-      ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
+      if (ink_attn_dec_on(T)) {
+        ink_attn_dec(L, S, T, p0, win, cap);
+      } else {
+        {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
+           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written; the
+           //  same for ink_attn_pp, the one launch below either way)
+          const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+          launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
+        }
+        // (ARC_INK_ATTN_PP, 2026-11-29: chunks of more than 8 rows through ink_attn_pp, one sub-group a (row, query head),
+        //  the bias of each key's distance where it is used; zero/kernels/ops_inkling.cl. KL-checked, not bit for bit.
+        //  ARC_INK_ATTN_PP_TT: rows a work-group, default 4)
+        // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, pp512 102.5 ->
+        //  128.7 tok/s, pp4096 60.0 -> 109.0; against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00447, max 0.149 ->
+        //  0.268 (both at position 126, where the per-tile experts' error is too), the same top token without near-ties
+        //  98.1 % both. =0 off; =1 on discrete cards too, not measured there yet)
+        static const int attn_pp_env = getenv("ARC_INK_ATTN_PP") ? (atoi(getenv("ARC_INK_ATTN_PP")) != 0 ? 1 : 0) : -1;
+        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && (zrt::integrated() || ink_disc4()));
+        const int G = H / HKV;
+        static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
+        const int pp_tt = std::clamp(pp_tt_env, 1, std::max(1, 16 / G));
+        // (ARC_INK_ATTN_PS=S, opt-in, 2026-11-24: ink_attn_ps, each row's keys in S slices of one work-group merged in it,
+        //  for long prompts (pp4096: ink_attn 23 % with ink_attn_pp); S from 2 to 16 / G, 4 if given as 1. The laptop, 2026-12-01: pp512 124 / pp4096 94.6 against attn-pp's 128 / 109; KL against f32 0.00394 / max 0.051 / 98.1 % at 480 tokens, 0.00562 / 0.292 / 97.9 % at 2,048 (under the 98 %): opt-in)
+        static const int ps_env = getenv("ARC_INK_ATTN_PS") ? atoi(getenv("ARC_INK_ATTN_PS")) : 0;
+        const int ps = ps_env <= 0 ? 0 : std::clamp(ps_env == 1 ? 4 : ps_env, 2, std::max(2, 16 / G));
+        // (ARC_INK_ATTN_QB=1, opt-in, 2026-11-24: ink_attn_qb, query blocks of ARC_INK_ATTN_QB_ROWS rows (default 16) x G
+        //  heads a work-group, the keys staged in local memory 16 at a time and read once for the block (the Researcher:
+        //  the cost at pp4096 is K / V traffic, T^2, not parallelism); ARC_INK_ATTN_QB_QPS query vectors a sub-group
+        //  (default 3: no spills at 128 on mtl; 4 spilled 57 messages). Ahead of ARC_INK_ATTN_PS / _PP. The laptop, 2026-12-01: pp512 121 / pp4096 93.5 against attn-pp's 128 / 109; KL against f32 at 480 tokens 0.00361 / max 0.077, the same top token without near-ties 97.6 % (under the 98 %): opt-in)
+        static const bool qb_on = getenv("ARC_INK_ATTN_QB") && atoi(getenv("ARC_INK_ATTN_QB")) != 0;
+        static const int qb_rows = getenv("ARC_INK_ATTN_QB_ROWS") ? std::max(1, atoi(getenv("ARC_INK_ATTN_QB_ROWS"))) : 16;
+        static const int qb_qps = getenv("ARC_INK_ATTN_QB_QPS") ? std::clamp(atoi(getenv("ARC_INK_ATTN_QB_QPS")), 1, 8) : 3;
+        const int qb_q = qb_rows * G, qb_nsg = qb_q / qb_qps;
+        if (qb_on && T > 8 && D == 128 && nrel <= 32 && qb_q % qb_qps == 0 && qb_nsg >= 1 && qb_nsg <= 16) {
+          if (!ink_attn_qb_said_ && (ink_attn_qb_said_ = true))
+            zlog::eprintf("inferzero: Inkling 2: the prompt attention in query blocks of %d rows x %d heads, the keys staged 16 "
+                          "at a time (ARC_INK_ATTN_QB=1, %d queries a sub-group)\n", qb_rows, G, qb_qps);
+          cl_kernel kq = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIQB_Q=" +
+                                           std::to_string(qb_q) + " -DIQB_QPS=" + std::to_string(qb_qps), "ink_attn_qb");
+          int TN = T;
+          set_args(kq, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap,
+                   TN);
+          ink_rung("ink_attn", kq, (size_t)HKV * ((T + qb_rows - 1) / qb_rows), (size_t)16 * qb_nsg);
+        } else if (ps > 0 && T > 8 && D == 128 && nrel <= 32 && G * ps <= 16) {
+          if (!ink_attn_ps_said_ && (ink_attn_ps_said_ = true))
+            zlog::eprintf("inferzero: Inkling 2: the prompt attention with each row's keys in %d slices of a work-group "
+                          "(ARC_INK_ATTN_PS)\n", ps);
+          cl_kernel kp = ink_k("ink_attn_ps");
+          int ns = ps;
+          set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap,
+                   ns);
+          ink_rung("ink_attn", kp, (size_t)HKV * T, (size_t)16 * G * ps);
+        } else if (attn_pp && T > 8 && D == 128 && nrel <= 32 && G * pp_tt <= 16) {
+          if (!ink_attn_pp_said_ && (ink_attn_pp_said_ = true))
+            zlog::eprintf("inferzero: Inkling 2: the prompt attention one sub-group a row and head, %d rows a work-group "
+                          "(%s)\n", pp_tt,
+                          attn_pp_env == 1 ? "ARC_INK_ATTN_PP=1"
+                                           : (std::string(ink_kind()) + "; ARC_INK_ATTN_PP=0 off").c_str());
+          cl_kernel kp = ink_k("ink_attn_pp");
+          int TN = T, tt = pp_tt;
+          set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap,
+                   TN, tt);
+          ink_rung("ink_attn", kp, (size_t)HKV * ((T + pp_tt - 1) / pp_tt), (size_t)16 * G * pp_tt);
+        } else {
+          cl_kernel ka = ink_k("ink_attn");
+          set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
+          ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
+        }
+      }
     }
     ink_dump("att", ip, ink_att_, (size_t)T * H * D, T);
     ink_mm("ink_o", L.o, ink_att_, ink_ao_, T, Mp);

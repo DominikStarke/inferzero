@@ -1,4 +1,4 @@
-`ARC_DSP_CMP` gave 145 of 146 or 138 of 139 by run: not a run-to-run difference of the drafts (`ARC_DSP_DUMP`: the GPU chain's ids the same on every run, 4 runs) but runz's warm-up, whose drafts (7, all the same) were counted when it ran in full (its marker missing: an `ARC_*` switch changed); the counts are now reset after it. Review fixes (the Researcher's, the same day): after a restore the rings' floor is set to its window (it only rose before, so a later conversation's snapshots below an earlier one's restore went unused); `--slots` above 1 falls back to one slot (the hparams check refused it first); a tool call after a thinking message ends the reasoning (a thinking budget forced the text header into the call); `tool_choice: "none"` bans `<|content_invoke_tool_text|>` too; no session-cache write for Inkling (none possible; it dropped the prompt-end snapshot and logged a failure) |# Before and after
+# Before and after
 
 Every change that moves speed, memory or accuracy gets a row here with the numbers before and after, measured the
 same way, and the check that the answers did not change. Newest first. The long story is in
@@ -79,6 +79,516 @@ That property is what every speed change is held to:
 - Tokenization equals `llama-tokenize`; chat templates render exactly like the GGUF's Jinja templates.
 
 ## Changes, newest first
+
+- **2026-12-02, Inkling 2's decode attention in 32-lane sub-groups on Panther Lake (`ARC_INK_ATTN_DEC_SG`)**
+  (`zero/kernels/ops_inkling.cl` `ink_attn_dec` `IAD_SG`: 4 values of D a lane, the 16-lane code unchanged;
+  `zero/engine_inkling.h` `ink_attn_dec_sg`: 32 where `zrt::panther_lake()`, else 16; `=16` / `=32` force; the local
+  size 32 x G, explicit). The user: "make sure to use simd32 for xe3 igpu"; the speed is for the B390 owners to
+  measure. Checked on the laptop, which takes 32-lane sub-groups too:
+  - Answers: 16 lanes bit for bit (golden base / short = baseline). 32 lanes another order of the dot's sums, against
+    f32 token by token (`--kl-decode`, Inkling 2 Mini UD-IQ4_XS, KL mean / max / the same top token without
+    near-ties):
+
+    | Tokens | 16 lanes | 32 lanes |
+    |---|---|---|
+    | 480 | 0.00397 / 0.084 / 98.5 % | 0.00351 / 0.056 / 98.3 % |
+    | 2,048 | 0.00636 / 0.211 / 98.1 % | 0.00629 / 0.439 (one position) / 98.2 % |
+
+  - Spills, the users' ocloc 26.40 (`tools/kernel_isa.sh`), 4 keys ahead: ptl-h 0 at 16 and 32 lanes; bmg-g21 0 / 0;
+    dg2-g10 0 / 35 scratch messages; mtl-h 0 / 45 (32 lanes at 2 keys: 0 everywhere). 32 is taken only on Panther
+    Lake, where it does not spill; the laptop's forced 32 spills, so its speed there says nothing (attn_dec a token
+    after 512: 8.4 at 16, 9.0 at 32 ms; after 4,096: 19.7 / 20.0).
+  - Memory: none.
+
+- **2026-12-02, Inkling 2 on B-series (B580, Pro B50 / B60 / B70 / B65): four switches on by default; the decode
+  attention on every GPU; Alchemist's GU2 for generation only** (`zero/xe2/engine_xe2.h` `ink_bseries`: a discrete
+  card with 16-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`, `ARC_INK_CTRL_TILE` and
+  `ARC_INK_MOE_GEMM` as their `=1`; `ARC_INK_DOWN_TILE` and `ARC_MOE_GU2` stay off there; `=0` turns each off; the
+  start lines say "B-series"). hb12za45b-collab's Pro B70, Linux, Inkling 2 Mini Q4_K, release 2026.12.01.03, issue
+  #117 ([results](https://github.com/rizagp/inferzero/issues/117#issuecomment-7319564587) and the next comment),
+  pp4096 / tg128 tok/s:
+
+  | | pp4096 | tg128 |
+  |---|---|---|
+  | Defaults before | 448 | 17.3 |
+  | `ARC_INK_ATTN_PP=1` alone | 657 | 17.3 |
+  | `ARC_INK_ATTN_DEC=1` alone | 448 | 39.6 |
+  | `ARC_INK_CTRL_TILE=1` alone | 474 | 17.3 |
+  | `ARC_INK_MOE_GEMM=1` alone | 562 | 17.2 |
+  | `ARC_INK_DOWN_TILE=1` alone | 448 | 17.3 (neutral: off) |
+  | `ARC_MOE_GU2=1` alone | 422 | 17.3 (-6 % prompt: off) |
+  | **The four (now the default)** | **1,062** | **39.4** |
+  | The four + DOWN_TILE + GU2 | 1,059.5 | - |
+  | The four, after a 32K prompt | 527 | 29.8 |
+
+  - `gemm_check` on that card: 1,187 ok, 0 not ok.
+  - The decode attention is on by default on every GPU kind now (iGPUs and Alchemist before). It costs its parts
+    buffer, 6.4 MB on Inkling 2 Mini, where it was off.
+  - Alchemist: `ARC_MOE_GU2` back to the iGPUs' rule (chunks of up to 8 rows). In prompt chunks the per-tile form with
+    it was 6 % slower on the B70; on Alchemist the expert GEMM (on by default) takes the prompt's experts anyway.
+  - Answers: the switches' own forms, KL-checked on the laptop when they were added. The iGPU path is untouched:
+    golden base / short on Inkling as before.
+
+- **2026-12-02, Inkling 2's decode attention: keys loaded 4 at a time, the KV cache per KV head**
+  (`zero/kernels/ops_inkling.cl` `ink_attn_dec` `IAD_KB`, `ink_kv_store` and every reader of the cache;
+  `zero/engine_inkling.h` `ARC_INK_ATTN_DEC_KB`, default 4; `ink_ring_segs` for the server's snapshots). The cache is
+  `[kv head][position][128]` (as `ops_attn_g.cl`'s), so a head's keys are one run; the loop loads 4 keys' K / V rows,
+  then does their steps in the same order with the same sums. A probe first: with the K / V loads skipped (timing
+  only), the attention after 4,096 tokens took 11.1 ms of its 26.7: the loop waited on each key's load. The layout
+  alone changed nothing measurable (26.6 -> 26.35 ms). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz --bench-pp N --n 32
+  --prof-gen`, `ink_attn_dec` ms a token (its share of the measured bandwidth), one key a time / 4:
+
+  | Prompt | `ARC_INK_ATTN_DEC_KB=1` | 4 (default) | 8 |
+  |---|---|---|---|
+  | 512 | 11.5 / 12.1 (15-16 %) | 8.5 / 8.9 (19-20 %) | 13.4 (spills) |
+  | 4,096 | 29.2 / 26.4 (16-18 %) | 19.7 / 19.8 (22-24 %) | 29.2 (spills) |
+  | 16,384 | 45.0 (23 %) | 32.1 (35 %) | - |
+
+  - Answers: bit for bit. Golden base / short on Inkling equal the baseline at 1, 2, 4 and 8, and with every
+    attention form main's hashes (`ARC_INK_ATTN_QB=1`, `ARC_INK_ATTN_PS=1`, the decode and prompt attention off).
+  - Spills: `ink_attn_dec` spills 0 at 1, 2 and 4; 8 spills 2,656 bytes (not used).
+  - Memory: none (the same cache bytes in another order).
+  - The step times move with the laptop's state (95-135 ms in these runs), so the token's gain is the kernel's:
+    ~3 ms a token at 512, ~10 at 4K, ~13 at 16K.
+
+- **2026-12-02, Inkling 2 on Alchemist (A770 / A750 / A580): six switches on by default** (`zero/xe2/engine_xe2.h`
+  `ink_alch`: a discrete card with 8-lane XMX running Inkling; `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM`, each as its `=1`; `=0` turns each
+  off; the start lines say "Alchemist"). Two owners' A770s, issue #117, release 2026.12.01.03, `--bench-pp 4096 --n
+  128`, pp4096 / tg128 tok/s:
+
+  | | Defaults before | The five switches `=1` | The five + `ARC_INK_MOE_GEMM=1` (now the default) |
+  |---|---|---|---|
+  | lact-lab, Windows 11, PCIe 4.0 x16, UD-IQ4_XS ([results](https://github.com/rizagp/inferzero/issues/117#issuecomment-7317936844)) | 252.4 / 10.67 | 417.6 / 18.56 | **835.6 / 18.46** (3.3x / 1.7x) |
+  | casteng, Ubuntu 26.04, ISTA-DASLab GSQ-RCO IQ3_S ([results](https://github.com/rizagp/inferzero/issues/117#issuecomment-7318784258)) | 312.9 / 11.84 | 417.4 / 23.36 | **868.0 / 23.62** (2.8x / 2.0x; llama.cpp ~20 tg there) |
+
+  - The expert GEMM's first prompt pass is slow in both runs (run 0 263.1 and 361.8 tok/s against 835.6 and 868.0):
+    its kernels compile on first use. They are kept in the kernel cache (`%USERPROFILE%\.inferzero\kernels`,
+    `~/.inferzero/kernels`), so a later start loads them instead of compiling; that a later start's first pass is
+    fast is not measured yet (asked on #117).
+  - Spills, lact-lab's logs: with the defaults before, 4 forms of `moe_gateup_q` and one of `moe_rg` spill (416-1,600
+    bytes); with the six on, none of the expert kernels do. The 3 forms of the dense `gemm` (QTYPE 102 / 103, 736-1,920
+    bytes at 256 registers) spill in every run, unchanged.
+  - Answers: these are the switches' own forms, KL-checked on the laptop when they were added (attn-pp, attn-dec,
+    down-tile, ink-moe-gemm rows below; ctrl-tile and GU2 bit for bit). The iGPU path is untouched: golden base /
+    short on Inkling as before.
+  - Memory: the expert GEMM's W8 area of 64 experts, as with `ARC_INK_MOE_GEMM=1` (its start line).
+  - B-series keeps its defaults until its owners post on #117.
+
+- **2026-12-01, Inkling 2's controllers in prompt chunks as a tiled product, on by default on integrated GPUs
+  (`ARC_INK_CTRL_TILE`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_ctrl_fused_t`: chunks of more
+  than 8 rows, 16 rows x 16 outputs a work-group, the weights and low-rank rows staged in local memory; `=0` off; `=1`
+  on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz --bench-pp N --n 1`:
+  - pp512, off / on / on / off: 102.4 / 119.9 / 119.9 / 102.6 tok/s (+17 %); `--prof`: `ink_ctrl_fused` 985.9 -> 271.5
+    ms of 5,011 -> 4,283 ms (19.7 -> 6.3 %).
+  - pp4096, off / on / on / off: 60.4 / 66.1 / 66.1 / 60.6 tok/s (+9 %). Both measured before attn-pp's prompt
+    attention was the default.
+  - Again on today's defaults (release 2026.12.01.03: attn-pp, attn-dec, down-tile on), `ARC_INK_CTRL_TILE=0` /
+    default / default / `=0`: pp512 128.6 / 157.4 / 157.2 / 128.7 tok/s (+22 %), pp4096 109.0 / 128.8 / 128.6 / 108.9
+    (+18 %). The faster attention leaves the controller a larger share of the prompt.
+  - Answers: bit for bit (golden base / short on Inkling at the default, with it on and off; the 35B unchanged): the
+    same sums in the same order.
+  - Spills: `ink_ctrl_fused_t` spills 0.
+  - Memory: none.
+
+- **2026-12-01, two more forms of Inkling 2's prompt attention, both opt-in: keys in slices (`ARC_INK_ATTN_PS=S`) and
+  query blocks (`ARC_INK_ATTN_QB=1`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_ps` /
+  `ink_attn_qb`; ahead of the default form, `ink_attn_pp`, when set). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, the default / PS / QB / QB / PS / the default:
+  - pp512: 127.6 / 124.1 / 121.1 / 121.1 / 124.3 / 128.2 tok/s; pp4096: 108.9 / 94.6 / 93.4 / 93.5 / 94.6 / 109.0. Both
+    slower than the default form (PS -3 % / -13 %, QB -6 % / -14 %).
+  - Answers, KL against f32 (480 tokens of USAGE.md, one chunk): PS mean 0.00394, max 0.051, the same top token without
+    near-ties 98.1 %; QB 0.00361, 0.077, 97.6 % (under the 98 %). At 2,048 tokens in one chunk: PS 0.00562, max 0.292
+    (pos 1139), 97.9 % (under the 98 %). Neither passes at every length, and the default form is faster: both stay
+    opt-in. Unset: the default's hashes (Inkling base 17960EF0B12E160B).
+  - Spills: `ink_attn_ps` and `ink_attn_qb` spill 0.
+  - Memory: none.
+
+- **2026-12-01, Inkling 2's prompt attention one sub-group a row and query head, on by default on integrated GPUs
+  (`ARC_INK_ATTN_PP`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_pp`: chunks of more than 8
+  rows; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2 Mini UD-IQ4_XS, `runz
+  --bench-pp N --n 1`, off / on / on / off:
+  - pp512: 102.4 / 128.7 / 128.7 / 102.6 tok/s (+26 %); pp4096: 60.0 / 109.0 / 108.9 / 60.0 tok/s (+82 %).
+  - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00447,
+    max 0.149 (pos 126) -> 0.268 (pos 126, where the per-tile experts' error is too), the same top token without the
+    reference's near-ties 454 / 463 (98.1 %) both; positions over 0.015: 20 -> 31. Within the rule, closer to its
+    edge than before. At length (the same text, 2,048 tokens in one chunk of 2,048 rows, its own f32 reference): mean
+    0.00564 -> 0.00672 (+19 %, as at 480), max 0.262 (pos 1573) -> 0.626 (pos 1139), the same top token without
+    near-ties 1934 / 1970 (98.2 %) -> 1938 / 1970 (98.4 %), positions over 0.015: 169 -> 219. Within the rule at length.
+    (`ARC_INK_ATTN_PS=1`, attn-split's form, at 2,048: mean 0.00562, max 0.292 (pos 1139), 97.9 %: under the 98 %.) Generation untouched (its KL and the short prompt's hash unchanged). Off: bit for bit. Golden's
+    Inkling base on an iGPU changes with it: 31C1A57CB066A453 -> 17960EF0B12E160B (`=0` the old one).
+  - Spills: `ink_attn_pp` spills 0.
+  - Memory: none.
+
+- **2026-12-01, Inkling 2's decode attention with the keys split over many work-groups, on by default on integrated
+  GPUs (`ARC_INK_ATTN_DEC`)** (`zero/engine_inkling.h`, `zero/kernels/ops_inkling.cl` `ink_attn_dec`: up to 8 rows,
+  generation and DSpark's verification; `=0` off; `=1` on discrete cards too, not measured there yet). Laptop, Inkling 2
+  Mini UD-IQ4_XS, `runz --bench-pp N --n 128` with one prompt pass, generation after the prompt:
+  - after 4,096 tokens, off / on / on / off: 6.99 / 9.22 / 9.56 / 7.79 tok/s (+27 %; median step 142 / 108 / 104 / 128
+    ms);
+  - after 16,384 tokens, off / on: 5.17 / 8.13 tok/s (+57 %; median step 194 / 123 ms).
+  - Answers: KL against f32 token by token (480 tokens of USAGE.md, `--kl-decode`): mean 0.00346 -> 0.00397, max 0.051
+    (pos 116) -> 0.084 (pos 49), the same top token without the reference's near-ties 455 / 463 (98.3 %) -> 456 / 463
+    (98.5 %). Off: bit for bit (golden base / short on Inkling and the 35B). Golden's Inkling hashes on an iGPU change
+    with it: base DE5E8415DE35CD96 -> 31C1A57CB066A453, short 3501F8CDC91475A1 -> BBF74B17EED343AA (`=0` the old ones).
+  - Spills: `ink_attn_dec` spills 0.
+  - Memory: 6.4 MB (its chunk parts and counters, made at load where it is on).
+
+- **2026-12-01, Inkling 2's prompt experts through decode + the int8 GEMM, opt-in (`ARC_INK_MOE_GEMM=1`)**
+  (`zero/engine_moe.h`: per layer, chunks of more than `ARC_INK_MOE_GEMM_MIN` rows (256), gate / up and the down
+  projection; NVFP4 in the GEMM's Q8_16 form, exact per 16; the other per-32 types as Q8_0, the rest W8). Laptop,
+  Inkling 2 Mini UD-IQ4_XS (NVFP4 experts in layers 0-19; every layer 0-23 took it), against today's default (the down
+  projection per tile), `runz --bench-pp N --n 1`, off / on / on / off:
+  - pp512: 100.0 / 91.8 / 87.0 / 100.9 tok/s (about -10 %); pp4096: 60.0 / 60.0 / 60.0 / 60.4 (no change). On DP4a the
+    per-tile kernels are as fast; it stays opt-in, for the XMX cards to measure (the GEMM on XMX).
+  - Answers: KL against f32 (480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00370 -> 0.00347,
+    max 0.149 (pos 126) -> 0.053 (pos 126), the same top token without the reference's near-ties 454 / 463 (98.1 %) ->
+    457 / 463 (98.7 %). Off: Inkling's base equals the default's (DE5E8415DE35CD96), short and the 35B their baselines.
+    Generation untouched (the short prompt equal with it on).
+  - Spills: none new (the GEMM tile forms spill 0).
+  - Memory: the W8 area of 64 experts (the start line), with it on.
+
+- **2026-12-01, Inkling 2's prompt expert down projection per tile, on by default on integrated GPUs
+  (`ARC_INK_DOWN_TILE`)** (`zero/engine_moe.h`: chunks of more than 8 rows take `moe_down_q` instead of `moe_rg`;
+  `ARC_INK_DOWN_TILE=0` off; `=1` also where XMX is off or the down experts are NVFP4 on a discrete card, not measured
+  there yet; `ARC_MOE_RG_MIN` set decides instead). Laptop, Inkling 2 Mini UD-IQ4_XS (NVFP4 experts in layers 0-19,
+  so these are the NVFP4 path's figures: exact per 16 instead of `moe_rg`'s fold per 32), `runz --bench-pp N --n 1`,
+  off / on / on / off:
+  - pp512: 67.5 / 96.4 / 93.9 / 66.0 tok/s (+43 %).
+  - pp4096: 44.5 / 54.5 / 57.2 / 46.6 tok/s (+23 %).
+  - Answers: KL against f32 (ref_forward, 480 tokens of USAGE.md, the prompt path, one chunk of 480 rows): mean 0.00353
+    -> 0.00370, the same top token without the reference's near-ties 452 / 463 (97.6 %) -> 454 / 463 (98.1 %), max
+    0.040 (position 24) -> 0.149 (position 126). The max is the per-tile kernels' own: main with every chunk per tile
+    (`ARC_MOE_RG_MIN=1000000`) gives the same numbers, and the 35B-A3B's generation, per tile already, has 0.161 at one
+    position (docs/gemm-inventory.md). Switch off: bit for bit (golden base / short on Inkling and the 35B).
+    Generation's kernels are not touched (the short prompt's logits equal main's with it on).
+  - Spills: with it on `moe_rg`'s form (768 bytes) is not built; the per-tile forms it takes spill 0.
+  - Memory: none. Golden's Inkling base hash on an integrated GPU changes with it (8C9B0CF29F635EFC ->
+    DE5E8415DE35CD96); `ARC_INK_DOWN_TILE=0` gives the old one.
+
+- **2026-12-01, the MoE expert tiles in two passes over K on iGPUs for up to 8 rows (`ARC_MOE_GU2`)**
+  (`zero/engine_moe.h`, `zero/kernels/decode_moe.cl` `-DGU_TWO`: the gate's sums, then the up's, `ARC_MOE_GU_MC` slots
+  a pass). On by default on an integrated GPU for 8 rows or fewer; `ARC_MOE_GU2=0` off, `=1` every chunk. Laptop,
+  `runz --bench-pp 512 --n 128`, off / on / on / off:
+  - Inkling 2 Mini UD-IQ4_XS: tg128 9.00 / 9.00 / 9.05 / 9.05 tok/s, pp512 67.2 / 66.5 / 68.4 / 69.3: no change.
+    `--prof-gen`: `moe_gateup` 599.6 -> 595.1 ms, `moe_down` 336.7 -> 335.3 ms of 3.1 s.
+  - Qwen3.6 35B-A3B UD-IQ4_XS: tg128 21.95 / 21.76 / 22.02 / 22.05, pp512 541.8 / 538.9 / 542.8 / 539.8: no change.
+  - Spills (`runz --spill-scan --spill-depth 0`, main against this): the 35B's spilling kernel forms 9 -> 5 (3 with
+    `=1`), Inkling's 14 -> 5 (1 with `=1`); every expert tile form that spilled builds with `-DGU_TWO` and spills 0.
+  - Answers: bit-identical. Golden's base and short `--dump-logits` on the 4B, the 35B and Inkling with the switch off,
+    at its default and at `=1` all equal main's baseline (2026-12-01, 347b454); the log lines show `-DGU_TWO` built (TM
+    4 and, with `=1`, 16).
+  - Memory: none.
+  - Not measured: the other integrated GPUs (Arc 140T, 140V, B390, Iris Xe, the Xe-LPG desktops). The default changes
+    their generation build too, bit-identically, at a speed their next kit files will show.
+  - Also in this change: `ARC_MOE_GRF=256` gives the down projection's prompt tiles (TM 8 / 16) 256 registers too, as
+    gate / up had them; not measured here (the default is 128).
+
+- **2026-11-30, the Arc 140T preset: `ARC_140T_BIG` on by default** (`zero/xe2/engine_xw.h` `p140_big_env`; the user,
+  "make ARC_140T_BIG the default"; `ARC_140T_BIG=0` turns it off). The preset's prompt GEMMs take the big tile with
+  PascalSoftwares' sweep settings: 32 x 32, 4 x 8 sub-groups, `EPI2`, `PTR`, one chunk a stage, `ARC_GEMM_RG` 2 from
+  2K tokens and 8 below. Bit for bit, checked at start like every big-tile form. Measured on contributors' 140Ts, not
+  on the laptop, opt-in against off:
+  - PascalSoftwares (#5, Windows, driver 8864), the 27B IQ3_S: pp4096 405.0 -> 469.9 tok/s (+16 %), pp512 247.8 ->
+    268.8 (+8.5 %), the same logits.
+  - mejoudeh (#84, Core Ultra 255H, Windows, driver 9030), the 27B Q4_K_S: +13 % at 4K, +14 % at 8K. Gemma 4 mxfp4
+    unchanged (174 / 175, 204 / 208): the preset doesn't take it.
+  - tof06 (#11, Core Ultra 285H, Linux, driver 26.40): 329.6 -> 357.7 (+8.5 %). The big tile alone was -7 % and
+    `EPI2` alone -3 %, so the pair is the gain. Generation was unchanged in every run (5.23-5.26 tok/s): only the
+    prompt GEMMs change.
+  - Laptop (the 125H, no XMX: it never takes the preset): the golden base hashes equal the earlier full run's, so
+    the iGPU path is untouched.
+
+- **2026-11-27, serverz warms up split models too** (`tools/server_load.h`, `zero/engine.h`; the user: "maybe we need
+  to add warm up for all gpus", zchef2k's first request ~15 s on 2 x A770 with `--split layer`, #102).
+  - **The change:**
+    - The warm-up (`warm_up_once`) runs for `--gpus N`, both splits. Its `forward` / `reset` calls are mirrored on
+      every shard (at once) or stage (in turn), each building its own GPU's kernels.
+    - A split's marker adds its shape: `|tpN|` + the hash of tp.cl, or `|ppN|` + every stage's layers and GPU kind.
+      It is empty on one GPU, so the one-GPU marker is unchanged.
+    - The line ends ", on N GPUs" for a split.
+  - **Checks on the laptop**, serverz with the 4B under `ARC_TP_SIM=1`, `--ctx 4096`, fresh starts, one greedy chat
+    request (48 tokens, logprobs top 5). main (a901620, no warm-up on splits) against the branch, then the branch again
+    (its marker set):
+
+    | Split | First request: main / branch / branch again | Second request | Warm-up line | Logprobs (all three) |
+    |---|---|---|---|---|
+    | `--gpus 2` | 3.82 / 3.06 / 3.08 s (an earlier pair: 5.17 / 3.11) | 2.91-2.96 s | 1.7 s, on 2 GPUs | 432875BD1502D91C |
+    | `--gpus 3` | 3.65 / 3.32 / 3.52 s | 3.15-3.27 s | 1.8 s, on 3 GPUs | B9893D799EFDF8F1 |
+    | `--gpus 2 --split layer` | 3.07 / 2.67 / 2.68 s | 2.57-2.61 s | 1.5 s, on 2 GPUs | 6EA7250170685100 |
+    | one GPU | 2.91 / 2.51 / 2.51 s | 2.40-2.42 s | main's run warmed; the branch found its marker | 6EA7250170685100 |
+
+  - **What the laptop's numbers show:** the first request's answer is the same with the warm-up, and its time comes near
+    the second's. The laptop's kernels were already compiled in its cache, so its gain is only the first use in a
+    process. The compile case after an update (zchef2k's ~15 s) is for 2 x A770 to confirm.
+  - Load time: +0.5-1.5 s for the warm-up's full pass, once after an update; later starts run its short pass, as on one
+    GPU.
+  - Memory: unchanged.
+
+- **2026-11-27, fixes from the Researcher's review of the day's changes** (`zero/engine.h`, `engine_load*.h`,
+  `engine_stream.h`, `engine_drafters.h`, `engine_inkling.h`, `scripts/pc-kinds.ps1`).
+  - **The changes:**
+    - `GpuWeight::host` is set at every `upload_padded`, not only in `make_weight`, and views take their stack's flag.
+      Missed before: the DeltaNet qz stack and its views, Gemma's weights and output head, the Qwen output head, the
+      drafter heads, Inkling's stacks, and the MoE router + shared gate / up stack.
+    - `ARC_HOST_GEMV_MB`'s default is decided per GPU at each call. It was decided once a process, from the first GPU.
+    - `ARC_GEMV_GU` leaves host weights to the split path.
+    - The automatic `ARC_XBUF` rule runs on discrete cards only.
+    - `ARC_GV_SMALL=2` respects `ARC_GV_K4=0`.
+    - The Windows launcher maps PCI IDs 0x7D51 / 0x7DD1 to the 140T.
+    - The host-memory start line says how the one-token GEMVs run.
+  - **Checks on the laptop** (iGPU, so the piece size defaults to 0 there), logits after 480 prompt tokens + 16
+    generated, against main (254bee8), all bit-identical:
+    - 4B FD80019BB2B03363;
+    - 9B AC0566D93FEBB567;
+    - 35B 3C82741014675164 on one GPU, and BC64319553885402 on two shards (`ARC_TP_SIM=1 --gpus 2`);
+    - 4B with `ARC_HOST_WEIGHTS_GB=1.2`: FD80019BB2B03363, also with `ARC_HOST_GEMV_MB=1`.
+  - **What the flag fix changes (4B, 1.2 GiB forced into host memory, `ARC_HOST_GEMV_MB=1`, `--prof-gen`, 32 tokens):**
+    - The output head now runs in pieces: 32 → 16,448 launches, 273.5 → 461.8 ms. Every other kernel's launch count is
+      unchanged. Before this fix the head escaped the split, as one long launch over host memory: the case #99 guards
+      against.
+    - Token step: 67.1 → 74.4 ms (two runs: 74.4, 74.5), from those launches.
+    - The DeltaNet qz stack (the 4B's UD file mixes types and has none; the 27B GSQ IQ3_S has it), 3 GiB forced
+      into host memory, `ARC_HOST_GEMV_MB=1`, 16 tokens: `gemm_qkvz` 208 → 2,560 launches (135.0 → 187.3 ms),
+      `lm_head` 16 → 10,928; token step 299.4 → 321.6 ms. Logits after 480 tokens + 8 equal main's
+      (E809E8C622634FD7).
+    - Not a cost on iGPUs, where the default is one launch. A discrete card's default (4 MB) gives about a quarter as
+      many pieces; its speed is measured on users' cards.
+  - Memory: unchanged.
+
+- **2026-11-27, a hand-set expert RAM tier capped to the safe room; ignored on iGPUs** (`zero/engine_stream.h`; the
+  user: "ARC_XRAM_GB as big as possible when ARC_XBUF is active").
+  - **The change:**
+    - Windows: a hand-set tier above the room (the automatic size's: budget less use and 4 GiB, a split budget / N less use
+      and 8 GiB, / N) is capped to it, with one line from GPU 0. It was only a warning before (#82), and manoreken2's
+      serverz with ARC_XBUF and a hand-set ARC_XRAM_GB hung or ran out of memory (his sweep: 47 GiB a GPU runs, 48 hangs).
+    - Linux, a split model: the 32 / 128 GiB caps. A budget read as 0 counts as unknown.
+    - The tier is set before xbuf_auto reads ram_cap(), so the rule sees the capped size.
+  - **Checks on the laptop**, a test build letting the iGPU through the cap (its budget reads 0 there, so the room was 0
+    and the tier none). The 35B's logits equal main's (c35a301):
+    - one GPU: 3C82741014675164, with `ARC_XRAM_GB=64`, and with `ARC_XRAM_GB=64 ARC_XBUF=1`;
+    - two shards (`ARC_TP_SIM=1 --gpus 2`): BC64319553885402, with and without ARC_XBUF.
+  - **A GPU hang in testing:** a second test build, with a 0 budget taken as unknown, gave the iGPU a 14.7 GiB pinned
+    tier beside 17.4 GiB of GPU buffers on 32 GB, and the run with ARC_XBUF=1 hung the GPU (moe_quant, 07:08 UTC; the
+    marker set, no GPU runs until a restart). From it: an iGPU now ignores a hand-set tier, which main still takes.
+  - **After the restart, this build** (no iGPU bypass), the 35B with `ARC_XRAM_GB=64`: the iGPU ignores it with one line
+    (GPU 0's, also on two shards), and the logits equal main's on one GPU (3C82741014675164, also with `ARC_XBUF=1`) and
+    on two shards under `ARC_TP_SIM=1 --gpus 2` (BC64319553885402, also with `ARC_XBUF=1`). No hang; the old marker
+    cleared itself.
+  - **Not run yet:** the cap itself, a hand-set size above the room on a discrete card. It is compiled but has not run
+    on a discrete GPU, since the laptop's iGPU now ignores a hand-set tier. manoreken2's runs, asked on PR #100, are the
+    check for it.
+
+- **2026-11-27, `ARC_XBUF` decided at load when not set** (`zero/engine_stream.h` xbuf_auto, `zero/expert_store.h`
+  reopen_buffered; the user: "only when needed then, like in manoreken2's DeepSeek").
+  - **The rule:** on when this GPU's experts (xcache all_bytes) exceed its expert cache plus its RAM tier, and free RAM
+    (GlobalMemoryStatusEx / MemAvailable) less every GPU's tier and 8 GiB is at least 16 GiB. The file is opened
+    unbuffered as before and, when the rule says so, opened again through the cache before the cache's warm-up, while no
+    read is in flight. One start line: the file, cache + tier and free RAM in GiB (a split model: summed over its GPUs,
+    each deciding for its own share), and the choice. `ARC_XBUF=1` / `0`: forced as before.
+  - **What it turns on:** manoreken2's DeepSeek-V4.1-Flash Q8_K_XL on 4 x B60 (268.95 GiB of experts against ~46 GiB of
+    tier a GPU): pp8192 64.0 / 63.2 -> 95.8 / 96.2 tok/s, TG4096 16.3 / 16.5 -> 15.8 / 15.9 (PR #100, ARC_XBUF=1).
+  - **What it leaves off:** hansong80's 2 x A770 / 96 GB / the 35B (its caches and tier hold every expert; A B B A the
+    same speed once warm). The laptop's 35B: "expert file 14.7 GiB, GPU cache + RAM tier 14.7 GiB, free RAM 17.0 GiB:
+    reads unbuffered", logits unchanged (F354268F...). Inkling 2 Mini UD-Q8_K_XL: 15.3 / 15.3 GiB, off.
+  - **The reopen path:** no model on the laptop (32 GB) reaches the rule's on side, every one's experts fitting its
+    cache. A test build with the condition at `>=` and no RAM floor took it on the 35B ("reads through the OS file
+    cache"): the logits equal `ARC_XBUF=0`'s (F354268F...).
+  - **The laptop's 35B with `ARC_XBUF=1` forced** (32 GB RAM, `--bench-pp 4096 --n 128`, cold = after ~32 GB of other
+    files read through the cache), for the RAM it takes: on / off alternated, pp4096 771-800 / 779-800 tok/s, tg128
+    19.08-21.38 / 19.27-20.99, experts 100 % hit in every run. Commit charge 14.7-14.9 of 46 GiB throughout. Pages input
+    up to ~530,000-625,000 a second with it (the 15.8 GB file read through the cache at load) against 2,400-90,000
+    without. Lowest available RAM 2.4-3.7 against 3.4-3.8 GiB. No paging, no speed lost.
+
+- **2026-11-27, `ARC_XBUF=1` (opt-in): the expert file through the OS file cache** (`src/platform.h` AsyncFile::open's
+  `buffered`: no FILE_FLAG_NO_BUFFERING / O_DIRECT, no O_DIRECT probe; `zero/expert_store.h` reads it once at open, one
+  start line). manoreken2's PR #100, merged with our own text.
+  - **manoreken2:** DeepSeek-V4.1-Flash-1017 UD-Q8_K_XL, 4 x Pro B60, 1 TB RAM, Windows, A B B A
+    (20261127b_runz_abba.txt): pp8192 (run 2) 64.0 / 63.2 -> 95.8 / 96.2 tok/s, TG4096 16.3 / 16.5 -> 15.8 / 15.9. The
+    NVMe drive stays mostly idle with the switch, where without it it reads the same file over and over.
+  - **hansong80:** 2 x A770 (16 GB each), 96 GB RAM, Qwen3.6-35B-A3B UD-IQ4_XS (14.7 GiB of experts, 81 % in the cards'
+    caches, the rest in the RAM tier), `--bench-pp 4096 --n 64`, A B B A: pp 2,762.0 / 2,767.5 / 2,762.9 / 2,761.0;
+    tg64 36.92 (the first, cold run: 1,309 expert misses) / 45.56 / 45.86 / 45.62. No gain where the experts already fit.
+  - **The laptop:** the 35B UD-IQ4_XS (experts streamed from the SSD), 480 tokens of USAGE.md + 32 generated. Logits the
+    same bit for bit on main, the merge, and the merge with `ARC_XBUF=1` twice (F354268F...); tg32 20.38 / 20.96 /
+    21.16 / 21.02 tok/s.
+  - Opt-in: a tier record is also held in the file cache (RAM counted twice), and generation was ~3 % lower on the
+    B60 box. Linux (page cache, O_DIRECT off) not measured.
+
+- **2026-11-27, `ARC_GV_SMALL=1` / `2` (opt-in, a test): small Xe-LPG iGPUs' GEMV choices** (`zero/engine.h`
+  gemv1_rows). Only on an iGPU without XMX that is Xe-LPG with at most 640 hardware threads (`ARC_GV_SMALL_ANY=1`: any
+  iGPU, for testing).
+  - **The modes:** `1` runs gemv's matrices of up to 65,536 rows at 4 rows a sub-group; `2` also takes every Q4_K / Q5_K
+    matrix through gemv_v.
+  - **The evidence:** jac2424's 64-EU Arrow Lake-S (#97, Linux 26.40), where `ARC_GEMV_ROWS=4` gave tg64 10.10 -> 11.47
+    (+13.6 %) and the tall Q5_K through gemv_v read 38-41 GB/s against Q4_K's 25-28 through gemv.
+  - **On the laptop** (112 EUs, forced with `_ANY`), the 9B tg64: off 12.15 / 12.45 tok/s, `1` 11.76, `2` 11.52, so not
+    for GPUs this size. The logits are bit for bit the same in all four (BD727501...).
+  - To be measured on the 64-EU part before any default.
+
+- **2026-11-27, one-token GEMVs over host-memory weights in row pieces on discrete cards** (`zero/engine.h` matmul1,
+  GpuWeight::host set in load_weight; #99).
+  - **The report:** LukaszBrzyszkiewicz's Arc A380, the 4B at `--bench-pp 131072 --must-fit`, 0.43 GiB of the weights in
+    host memory. dmesg showed "GPU HANG ... context reset" at the first generated token (also with `--n 1`), and our
+    marker named gemv_v.
+  - **The change:** for a matrix that plan_tight put in host memory, the GEMV runs in pieces of whole row groups, each
+    reading at most `ARC_HOST_GEMV_MB` (default 4 on discrete cards, 0 = off on iGPUs). Each piece is the same kernel on a
+    view of its rows (c_off moved), so each row's sum is unchanged.
+  - **A caveat:** the A380 runs `ARC_BATCH=64`, so the marker's last kernel is the last one recorded in a list of up to
+    64, not necessarily the one that hung. If the hang stays, another kernel of that token is next.
+  - **Checks on the laptop:** `ARC_HOST_WEIGHTS_GB=1.2` forces layer matrices into host memory. With
+    `ARC_HOST_GEMV_MB` default (forced on, a test build), 0 and 1, the 4B's logits equal main's (57967119...), and the
+    launches split (gemm_down 1,024 -> 2,144 over 32 tokens). The cost here: 53.1 -> 56.7 ms a token. An iGPU's host
+    memory is its own DRAM, so the default leaves iGPUs at one launch.
+
+- **2026-11-27, decode_w8_sb's Q5_K requantization unrolled** (`zero/kernels/decode.cl`, W8RQ_UNROLL; #101). A Pro B70
+  (hb12za45b-collab, 2026.11.26.03, the 27B, `--prof` at 4K) showed decode_w8 at 0.71 ms a launch on a Q4_K_M file and
+  7.26 / 6.81 ms on Q5_K_M / UD-Q4_K_XL (Q5_K-heavy). Fitting 4K against 16K, the fixed cost per pass was decode_w8
+  (1.17 s vs 1.31 s on the UD file).
+  - **Not a spill:** decode_w8_sb is spill-free for Q4_K and Q5_K on bmg-g31 / bmg-g21 / mtl / dg2-g10 / tgllp (ocloc
+    26.40), and Q5_K and Q4_K take the same kernel. The difference is in the compiled loops. Q5_K: 17 branches against
+    Q4_K's 7, and 124 indirect register accesses against 83 on bmg-g31 (59 / 27 on mtl). Its loops stayed rolled, so wv /
+    fs / fm / am were indexed at run time.
+  - **The fix:** every loop of the requantization unrolled for Q5_K only. bmg-g31: 0 indirect accesses; no spill on any
+    of the five devices. Unrolled, Q2_K / Q4_K spilled (8-16 registers on bmg, mtl, dg2, tgllp), so they keep their
+    code and their builds are unchanged.
+  - **Checks:** logits bit for bit against main (2c86eb4) over 480 tokens + 32 generated: the 9B (Q5_K decoded just in
+    time) with H8 BD727501... and with `ARC_H8=0` 2F892F5C...; the 4B 57967119....
+  - **Speed** on the laptop, the 9B UD-Q4_K_XL, `--bench-pp 4096 --n 0 --prof`, `ARC_PROF_W8TYPE=1`, two alternated
+    rounds: decode_w8_Q5_K 149.3 / 149.1 -> 42.6 / 39.3 ms (43 launches), Q4_K 383 / 363 -> 383 / 361 (unchanged); the
+    prompt in round 2 478.8-483.1 -> 482.5-488.9 tok/s (round 1's first branch pass compiled the kernel). The B70's
+    gain to be measured there.
+
+- **2026-11-26, drafting verification off H8 for just-in-time weights on Xe-LPG** (`zero/engine_h8.h`
+  h8_igpu_rows_ok: `h8_dp4a_ && !h8_env() && spec_` -> false; the Researcher's audit of 2026.11.26.03). A verification
+  pass of more than 8 rows (h8_takes' cur_T_ > 8: a DFlash2 block of 16) took H8 under h8_dp4a_, so a weight decoded
+  just in time was decoded and rotated again at every pass. Now it takes the plain path, as before .03. Resident
+  weights keep H8 (rotated in place once, the A1 rule), and the plain path decodes a staged weight again when the
+  stage holds the rotated form (engine.h stage_h8_), so it never reads it. Reached only by a just-in-time Q4_K / Q5_K
+  dense model with more than 8 verification rows: a Qwen3.8 27B UD-Q4_K_XL with DFlash2. Not measurable on the
+  laptop: MTP verifies at most 8 rows (kMaxDrafts 7), and `--bench-batch 2 --mtp` caps the drafts at the batch's 8
+  rows (2 x 4). Checks: the 4B's and 9B's logits equal main's (c987ada) bit for bit (57967119..., BD727501...); the 9B
+  `--bench-batch 2 --mtp`, two alternated rounds, main 231.0 / 231.2 ms per batched draft step against the branch's
+  231.2 / 231.3, batched logits bit-identical to each slot alone on both.
+  The `--ctx auto` cost by context size (the Researcher's question): the 4B, 4K prompt + 64 tokens, two rounds, 16K /
+  32K / 64K / 128K 913-952 tok/s and 48.3-48.5 ms a token, 262K 879-900 and 49.2-49.4: flat to 128K, a step at 262K.
+  The KV is per layer (~0.5 GiB a full-attention layer at 262K), so not one buffer over 4 GiB. For the plan, not fixed.
+
+- **2026-11-26, H8 by default for the Qwen3.5 4B / 9B-type prompts on iGPUs without XMX** (`zero/xe2/engine_xe2.h`
+  h8_dp4a_). Qwen dense models whose decoded weights are resident, or decoded just in time with a Q4_K / Q5_K FFN, take
+  H8 on every prompt chunk: one path, so a prompt gives the same logits fed whole or resumed from the cache. Not the
+  27B IQ3_S (just in time, IQ3_S), MoE, Gemma, Flash Next, two-pass models or GPUs with XMX. `ARC_H8=0`: off.
+  Xe-LPG only (PCI 0x7D00-0x7DFF: Meteor Lake, Arrow Lake-S), not Xe-LP (Iris Xe / UHD). With ocloc 26.40 on tgllp,
+  h8r_act at HB=1024 (the 4B's down input) has 350 scratch messages, against 0 on mtl. H8's GEMM (QTYPE 111) has 616
+  there, against 863 for the W8 GEMM Xe-LP runs today (101). The H8F forms of the quantization kernels are as their
+  plain ones (gated_norm_quant 33 / 31). Xe-LP stays on the old path until someone measures it (`ARC_H8=1` forces it).
+  On mtl, rmsnorm_quant's -DH8F form has 2 scratch messages with 26.40: a real register spill, one register written to
+  scratch (an hword block write) and read back after a branch, 0 without H8F. Built with 256 registers on Xe-LPG
+  when it writes the float copy: 0, with the same instructions (~381); arl-h 0 either way. attn_gate_quant -DH8F:
+  0 on mtl / arl-h. rmsnorm_h8r (ARC_H8_NORM): the 4B's form (HB 512) 0 on mtl, the 9B's (HB 1024) 42; tgllp 2 / 398.
+  So with H8 on Xe-LPG the fused norm is on by default for HB <= 512 only (h8_norm_env(hb)): the 4B, 4K prompt, two
+  alternated rounds, h8_act + the norm 297-305 -> 244-249 ms, tok/s within noise (883-914 -> 887-919); its logits
+  equal the unfused ones bit for bit (57967119...), the 9B's are unchanged (BD727501...: its 4,096-wide rows stay
+  unfused). A 128-token prompt on the 4B: h8_act 6.8 ms of ~170 ms.
+  Release-fix checks (the 256-register rmsnorm_quant and the Xe-LPG limit): the 4B's and 9B's logits equal 573f929's,
+  H8 on (PCI 0x7D55); 4K prompt against 573f929 887-925 -> 883-914 tok/s, rmsnorm_quant 125-127 -> 123-129 ms.
+  Generation, where rmsnorm_quant now runs at 256 registers too (the Researcher's review): the 4B, `--bench-pp 512 --n
+  128` unprofiled, three alternated rounds, tg128 21.14 / 21.04 / 21.05 -> 21.04 / 20.95 / 21.05 tok/s, median step
+  47.2-47.4 -> 47.4-47.6 ms: no change.
+  Seen while checking a user's serverz session (prompt 540-613 tok/s, generation 11-12.6, contexts 4.6-12K): not
+  reproduced. runz at 577 / 5,047 / 11,380 tokens 588 (the first prompt: H8's one-time rotation) / 881 / 836 tok/s,
+  generation 20.7 / 20.6 / 19.9; serverz by curl 842 / 19.3 (H8 off 833 / 19.8); through the web UI in a browser 779 /
+  18.0-18.2. A real cost found on the way: `--ctx auto`'s 262K context against `--ctx 16384` at the same 5K used,
+  serverz 843 -> 899-903 tok/s prompt, 19.4-19.7 -> 20.4-20.5 generation (two alternated pairs); every weight-reading
+  kernel 2-6 % slower and gdn_recur +11 %, not one kernel: the 4.13 GiB context reservation. Not fixed (a context
+  grown with the conversation is a design change).
+  Memory plan: H8's buffers and float copy are allocated in alloc_buffers (h8_reserve, aq_ with h8f_off_), which
+  `--ctx auto`'s dry run goes through, so the context it picks leaves room for them.
+  Measured on the laptop (125H), tok/s over three passes, `ARC_H8=0` and the default alternated, two pairs:
+  - 4B UD-Q4_K_XL (W8 resident): 4K 841-867 -> 852-896; 512 891-930 -> 891-937 (the first pass 584-603: the copy
+    rotated in place once, ~0.3 s); 128 789-804 -> 746-749 (forced H8 at 128, 256 and 384: -6 / -3 / -1 %).
+  - 9B UD-Q4_K_XL (just in time): 4K 455-461 -> 462-476; 3K 451-471 -> 433-482; 2K 440-460 -> 434-449; 1K 410-427 ->
+    382-386; 512 339-344 -> 287-289; 128 151-153 -> 108-109.
+  - 27B GSQ-RCO IQ3_S (left out): 512 105-109 -> 98-100, 4K 124-127 -> 124-125, +0.33 GiB.
+  - Generation: unchanged (4B tg32 19.4-20.5 both ways, 9B 12.0-12.3).
+  - Memory: +0.02 GiB GPU buffers on the 4B (6.74 -> 6.76), +0.24 GiB on the 9B (6.42 -> 6.66).
+  - **KL against f32,** 480 tokens of USAGE.md (`bench/kl_options.ps1`'s tokens):
+    - 4B: default 0.01221 (max 5.39) -> 0.00166 (max 0.023), top token 475 -> 470 / 480, without near-ties
+      460 -> 462 / 463. The 5.39 is one position, a markdown table's next row ("| `zero-pi"): the requantized Q4_K / Q5_K
+      weights of the default prompt GEMM flip f32's " |" (0.96) to " `" (0.98). The token-by-token path gives 0.17
+      there (its KL 0.00104).
+    - 9B: 0.00109 (max 0.016) -> 0.00168 (max 0.025).
+  - **Checks:** the default's logits equal `ARC_H8=1`'s bit for bit (4B, 9B), `ARC_H8=0`'s equal main's (4B, 9B), the
+    27B's equal main's. `--snap-test` passes on both (device / host snapshots, saved conversation: the next 159
+    tokens' logits bit-identical). No H8 kernel spills on this driver (`ARC_ZE_KPROPS=1`: only gdn_conv and
+    attn_prep, as on main).
+  - Also `ARC_W8_MINS=1` (a test): the exact Q4_K / Q5_K mins form for every model's prompt GEMMs. 4B KL 0.00091 (max
+    0.10), but 4K prompt 630-659 tok/s (-27 %); with H8 0.00154 at H8's speed.
+  - **H8R's GEMM against oneDNN** (the Researcher's question): gate 2.78 ms per 512-token chunk = 8.7 TOPS (qkv 8.6,
+    down 8.0) against the W8 GEMM's 8.1 and oneDNN's s8:s8 12.1 TOPS with one scale per row and column: ~71 %. Its
+    kernel is next.
+
+- **2026-11-26, tall Q5_K one-token GEMVs through `gemv_v` at 2 rows, by default on iGPUs without XMX:** the rule
+  below's measurements kept only where `gemv_v` was faster (the user: "keep the faster for that specific ones"). The
+  test is on the matrix, not its role: Q5_K, N >= 8,192 and N >= 2K. That takes in the 4B's and 9B's Q5_K gate / up and
+  q. Q4_K, Q5_K z / down and the output head stay on `gemv`; so do two-pass models, 2-8 tokens, the MoE experts and
+  GPUs with XMX. `ARC_GV_K4=0`: off; `=1`: every Q4_K / Q5_K matrix, the test below.
+  - **Output:** bit-identical. `--dump-logits` over a prompt and 128 generated steps gives the same SHA-256 for main,
+    the branch and the branch with `ARC_GV_K4=1`: 4B BBE66846..., 9B A83466B4....
+  - **Speed:** the laptop, `--bench-pp 512 --n 64`, `ARC_GV_K4=0` and the default alternated, two pairs a model.
+    `--prof-gen` with `ARC_PROF_GVTYPE=1`, ms over 64 steps:
+    - 4B: Q5_K gate 85.2 / 85.7 -> 78.9 / 78.2 (-8 %), up 83.9 / 84.4 -> 78.5 / 77.9 (-7 %), q 30.5 / 30.9 -> 28.1 /
+      27.8 (-9 %).
+    - 9B: Q5_K gate 169.1 / 175.0 -> 153.3 / 151.5 (-10 to -13 %), up 167.0 / 173.2 -> 152.9 / 150.7, q 46.5 / 48.0
+      -> 43.2 / 41.4.
+    - Matrices outside the rule: unchanged within 1-3 % both ways (Q5_K z 194.6 / 189.9 -> 190.7 / 189.4 on the 4B).
+  - **Generation unprofiled:** 4B tg64 19.74 / 20.56 -> 20.45 / 20.80 tok/s; 9B 12.27 / 12.15 -> 12.13 / 11.94. The
+    kernel time saved is ~0.3 ms a token on the 4B and ~0.6 ms on the 9B, under 1 % of a step: within run-to-run
+    noise here. The gain is the matrices' own.
+  - **Spills:** none for the forms the rule builds (`gemv_v`, Q5_K, 2 rows, no `-DQ2F`), with ocloc 26.40 on mtl and
+    arl-h. None either for the forms it reaches with opt-in switches: `ARC_GEMV_GU=1` (`-DGU2`) and `ARC_GEMV_SPLITK=1`
+    (`-DSPLITK=2 / 4 / 8`), at 1, 2 and 4 rows.
+
+- **2026-11-26, `ARC_GV_K4=1` (opt-in, a test): Q4_K / Q5_K one-token GEMVs through `gemv_v`, no change by
+  default:** the laptop, Qwen3.5 4B UD-Q4_K_XL, `--bench-pp 512 --n 64 --prof-gen`, two alternated runs each. The
+  question was why Q4_K / Q5_K read slower than Q6_K. Per type (`ARC_PROF_GVTYPE=1`, new), ms over 64 steps, then
+  GB/s:
+  - Q4_K gate: 347.6 ms over 1,728 launches, 66 GB/s.
+  - Q4_K qkv: 64.5 GB/s.
+  - Q6_K qkv: 68.5 GB/s; Q6_K down: 67 GB/s.
+  - Q8_0 ssm_out: 69 GB/s.
+  - Q5_K gate: 61 GB/s; Q5_K z: 58.6 GB/s.
+
+  So Q4_K is within ~3 % of Q6_K. The "gate 59 GB/s" came from the `gemm_gate` row, which holds 5 Q5_K layers as well.
+  In the model every type reads ~10 % under its `bench/gemv_bench` speed, Q6_K too (gemv_bench: Q4_K gate 76.6, Q6_K
+  qkv 76.4, Q5_K gate 69-70).
+
+  - **The decode is not what limits it:** with the decode taken out (`ARC_GV_PROBE=1`) the gate's `gemv` goes 471 ->
+    456 ms; decoding cached bytes (`ARC_GV_PROBE=2`) takes 283 ms. So unpacking the scales at load would not pay.
+  - **`gemv_v` (weights straight into registers) for these types:** bit-identical to `gemv` (gemv_bench `GB_CMP` on
+    every Q4_K gate and Q5_K gate / z matrix; the 4B's logits over a prompt and 128 generated steps, SHA-256
+    BBE66846... for main, the branch and the branch with the switch).
+    - In the model, 4 rows: gate 430.6 / 433.5 -> 442.2 / 443.3 ms; 2 rows: 447.6 / 453.2. Q5_K z unchanged, 188-189
+      -> 193 ms.
+    - Unprofiled: tg64 19.58 / 20.68 -> 20.31 / 20.31 tok/s, within run-to-run noise.
+    - gemv_bench, Q5_K at 2 rows: gemv_v is faster than gemv, gate 70.3 -> 75.2 GB/s and z 64.7 -> 69.4. At the
+      engine's rows it is not: gate at 4 rows 69.2 -> 68.5, z at 1 row 74.6 -> 72.4.
+
+  Kept as a switch for iGPUs where decoding limits the GEMV (a 64-EU Arrow Lake-S, #97, reads even Q6_K at 30-40 GB/s).
+  - **Instruction counts** (ocloc 26.40, Q4_K at 4 rows): `gemv` 543 against `gemv_v` 658 on Meteor Lake; 448 against
+    447 on Arrow Lake-H.
+  - **Spills:** none, except Q5_K's two-pass form (`-DQ2F`) on Meteor Lake (7 scratch messages), so two-pass models
+    stay on `gemv`.
+  - **Not affected:** the iGPU's and the B-series' defaults (`gemv` as before), the MoE experts, and 2-8 tokens
+    (`gemv_mt`).
+  - **Qwen3.5 9B UD-Q4_K_XL (the second model):** logits bit-identical over a prompt and 128 generated steps, SHA-256
+    A83466B4... for main, the branch and the branch with the switch. `--prof-gen`, ms over 64 steps:
+    - At gemv_v's default rows (4 for these matrices) the Q4_K gate / up gain (849 / 848 -> 816 / 793), but the Q4_K
+      down (K = 12,288) loses (335 -> 461).
+    - With `ARC_GVROWS=2` (two alternated pairs; the laptop sped up between them, so only the pairs compare): step
+      88.7 -> 87.3 and 85.7 -> 85.2 ms. The Q5_K gate / up gain 16-18 % (gate 205 -> 167, 185 -> 155). The Q4_K
+      gate / up stay equal. The Q4_K down / qkv and the Q5_K z lose 2-4 %.
+    - About 1 % in all, within run-to-run spread: not made the default.
 
 - **2026-11-18, `ARC_TP_EVSUM=1` (opt-in): generation's split sums on GPU events:** the laptop, Qwen3.5 4B over 2
   shards (`ARC_TP_SIM`, on 2 queues), logits of every generated token against the host sums: a 48-token answer 6 / 6
@@ -590,10 +1100,15 @@ That property is what every speed change is held to:
 | 11-24 | **Inkling 2: the prompt chunk by GPU kind (I2 step 3)** (`zero/engine_inkling.h` ink_chunk_default: iGPUs 512; discrete 8,192 from 30 GiB, 4,096 from 22 GiB, else 2,048; halved, not below 2,048, while the file's tensors and the chunk's buffers (ink_row_bytes) would pass 92 % of the card; the exact path's expert rows one row's worth when streamed) | 512 on every GPU; a chunk row ~0.53 MB on the real model (estimate) | B70 / B65 8,192, B60 4,096 (2,048 with the 21.8 GB Q8_K_XL file: the room check), A770 / B580 2,048, iGPUs 512; a row ~0.36 MB streamed. Tiny file, a 2,100-token prompt: 2,389 tok/s at 512, 2,503 at 1,024, 2,637 at 2,048 on the laptop (its default stays 512). The cards to measure | KL against ref_forward over the last chunk's 52 positions: 0.00040 (max 0.00218, top 48 / 52) at 512, 1,024 and 2,048 alike, the same top-10 and greedy text |
 | 11-24 | **Inkling 2: DSpark drafting, first form (I2 step 6; runz `--dspark FILE`)** (`zero/engine_dspark.h`; `ops_inkling.cl` `dsp_*`, `ink_conv_commit`, `ink_conv`'s save; the conv states in one arena of sub-buffers; `make_tiny_inkling2 --dspark`). Greedy; 3 drafts a step (`ARC_DSP_DRAFTS`), top-64 candidates (`ARC_DSP_TOPK`, 0 the exact chain) | plain decoding | the tiny file, 48 tokens, laptop: plain 148 tok/s; the random drafter accepts nothing (78 tok/s: a verify pass and a draft a step for one token); oracle drafts (`ARC_DSP_ORACLE`, every acceptance count) 2.4 tokens a pass at 3 drafts (125 tok/s), 3.7 at 7 (140 tok/s). Drafting cost (corrected 11-24): ~0.9 ms a step after a one-time ~150-200 ms at the first draft, not the 4-8 ms first written (that spread the one-time cost over the steps). The real file's acceptance to measure. **Memory and launches, with `--dspark` only:** the taps buffer 4 x max_chunk x n_embd floats (the real model: ~75 MB at chunk 2,048, ~300 MB at 8,192), the drafter's weights (0.36 GB) and caches (per committed token ~4 KB for the global layer, the sliding layers' rings of 1,024), the conv save arena (8 rows of every visit's conv channels, ~5 MB); every prompt chunk adds the drafter's context commit, ~5 launches x 3 layers per 8 rows (a 2,048-token chunk ~3,900 launches). Not yet in the memory plan. (Later: the commit in larger groups once the drafter's weights take the GEMM path) | the greedy text the plain one in every case (random, oracle 3 / 7, exact chain): as far as the 8-row verification pass and the one-token path round alike, as for MTP's verification, not a guarantee; `ARC_DSP_CHECK=1`: the conv states after each rollback the same bit for bit as `ink_conv_state` over the same saved inputs (33 of 33), the unit test of the rollback; without `--dspark` the tiny file's logits (40-token prompt + 32 tokens) 4464F33C..., resident 5596CB02..., as since ddabe4a |
 | 11-24 | **`ARC_HEAD_Q=q5_0` / `q4_0`: the output head requantized at load, from any type (I2 step 5, opt-in)** (`zero/engine_load_gemma.h` load_head; `src/quants.h` quantize_rows_q5_0, as ggml's reference) | Q8_0 (from a float head) or the file's own type; Inkling 2 Mini 0.49 GB | Q5_0 0.32 GB, Q4_0 0.26 GB (a head read once a token: ~5 / ~6 % of Inkling's 3.6 GB a token). Speed on the cards to measure | the tiny file, KL against ref_forward, prompt / decode: Q8_0 0.00043 / 0.00042; Q5_0 0.00061 / 0.00061; Q4_0 0.00120 / 0.00119. Unset: nothing changes (the tiny file 4464F33C... at 40 + 32 tokens). The real file's KL first |
-| 11-24 | **Inkling 2: DSpark's chain on the GPU** (`zero/engine_dspark.h` dsp_fold, the GPU branch of dsp_draft; `ops_inkling.cl` dsp_fold, dsp_topk, dsp_select, dsp_w1_gather): the head folded into hidden_out at load (F = lm_head hidden_out f16, fb = lm_head b_h), markov_w1 in f16, the top-K and the chain without a host wait a row; the host chain stays for `ARC_DSP_TOPK=0` (exact) and K > 64 | the host chain: 7 rows of logits read and scanned a step, a round trip a draft | the tiny file (vocabulary 512), marginal drafting cost a step (96 against 48 tokens): 0.87 -> 0.63 ms; one-time ~150-200 ms at the first draft either way. +~206 MB on Inkling 2 Mini (F and markov_w1, V x 256 x 2 bytes each), with `--dspark` only; the fold costs 32 head passes at load | the drafts the host chain's on 145 of 146 (`ARC_DSP_CMP=1`); the greedy text the plain one (random, oracle 3 / 7, exact, host chain); `ARC_DSP_CHECK` 40 of 40 |
+| 11-24 | **Inkling 2: DSpark's chain on the GPU** (`zero/engine_dspark.h` dsp_fold, the GPU branch of dsp_draft; `ops_inkling.cl` dsp_fold, dsp_topk, dsp_select, dsp_w1_gather): the head folded into hidden_out at load (F = lm_head hidden_out f16, fb = lm_head b_h), markov_w1 in f16, the top-K and the chain without a host wait a row; the host chain stays for `ARC_DSP_TOPK=0` (exact) and K > 64 | the host chain: 7 rows of logits read and scanned a step, a round trip a draft | the tiny file (vocabulary 512), marginal drafting cost a step (96 against 48 tokens): 0.87 -> 0.63 ms; one-time ~150-200 ms at the first draft either way. +~206 MB on Inkling 2 Mini (F and markov_w1, V x 256 x 2 bytes each), with `--dspark` only; the fold costs 32 head passes at load | the drafts the host chain's on 145 of 146 (`ARC_DSP_CMP=1`); the greedy text the plain one (random, oracle 3 / 7, exact, host chain); `ARC_DSP_CHECK` 40 of 40; `ARC_DSP_CMP` gave 145 of 146 or 138 of 139 by run: not a run-to-run difference of the drafts (`ARC_DSP_DUMP`: the GPU chain's ids the same on every run, 4 runs) but runz's warm-up, whose drafts (7, all the same) were counted when it ran in full (its marker missing: an `ARC_*` switch changed); the counts are now reset after it. Review fixes (the Researcher's, the same day): after a restore the rings' floor is set to its window (it only rose before, so a later conversation's snapshots below an earlier one's restore went unused); `--slots` above 1 falls back to one slot (the hparams check refused it first); a tool call after a thinking message ends the reasoning (a thinking budget forced the text header into the call); `tool_choice: "none"` bans `<|content_invoke_tool_text|>` too; no session-cache write for Inkling (none possible; it dropped the prompt-end snapshot and logged a failure) |
 | 11-24 | **Inkling 2 in the server: snapshots, its chat format, DSpark (I2 step 7)** (`zero/engine_inkling.h` ink_snapshot / ink_restore / ink_snapshot_host / ink_restore_host / ink_ring_guard: the conv arena and the drafter's feature row copied on the GPU, the sliding slots' and the drafter's sliding layers' window [p - 1,024, p) to host memory only when a pass is about to overwrite it, as Gemma's ring_guard; `written_hi_` / `swa_lo_` kept for Inkling; `src/chat_inkling.h` inkling::OutputParser and parse(s, final); `tools/server*.{cpp,h}`: the refusal removed, the format's render / parser / stop token / effort, the system prompt's end at the first user message, the turn start at the prompt's end, `--dspark`, a warm-up draft at load, sampled requests without drafts unless `ARC_DSP_SAMPLED=1`; `--slots` > 1 falls back to 1 for Inkling; `make_tiny_inkling2 --byte-vocab`) | the server refused Inkling | no speed change measured: the warm-up moves runz's one-time ~150-200 ms first-draft cost to the server's load (not timed separately in the server). **Memory:** per snapshot ~4 MB on the GPU (the conv arena, 3 snapshots) and, once the rings would overwrite its window, ~168 MB of RAM on Inkling 2 Mini (40 sliding slots x 1,024 positions x 4 KB, the drafter's 2 sliding layers x 1,024 x 4 KB); the host snapshot copies it at once. With `--dspark` the drafter's sliding rings hold 1,024 + one chunk, rounded to 256 (before: 1,024): +768 positions on iGPUs (+6 MB), up to +8,448 at 8,192-token chunks (+66 MB) | the tiny file with a byte vocabulary, serverz `--ctx 4096 --chunk 16 --dspark`, temperature 0: a follow-up resumed at the last prompt's end (194 tokens) after 300 generated tokens (the window from the host copy) and after 40 (still in the rings), a new conversation at the system prompt's end (102, the host snapshot), and a streamed follow-up: each answer the same as a fresh server's for the same request (content and reasoning); tests/test_inkling_chat (the streaming parser: the deltas add up, no call text as content while it is written, the call whole at its end); runz unchanged: the tiny file's logits 4464F33C..., resident 5596CB02..., the DSpark tests' greedy text the plain one, oracle 28 / 60 and 35 / 91 accepted as before, `ARC_DSP_CHECK` bit for bit. `ARC_DSP_CMP` gave 145 of 146 and 138 of 139 on two runs of one binary (one draft differs either way, at a different step: run to run, not this change) |
 | 11-24 | **Inkling 2 Mini, the real file: KL, the catalog, packages** (unsloth's Inkling-2-Mini-UD-Q8_K_XL; `tools/server_catalog.h` supported; `zero/gguf_pack.h` the expert store's float_to_q8 for Inkling, as the engine sets it (the fingerprint and records the same); `zero/engine_inkling.h` the expert data required only with ARC_INK_RESIDENT=1 (a package lists them without), ink_ones_ / ink_zeros_ made with their data (a dry run allocates nothing: the model list stopped with error -30)) | runz only, not in the catalog; a package refused at load | laptop iGPU, ctx 2048, every expert in the GPU cache (15.26 GiB, 100 %; RAM free 1.6 GiB): load 141 s the first time (the expert file 108.8 s), 20-28 s after; a 24-token chat prompt TTFT 8.7 s (first run), generation 5.34 tok/s (3.67 GB read a pass, 19.6 GB/s, 27 % of the measured 74 GB/s; profiled next) | **KL against ref_forward** (f32 activations, double sums, the weights dequantized from the file; 78 s on the CPU) over the chat prompt + the model's 64 greedy tokens, 88 positions: prompt path 0.00478 (max 0.171), top token 88 / 88; decode path token by token 0.00428 (max 0.110), 87 / 88. The text coherent (its reasoning about Rayleigh scattering). The tiny file's package: the logits the GGUF's, 4464F33C...; the tiny file 4464F33C..., resident 5596CB02... as before |
 | 11-24 | **Inkling 2: every quant type** (`zero/engine_inkling.h`: streamed experts gated on is_w8_type, the shared MoE path's list, plus the float types as Q8_0 records; the resident path NVFP4 / BF16 / Q8_0 / F32 as before, its error naming both lists; `tools/make_tiny_inkling2.cpp --exps-type T --mats-type T` (any GGUF type: Q4_K / Q6_K / IQ4_XS quantized, the others random codes with the blocks' scale fields set to the source rms, each block checked through dequant_row; the FFN 256 wide so the down rows are whole superblocks), the default file unchanged byte for byte) | streamed experts NVFP4 / BF16 / Q8_0 / IQ4_NL only: Q4_K_M, UD-Q4_K_XL, IQ4_XS ... refused at load | no speed change (a type's own path, as the other MoE models') | the tiny file in each type, experts and 2D matrices, against ref_forward (40 positions, prompt / decode): Q2_K 0.00000 (rel L2 0.33 %), Q3_K 0.00024, Q4_K 0.00033 / 0.00023, Q5_K 0.00000 (0.23 %), Q6_K 0.00021, Q4_0 / Q4_1 / Q5_1 0.00000 (0.45-0.68 %), Q5_0 0.00008, Q8_0 0.00023, Q8_1 0.00017, IQ1_S 0.00015, IQ1_M 0.00021, IQ2_XXS 0.00023, IQ2_XS / IQ2_S 0.00018, IQ3_XXS 0.00020, IQ3_S 0.00019, IQ4_NL 0.00024, IQ4_XS 0.00021, MXFP4 0.00022, NVFP4 0.00029, BF16 0.00043, F16 0.00046, F32 0.00041; the largest at one position 0.0015; worst cosine 0.9938 or above; the top-token shares 33-40 / 40 (a near-flat tiny model: top probability ~0.005, its ties flip) |
+| 11-24 | **Inkling 2: the projections of one input as one stack of rows, one GEMV a token** (`zero/engine_inkling.h` ink_stack_load: q, gate, rel, and k / v on a sliding layer, each a view of the stack; ARC_INK_STACK=0 apart) | a GEMV each, 1,548 launches a token | skipzx-lab, a Pro B60, Inkling 2 Mini IQ4_NL, `--bench-pp 512 --n 128`, A B B A: 24.44 / 24.44 -> 24.61 / 24.62 tok/s (+0.7 %), 1,548 -> 1,412 launches a token (`ARC_LAUNCH_STATS=1`), host 2.78 -> 2.60 ms a token | `--dump-logits` the same as main bit for bit (4e0dadf3...); no more memory (views) |
+| 11-24 | **Inkling 2: in[1] / in[2]'s norms with their quantization in one launch** (`zero/engine_inkling.h` ink_layer: ink_rmsnorm_q right before the k / kcp and v / vcp GEMVs where those inputs are their own; a one-query global layer's normed at once, as before) | ink_rmsnorm, then quant_rows inside each GEMM | skipzx-lab, the same card and run: 24.43 tok/s, level; 1,548 -> 1,492 launches a token | `--dump-logits` the same as main bit for bit (4e0dadf3...). Merged together with the stack: about 1,356 a token by reading, the combination's hash asked |
+| 11-24 | **NVFP4 in the expert kernels' vector decoder (#45)** (`zero/kernels/decode.cl` vblock's NVFP4 branch under NV16 only (VB_TYPE through NV16_ON, so gemv_v, decode_w8 and moe_rg keep decode32's fold): each 32-block's 16 code bytes in one load, the E2M1 codes through the MXFP4 table, the two UE4M3 scales as decode32 reads them) | decode32 from a sub-group-staged window in local memory | skipzx-lab, a Pro B60, Inkling 2 Mini UD-Q4_K_XL, tg128: 20.24 -> 21.73 tok/s (+7.4 %); `--prof`: moe_gateup 832 -> 596 ms, moe_down 496 -> 297 ms (IQ4_NL 556 / 303) | `runz --dump-logits` the same as main 13bfe95 bit for bit (skipzx-lab); built and run only on his card |
+| 11-24 | **NVFP4 experts read exactly per 16 in the per-tile expert kernels (#45, the users' bug 4)** (`zero/kernels/decode.cl` NV16 under `-DMOE_Q`: the codes as they are, each 16-value half's DP4a sum times its own UE4M3 scale in `decode_moe.cl` moe_term; `ARC_NVFP4_FOLD=1` the fold as before; the start line says which path folds: with decode + GEMM off (Inkling 2's BF16 / Q8_0 layers 20-23), every chunk's gate / up exact, the down projection of chunks of 320+ tokens folded on moe_rg) | the two half scales folded into one per 32, the smaller half's codes rounded, an integer division a value | skipzx-lab, a Pro B60, Inkling 2 Mini UD-Q4_K_XL, tg128: 11.40 -> 20.22 tok/s; `--prof`: moe_gateup 3,859 -> 832 ms, moe_down 2,343 -> 496 ms (still 1.50x / 1.64x IQ4_NL's 556 / 303) | KL against the f32 reference (`bench/kl_options`, 480 positions of USAGE.md, token by token): 0.00468 / max 0.144 -> 0.00450 / max 0.137, top token without near-ties 452 / 460 -> 451 / 460; `ARC_NVFP4_FOLD=1` gives main's numbers exactly (skipzx-lab); built and run only on contributors' cards (the laptop does no runs since 2026-11-24) |
+| 11-24 | **DSpark: the drafter's second file layout (`zero/engine_dspark.h` load_dspark_v2, #45 / #96)** (unsloth's re-export through llama.cpp's convert, ggml-org/llama.cpp e4b1cb5's conversion/inkling2.py: blk.N.ctx_mix and markov_ctx_mix softmaxed at export, markov_w2 = unembed hidden_out folded in fp64, markov_w1 cut to the tokenizer's rows, a mask row per slot, the window written + 1; picked by the tensors present) | the file refused ("not a DSpark drafter") | skipzx-lab, a Pro B60, Inkling 2 Mini IQ4_NL with `--dspark`: the new file 207 drafts / 59 accepted, the same as the old file; +4.7 % over plain | the old file's `--dump-logits` the same on main and the branch; the new file's text the same as without `--dspark`; `ARC_DSP_CMP` 207 / 207 drafts the same on the GPU chain as on the host's |
 | 11-24 | **The Max 1550's prompt attention with the 128-register file by default (`ARC_ATTN_FX_GRF`)** (`zero/xe2/engine_xe2.h` attnfx defs: 128 registers where xehpc_on, `=256` the former form, `=128` any GPU; the B-series keep 256 until they measure it) | 256 registers a thread (`-cl-intel-256-GRF-per-thread`) | hibagus, one Max 1550 stack, the 27B, release .23.21 (04a9b33), `--bench-pp 32768 --n 1 --prof` (#48): attention 8,050 -> 6,232 ms at 32K (-22.6 %; 6,216 with the prefetch 2 spans ahead, -22.8 %), the 32K prompt 1,770 -> 1,944 tok/s; 262K prompt 428.1 -> 529.0 tok/s (+24 %; 530.5 with PFD 2), attention 527.7 -> 410.0 s. The work-group shape and the prefetch distance within 2 % once it is on (16,2 best) | every form passed the start check (attention against the CPU at start); the same kernel's arithmetic in another register allocation. The laptop's attention unchanged (not a Max) |
 | 11-24 | **The 16-lane prompt GEMM in step every 128 values, opt-in (`ARC_GEMM_XW_K128=1` with `ARC_GEMM_XW_LOCK=1`)** (`zero/kernels/gemm_xw.cl` -DXW_K128: the split barrier's arrive on even chunks, its wait on odd ones; `zero/xe2/engine_xw.h` xw_k128; `bench/xw_all.h`: each 16-lane form with " L128" too), after oneDNN 3.14's B70 kernel (hibagus #92: `64 32 ... wg 4x8 ... k128 grf256`, 233-237 TOPS against xw_peak's best 232). Its 64x32 tile at 4x8 sub-groups was already a form (" 64x32 w4": TM 64, NC 2, WGX 4, the token sub-groups 8 by the engine's rule) | the lock around every 64-value chunk | not measured: B-series cards only (owners' runs asked) | ocloc 26.40 (the users' compiler) for bmg-g21 and bmg-g31, 64x32 w4, 64x32 w8 2dc rnd and 32x64: no spill, 4 -> 2 barriers in the loop, the same instructions otherwise (10,378 -> 10,364); xw_peak --all on the laptop with the DPAS emulated: every " L128" form's output identical to the plain kernel's (16x16 w1 / w2 / w4 / w8; the larger tiles spill in emulation only); only the barriers move, so the sums are those of the lock form; the start check on each card as for every form |
 | 11-24 | **The 98 % same-top-token bar without near-ties (the user's rule, 2026-11-24), re-measured** (runz's KL lines, ARC_KL_TIE 0.08 nats) | the strict share only | - | over USAGE.md (480 positions) and Inkling's long answer (341), prompt / decode: **Inkling 2 Mini** KL 0.0080 / 0.0049, strict 98.2 / 97.7 %, without near-ties 328 / 331 and 326 / 331 (99.1 / 98.5 %): passes; **27B GSQ-RCO IQ3_S** KL 0.00070 / 0.00058, strict 98.3 / 97.1 %, without near-ties 443 / 444 (99.8 %) both: passes; **35B-A3B UD-IQ4_XS** KL 0.00557 / 0.00554, strict 97.3 / 96.9 %, without near-ties 456 / 466 (97.9 %) both: still under, the open "fix it" item |
@@ -851,6 +1366,10 @@ That property is what every speed change is held to:
 
 ### What did not pay off (kept out on purpose)
 
+- Every Q4_K / Q5_K one-token GEMV through `gemv_v` by default (2026-11-26): bit-identical, but 2-5 % slower than
+  `gemv` for the 4B's Q4_K gate / up and the 9B's Q4_K down / qkv on the 125H. `gemv`'s reads, not its decode, set its
+  speed, so scales unpacked at load would not help either. Only the tall Q5_K matrices took it (the row above); the
+  rest is `ARC_GV_K4=1`, to measure on smaller iGPUs.
 - Line breaks free of Qwen's reasoning presence penalty (2026-11-09): it kept the model's stray "ctlsc" at its own
   4.4 % instead of ~17 %, but the 35B then looped in short indented lines without closing its reasoning.
 - Larger expert staging by default (`ARC_XSTAGE=256`): prompts +5-11 % but generation -2-3 % (host RAM taken from

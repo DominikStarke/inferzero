@@ -687,7 +687,12 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
          (eo.pp_size > 1 ? "|pp" + std::to_string(eo.pp_begin) + "-" + std::to_string(eo.pp_end) + "/" + std::to_string(eo.pp_size) + (getenv("ARC_TP_SIM") ? "sim" : "") : std::string()) +  // (a layer split: one stage's layers)
          "|kf" + std::string(getenv("ARC_G4_KF16") ? getenv("ARC_G4_KF16") : "") + "/" +
          std::string(getenv("ARC_Q3_KF32") ? getenv("ARC_Q3_KF32") : "") +  // (the float K rows' size)
-         hc_rows_tag(model) + "|m26";  // engine memory layout version (m26: a dense model larger than a discrete card keeps weights in RAM,
+         hc_rows_tag(model) +
+         // (the GPU memory kept free, in MiB: a row worked out with another margin is not this plan's. The laptop's 27B
+         //  got a row of the old plan back, "kept free 1.17" and "left -0.59", #117 review, 2026-12-01)
+         "|k" + std::to_string((long long)(Engine::driver_slack() / 1048576.0)) +
+         "|m27";  // engine memory layout version (m27: the key holds the kept-free margin, older rows computed again;
+                  // m26: a dense model larger than a discrete card keeps weights in RAM,
                   // 2026-11-16: a cached 0 from before must not keep it refused; m25: Gemma 4's K rows in f16, 2026-11-11; m24: 0 when nothing fits, not raised to 4096) (m2: Q8_0 not stored twice, m4: MoE stacked router, m5: 3 MTP drafts
                  // for 27B, m6: MoE prompt GEMM staging, m7: MoE buffers shared, m8: MoE MTP 1 draft, Q3_K experts, m9: memory parts in the cache,
                  // m12: streamed MoE reserves 128K of context before the expert cache, m13: streamed MoE chunk 8192, m14: slot_bytes with every
@@ -733,6 +738,15 @@ static bool cached_ctx(const std::string& key, AutoCtx& r) {
     r.resident = c[1] == "1";
     double* mem[] = {&r.dev, &r.keep, &r.snap, &r.reserve, &r.weights, &r.mtp, &r.buffers, &r.context, &r.per_1k};
     for (size_t i = 0; i < 9 && i + 2 < c.size(); ++i) *mem[i] = atof(c[i + 2].c_str());
+    // (a row whose own figures are not this plan's is computed again, never reused as is: its device size or the memory
+    //  kept free differ from now (the key holds both since m27; this check catches a row written otherwise). The probe
+    //  stores keep = Engine::driver_slack(), one figure a process; a margin of its own per GPU kind or per split would
+    //  have to go into the probe's mo.keep and into ctx_key's "|k" alike, or every --ctx auto there computes again)
+    if (r.dev > 0 && (std::fabs(r.dev - (double)device_global_mem()) > 1048576.0 ||
+                      std::fabs(r.keep - Engine::driver_slack()) > 1048576.0)) {
+      r = AutoCtx();
+      continue;
+    }
     return true;
   }
   return false;
@@ -877,6 +891,22 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
       r = m2;
       r.ctx = floor_of(c);
       r.resident = r2;
+    }
+    // (the memory tiers, 2026-11-25, issue #99 (the user: "4B should use memory tiers too"): resident weights that
+    //  leave no context fall back to the weights just in time (the file's copy only), whose own plan then puts part of
+    //  them in host memory where even that is short (Engine::plan_tight). Only when that finds no context either is
+    //  the model refused)
+    if (r.ctx <= 0 && r.resident) {
+      bool r3 = false;
+      AutoCtx m3;
+      const int c = fit(0.0, r3, m3);
+      if (c > 0) {
+        r = m3;
+        r.ctx = floor_of(c);
+        r.resident = r3;
+        zlog::eprintf("--ctx auto: no context with the weights resident; %d tokens with them decoded just in time%s\n",
+                      r.ctx, m3.host_gb > 0 ? " (part of them in host memory)" : "");  // (this probe's own)
+      }
     }
   }
   if (host || tight) return r;  // (not remembered: see tight above)

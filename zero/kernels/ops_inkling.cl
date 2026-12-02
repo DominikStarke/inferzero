@@ -179,6 +179,36 @@ __kernel void ink_ctrl_fused(__global float* x, __global const float* Wf, __glob
   const float v = x[i];
   x[i] = v - tanh(f) * v + tanh(g) * m[moff + (size_t)t * mstride + e];
 }
+// (2026-11-29, prompt chunks: the laptop's 125H spent 12.8 % of Inkling's 512-token prompt in ink_ctrl_fused, 10.2 ms a
+// launch, each output reading its 2 x 64 weights and its row's 64 lo values from global memory; oneDNN does the same
+// 512 x 64 x 2,304 product in 0.06 ms) ink_ctrl_fused as a tiled product: a work-group of 16 rows x 16 outputs, the
+// rows' lo values and the outputs' Wf / Wg rows staged in local memory once and reused by the 16 x 16 work-items. Each
+// output's two sums over k = 0 .. K - 1 in the same order with the same operands (wf[k] * lo[k]), then the same update:
+// the same values as ink_ctrl_fused, bit for bit. K <= 64 (the controllers' rank). grid (E rounded up to 16, T rounded up
+// to 16), local (16, 16). Registers: a few floats; local 3 x 16 x 65 floats (12.5 KB). Run on the laptop's 125H,
+// 2026-12-01: bit for bit (engine_inkling.h ARC_INK_CTRL_TILE)
+__kernel void ink_ctrl_fused_t(__global float* x, __global const float* Wf, __global const float* Wg,
+                               __global const float* lo, __global const float* m, int moff, int mstride, int E, int K,
+                               int T) {
+  __local float ll[16][65], lf[16][65], lg[16][65];  // (65: no bank conflicts along k)
+  const int le = get_local_id(0), lt = get_local_id(1), lid = lt * 16 + le;
+  const int e0 = get_group_id(0) * 16, t0 = get_group_id(1) * 16;
+  for (int i = lid; i < 16 * K; i += 256) {
+    const int r = i / K, k = i % K;
+    ll[r][k] = t0 + r < T ? lo[(size_t)(t0 + r) * K + k] : 0.0f;
+    lf[r][k] = e0 + r < E ? Wf[(size_t)(e0 + r) * K + k] : 0.0f;
+    lg[r][k] = e0 + r < E ? Wg[(size_t)(e0 + r) * K + k] : 0.0f;
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const int t = t0 + lt, e = e0 + le;
+  if (t >= T || e >= E) return;
+  float f = 0.0f, g = 0.0f;
+  for (int k = 0; k < K; ++k) f += lf[le][k] * ll[lt][k];
+  for (int k = 0; k < K; ++k) g += lg[le][k] * ll[lt][k];
+  const size_t i = (size_t)t * E + e;
+  const float v = x[i];
+  x[i] = v - tanh(f) * v + tanh(g) * m[moff + (size_t)t * mstride + e];
+}
 
 // llama's convolve on a chunk of T tokens after the slot's history (any size; one work-item per value):
 // out[t][c] = (cur[t][c] + sum_i w[c][i] x(t - (NC - 1) + i) + [dyn] sum_lag x(t - lag) dyn[t][h(c)][lag]) * scale,
@@ -318,16 +348,18 @@ __kernel void ink_rows_kv(__global float* q, __global float* rr, __global float*
   const int t = g / HKV, r = g % HKV;
   const float o = ink_row1((isv ? vc : kc) + (size_t)g * D, r, t, D, qsc, 0, qthr, 0, log_alpha, log_floor, pos0,
                            isv ? 1 : 0, eps, red);
-  if (l < D) vstore_half(o, (size_t)((pos0 + t) % cap) * HKV * D + (size_t)r * D + l, isv ? vcache : kcache);
+  if (l < D) vstore_half(o, ((size_t)r * cap + (pos0 + t) % cap) * D + l, isv ? vcache : kcache);
 }
 
-// K and V of a chunk into the slot's f16 cache (any size): row of position pos0 + t at (pos0 + t) % cap, HKV x D each
+// K and V of a chunk into the slot's f16 cache (any size). The cache is per KV head: kc[kvh][cap][D], so the keys of a
+// head are one contiguous run (a chunk of them one sequential read, as ops_attn_g.cl's caches); position pos0 + t at
+// (pos0 + t) % cap
 __kernel void ink_kv_store(__global const float* k, __global const float* v, __global half* kc, __global half* vc, int KG,
                            int T, int pos0, int cap) {
   const int i = get_global_id(0);
   if (i >= KG * T) return;
   const int t = i / KG, e = i % KG;
-  const size_t dst = (size_t)((pos0 + t) % cap) * KG + e;
+  const size_t dst = ((size_t)(e / INK_D) * cap + (pos0 + t) % cap) * INK_D + e % INK_D;
   vstore_half(k[i], dst, kc);
   vstore_half(v[i], dst, vc);
 }
@@ -337,7 +369,7 @@ __kernel void ink_kv_store(__global const float* k, __global const float* v, __g
 // over keys u = lo .. pos (lo = pos - window + 1 for a sliding layer, else 0), at (u % cap) in the cache. The softmax
 // has a zero sink logit as well (llama: the sink subtracted from the bias, zero sinks in the attention), so it starts
 // from max 0, sum 1. Online over tiles of INK_D keys. out[t][h] = the weighted V sum times sigmoid(gate[t][h]).
-// q, gate: T x H x D; r: T x H x NREL; sink: T x H; kc, vc: cap x HKV x D (f16).
+// q, gate: T x H x D; r: T x H x NREL; sink: T x H; kc, vc: HKV x cap x D (f16, ink_kv_store).
 __kernel void ink_attn(__global const float* q, __global const float* r, __global const float* sink,
                        __global const float* gate, __global const half* kc, __global const half* vc,
                        __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
@@ -364,7 +396,7 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
     const int u = base + d;
     float s = -INFINITY;
     if (u <= pos) {
-      __global const half* kr = kc + ((size_t)(u % cap) * HKV + kvh) * INK_D;
+      __global const half* kr = kc + ((size_t)kvh * cap + u % cap) * INK_D;
       float dot = 0.0f;
       for (int i = 0; i < INK_D; ++i) dot += qs[i] * vload_half(i, kr);
       const int dist = pos - u;
@@ -377,13 +409,463 @@ __kernel void ink_attn(__global const float* q, __global const float* r, __globa
     z = z * corr + ink_wg_sum(e, red);  // (the barriers in it also publish p)
     acc *= corr;
     const int nk = min(INK_D, pos - base + 1);
-    for (int k = 0; k < nk; ++k) acc += p[k] * vload_half(((size_t)((base + k) % cap) * HKV + kvh) * INK_D + d, vc);
+    for (int k = 0; k < nk; ++k) acc += p[k] * vload_half(((size_t)kvh * cap + (base + k) % cap) * INK_D + d, vc);
     m = mn;
     barrier(CLK_LOCAL_MEM_FENCE);  // (p is rewritten by the next tile)
   }
   const size_t o = ((size_t)t * H + h) * INK_D + d;
   out[o] = acc / z * ink_sigmoid(gate[o]);
 }
+
+// ---- ARC_INK_ATTN_PP=1 (opt-in, 2026-11-29): ink_attn's prompt form, for chunks of more than 8 rows. The laptop's
+// 125H (Inkling 2 UD-IQ4_XS, --bench-pp 512 --prof): ink_attn 15.5 % of the prompt, one work-group of 128 a (row,
+// head) building the whole bias table (ext x NREL products) again, a key dotted serially by each work-item, and ~14
+// work-group barriers every 128 keys. Here one sub-group a (row, query head), 16 lanes along D (8 values a lane):
+// every key of the row in order, the dot's lane parts and the bias's (r . bias[dist], lane j its term j, inside ext)
+// summed by one sub_group_reduce_add, the online softmax from the zero sink logit (m 0, z 1) as ink_attn, then the
+// sigmoid gate. No local memory, no barrier, no table: the bias of a key's distance where it is used. A work-group
+// holds the G = H / HKV query heads of one KV head for RW consecutive rows (G RW sub-groups), so a K / V row is read
+// from memory once for them and from L1 after. The same scores and softmax; another order of sums: KL-checked, not
+// bit for bit. Registers (128 GRF): q, acc, the K and V rows 8 each, r 2, m, z: ~36 live floats a lane, ~72
+// registers on 32-byte ones. NREL <= 32. grid (16 G RW x HKV ceil(T / RW)), local (16 G RW): G RW <= 16.
+// Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h, ARC_INK_ATTN_PP); spills 0.
+#if INK_D == 128
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void ink_attn_pp(__global const float* q, __global const float* r, __global const float* sink,
+                          __global const float* gate, __global const half* kc, __global const half* vc,
+                          __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
+                          int window, int cap, int T, int RW) {
+  const int G = H / HKV, sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int kvh = get_group_id(0) % HKV, t = (get_group_id(0) / HKV) * RW + sg / G, h = kvh * G + sg % G;
+  if (sg >= G * RW || t >= T) return;  // (no barrier below: a sub-group may leave)
+  const int pos = pos0 + t, lo = window > 0 ? max(0, pos - window + 1) : 0;
+  const size_t qo = ((size_t)t * H + h) * INK_D;
+  const float inv = rsqrt((float)INK_D), sk = sink[(size_t)t * H + h];
+  __global const float* rr = r + ((size_t)t * H + h) * NREL;
+  const float r0 = lane < NREL ? rr[lane] : 0.0f, r1 = lane + 16 < NREL ? rr[lane + 16] : 0.0f;
+  const float8 q8 = vload8(lane, q + qo);
+  float m = 0.0f, z = 1.0f;  // (the zero sink logit)
+  float8 acc = (float8)0.0f;
+  for (int u = lo; u <= pos; ++u) {  // (uniform over the sub-group)
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
+    const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
+    float pd = q8.s0 * kv.s0;
+    pd += q8.s1 * kv.s1;
+    pd += q8.s2 * kv.s2;
+    pd += q8.s3 * kv.s3;
+    pd += q8.s4 * kv.s4;
+    pd += q8.s5 * kv.s5;
+    pd += q8.s6 * kv.s6;
+    pd += q8.s7 * kv.s7;
+    float part = pd * inv;
+    const int dist = pos - u;
+    if (dist < ext) {  // (ink_attn's table: bias[dist] . r inside ext, 0 past it; uniform)
+      __global const float* br = bias + (size_t)dist * NREL;
+      part += (lane < NREL ? br[lane] * r0 : 0.0f) + (lane + 16 < NREL ? br[lane + 16] * r1 : 0.0f);
+    }
+    const float s = sub_group_reduce_add(part) - sk;
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);
+    z = z * corr + e;
+    acc = acc * corr + e * vv;
+    m = mn;
+  }
+  const float8 g8 = vload8(lane, gate + qo);
+  vstore8(acc / z * (1.0f / (1.0f + exp(-g8))), lane, out + qo);
+}
+
+// ---- ARC_INK_ATTN_PS=S (opt-in, 2026-11-24): ink_attn_pp with each row's keys split into S slices. The laptop's
+// 125H, Inkling UD-IQ4_XS, pp4096 (chunks of 2048): ink_attn 8.3-8.5 s, 22-23 % of the prompt, against 0.17 s at
+// pp512: ink_attn_pp walks all of a row's keys serially in one sub-group, and the global layers' rows grow with the
+// context. Here a work-group is one (row, KV head): its G query heads x S slices, one sub-group each (G S <= 16);
+// slice s walks the contiguous keys lo + s c .. min(pos, lo + (s + 1) c - 1), c = ceil(keys / S), with its own online
+// softmax from empty (m -inf, z 0), the same score as ink_attn_pp (q . k / sqrt(D) + r . bias[dist] inside ext - sink,
+// one sub_group_reduce_add). Its m, z and 8 sums a lane go to local memory; after one work-group barrier, the head's
+// slice 0 merges the S slices in order from the zero sink logit (m 0, z 1) and writes out with the sigmoid gate. All
+// in one work-group: no counters, no global partials (the decode kernel's cross-group merge is not used). Another order
+// of sums: KL-checked. Registers as ink_attn_pp's (~36 floats a lane); local G S (INK_D + 2) floats (7.8 KB at 3 x 5).
+// grid (16 G S x HKV T), local (16 G S). Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h).
+#ifndef IAS_MAX
+#define IAS_MAX 16  // (sub-groups a work-group: G S)
+#endif
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void ink_attn_ps(__global const float* q, __global const float* r, __global const float* sink,
+                          __global const float* gate, __global const half* kc, __global const half* vc,
+                          __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
+                          int window, int cap, int NS) {
+  __local float pm[IAS_MAX], pz[IAS_MAX];
+  __local float pa[IAS_MAX][INK_D];
+  const int G = H / HKV, sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int kvh = get_group_id(0) % HKV, t = get_group_id(0) / HKV;
+  const int hg = sg / NS, sl = sg % NS, h = kvh * G + hg;  // (sub-group sg: query head hg of the KV head, slice sl)
+  const bool live = sg < G * NS;  // (every sub-group reaches the barrier below)
+  const int pos = pos0 + t, lo = window > 0 ? max(0, pos - window + 1) : 0;
+  const int nk = pos - lo + 1, ck = (nk + NS - 1) / NS;
+  const int u0 = lo + sl * ck, u1 = live ? min(pos, lo + (sl + 1) * ck - 1) : u0 - 1;
+  const size_t qo = ((size_t)t * H + (live ? h : 0)) * INK_D;
+  const float inv = rsqrt((float)INK_D), sk = live ? sink[(size_t)t * H + h] : 0.0f;
+  __global const float* rr = r + ((size_t)t * H + (live ? h : 0)) * NREL;
+  const float r0 = lane < NREL ? rr[lane] : 0.0f, r1 = lane + 16 < NREL ? rr[lane + 16] : 0.0f;
+  const float8 q8 = vload8(lane, q + qo);
+  float m = -INFINITY, z = 0.0f;  // (an empty slice: z 0, skipped in the merge)
+  float8 acc = (float8)0.0f;
+  for (int u = u0; u <= u1; ++u) {  // (uniform over the sub-group)
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
+    const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
+    float pd = q8.s0 * kv.s0;
+    pd += q8.s1 * kv.s1;
+    pd += q8.s2 * kv.s2;
+    pd += q8.s3 * kv.s3;
+    pd += q8.s4 * kv.s4;
+    pd += q8.s5 * kv.s5;
+    pd += q8.s6 * kv.s6;
+    pd += q8.s7 * kv.s7;
+    float part = pd * inv;
+    const int dist = pos - u;
+    if (dist < ext) {  // (as ink_attn_pp)
+      __global const float* br = bias + (size_t)dist * NREL;
+      part += (lane < NREL ? br[lane] * r0 : 0.0f) + (lane + 16 < NREL ? br[lane + 16] * r1 : 0.0f);
+    }
+    const float s = sub_group_reduce_add(part) - sk;
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);
+    z = z * corr + e;
+    acc = acc * corr + e * vv;
+    m = mn;
+  }
+  if (live) {
+    if (lane == 0) pm[sg] = m, pz[sg] = z;
+    vstore8(acc, lane, &pa[sg][0]);
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (!live || sl != 0) return;
+  float mm = 0.0f, zz = 1.0f;  // (the zero sink logit)
+  float8 aa = (float8)0.0f;
+  for (int s2 = 0; s2 < NS; ++s2) {  // (the head's slices in key order)
+    const int j = hg * NS + s2;
+    const float zc = pz[j];
+    if (zc == 0.0f) continue;  // (an empty slice)
+    const float mc = pm[j], mn = fmax(mm, mc), a = exp(mm - mn), b = exp(mc - mn);
+    zz = zz * a + zc * b;
+    aa = aa * a + vload8(lane, &pa[j][0]) * b;
+    mm = mn;
+  }
+  const float8 g8 = vload8(lane, gate + qo);
+  vstore8(aa / zz * (1.0f / (1.0f + exp(-g8))), lane, out + qo);
+}
+
+// ---- ARC_INK_ATTN_QB=1 (opt-in, 2026-11-24): the prompt attention in query blocks, flash-attention style. The laptop's
+// pp4096: ink_attn 8.6 s with ink_attn_pp, 14.5 s with ink_attn_ps (one row a work-group): the cost is K / V traffic,
+// each row reading all its keys on its own (T^2), not parallelism (the Researcher). Here a work-group is one KV head
+// and a block of IQB_Q / G consecutive rows with its G query heads (IQB_Q query vectors, IQB_QPS a sub-group); the
+// block's keys go through local memory 16 at a time, read once for all its rows. In a key block lane j is key j: it
+// scores the key against the sub-group's queries in one pass over D (q from local memory, broadcast; the key's f16
+// row padded against bank conflicts), plus the bias term inside ext (r . bias[dist], dist = the row's position - u),
+// minus the sink; outside the row's window or causal range -inf. Each query's online softmax over the block (one
+// sub-group max and one sum), then its V sums, lane = 8 values of D, over the block's 16 keys (each key's weight
+// broadcast from its lane, its V row from local memory). From the zero sink logit (m 0, z 1) as ink_attn; then the
+// sigmoid gate. Another order of sums: KL-checked. Registers (128 GRF): per query 8 sums + m + z, the block's 3
+// scores: ~34 floats a lane at QPS 3, the V sums after the scores (each V row loaded once). Local: q IQB_Q x D f32, r IQB_Q x 32, K 16 x (D + 2) f16, V 16 x D f16
+// (31 KB at 48 queries). grid (16 NSG x HKV ceil(T / BQ)), local (16 NSG): NSG = IQB_Q / IQB_QPS <= 16, BQ = IQB_Q / G.
+// The tile helpers (iqb_load_kv, iqb_score) take plain pointers, for a shared include later. Run and KL-checked on the laptop's 125H, 2026-12-01 (engine_inkling.h).
+#ifndef IQB_Q
+#define IQB_Q 48  // (query vectors a work-group: BQ rows x G heads; Inkling 2 Mini 16 x 3)
+#endif
+#ifndef IQB_QPS
+#define IQB_QPS 3  // (query vectors a sub-group: 3 spills nothing at 128 on mtl, arl-h, dg2, bmg; 4 spilled 57 messages on mtl)
+#endif
+#define IQB_BK 16  // (keys a block: one a lane)
+#define IQB_KP (INK_D + 2)  // (a staged key row's stride, f16: odd in 32-bit words, no two lanes on one bank)
+// the K / V rows of keys u0 .. u0 + 15 (those past ue as zero) of KV head kvh into local memory, by the work-group
+inline void iqb_load_kv(__local half* ks, __local half* vs, __global const half* kc, __global const half* vc, int u0,
+                        int ue, int kvh, int HKV, int cap) {
+  for (int i = get_local_id(0); i < IQB_BK * INK_D; i += get_local_size(0)) {
+    const int j = i / INK_D, d = i % INK_D, u = u0 + j;
+    const size_t src = ((size_t)kvh * cap + u % cap) * INK_D + d;
+    ks[j * IQB_KP + d] = u <= ue ? kc[src] : (half)0.0f;
+    vs[j * INK_D + d] = u <= ue ? vc[src] : (half)0.0f;
+  }
+}
+// lane j's key (row j of ks) against IQB_QPS queries qs[q0 ..] (rows of INK_D): the dot products, unscaled
+inline void iqb_score(__local const float* qs, int q0, __local const half* ks, int lane, float* s) {
+#pragma unroll
+  for (int k = 0; k < IQB_QPS; ++k) s[k] = 0.0f;
+  __local const half* kr = ks + lane * IQB_KP;
+#pragma unroll 4
+  for (int d = 0; d < INK_D; ++d) {
+    const float kd = vload_half(d, kr);
+#pragma unroll
+    for (int k = 0; k < IQB_QPS; ++k) s[k] += qs[(q0 + k) * INK_D + d] * kd;
+  }
+}
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void ink_attn_qb(__global const float* q, __global const float* r, __global const float* sink,
+                          __global const float* gate, __global const half* kc, __global const half* vc,
+                          __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
+                          int window, int cap, int T) {
+  __local float qs[IQB_Q * INK_D];
+  __local float rs[IQB_Q * 32];
+  __local half ks[IQB_BK * IQB_KP];
+  __local half vs[IQB_BK * INK_D];
+  const int G = H / HKV, BQ = IQB_Q / G, lid = get_local_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int kvh = get_group_id(0) % HKV, t0 = (get_group_id(0) / HKV) * BQ;
+  // (the block's queries: vector i = row t0 + i / G, query head kvh G + i % G; rows past T zero, never stored)
+  for (int i = lid; i < IQB_Q * INK_D; i += get_local_size(0)) {
+    const int qi = i / INK_D, d = i % INK_D, t = t0 + qi / G, h = kvh * G + qi % G;
+    qs[i] = t < T ? q[((size_t)t * H + h) * INK_D + d] : 0.0f;
+  }
+  for (int i = lid; i < IQB_Q * 32; i += get_local_size(0)) {
+    const int qi = i / 32, j = i % 32, t = t0 + qi / G, h = kvh * G + qi % G;
+    rs[i] = t < T && j < NREL ? r[((size_t)t * H + h) * NREL + j] : 0.0f;
+  }
+  const int q0 = sg * IQB_QPS;  // (this sub-group's first query vector)
+  int qpos[IQB_QPS], qlo[IQB_QPS];
+  float qsk[IQB_QPS], m[IQB_QPS], z[IQB_QPS];
+  float8 acc[IQB_QPS];
+#pragma unroll
+  for (int k = 0; k < IQB_QPS; ++k) {
+    const int qi = q0 + k, t = t0 + qi / G, h = kvh * G + qi % G;
+    qpos[k] = pos0 + t;
+    qlo[k] = window > 0 ? max(0, pos0 + t - window + 1) : 0;
+    qsk[k] = t < T ? sink[(size_t)t * H + h] : 0.0f;
+    m[k] = 0.0f;  // (the zero sink logit)
+    z[k] = 1.0f;
+    acc[k] = (float8)0.0f;
+  }
+  // (the keys any row of the block needs: from the first row's window start to the last row's position)
+  const int tl = min(T, t0 + BQ) - 1, ub = window > 0 ? max(0, pos0 + t0 - window + 1) : 0, ue = pos0 + tl;
+  const float inv = rsqrt((float)INK_D);
+  for (int u0 = ub; u0 <= ue; u0 += IQB_BK) {  // (uniform over the work-group: every barrier reached by all)
+    barrier(CLK_LOCAL_MEM_FENCE);  // (the previous block's keys read by all; the first: qs / rs written)
+    iqb_load_kv(ks, vs, kc, vc, u0, ue, kvh, HKV, cap);
+    barrier(CLK_LOCAL_MEM_FENCE);
+    float s[IQB_QPS];
+    iqb_score(qs, q0, ks, lane, s);
+    const int u = u0 + lane;
+    float p[IQB_QPS];  // (lane j: key j's weight for each query)
+#pragma unroll
+    for (int k = 0; k < IQB_QPS; ++k) {
+      const int dist = qpos[k] - u;
+      float b = 0.0f;
+      if (dist >= 0 && dist < ext) {  // (ink_attn's table: bias[dist] . r inside ext, 0 past it)
+        __global const float* br = bias + (size_t)dist * NREL;
+        __local const float* rq = rs + (q0 + k) * 32;
+        for (int j = 0; j < NREL; ++j) b += br[j] * rq[j];
+      }
+      const bool ok = u <= qpos[k] && u >= qlo[k] && u <= ue;
+      const float sc = ok ? s[k] * inv + b - qsk[k] : -INFINITY;
+      const float mn = fmax(m[k], sub_group_reduce_max(sc)), corr = exp(m[k] - mn);
+      p[k] = ok ? exp(sc - mn) : 0.0f;
+      z[k] = z[k] * corr + sub_group_reduce_add(p[k]);
+      acc[k] *= corr;
+      m[k] = mn;
+    }
+    // (then the V sums: each staged V row loaded once, 8 values a lane, and added into every query of the sub-group)
+#pragma unroll 2
+    for (int j = 0; j < IQB_BK; ++j) {
+      const float8 v8 = vload_half8(lane, vs + j * INK_D);
+#pragma unroll
+      for (int k = 0; k < IQB_QPS; ++k) acc[k] += sub_group_broadcast(p[k], j) * v8;
+    }
+  }
+#pragma unroll
+  for (int k = 0; k < IQB_QPS; ++k) {
+    const int qi = q0 + k, t = t0 + qi / G, h = kvh * G + qi % G;
+    if (t >= T || qi >= IQB_Q) continue;
+    const size_t o = ((size_t)t * H + h) * INK_D;
+    const float8 g8 = vload8(lane, gate + o);
+    vstore8(acc[k] / z[k] * (1.0f / (1.0f + exp(-g8))), lane, out + o);
+  }
+}
+#endif  // INK_D == 128
+
+// ---- ARC_INK_ATTN_DEC=1 (opt-in, 2026-11-24): ink_attn's decode form, for a few rows (generation, DSpark's
+// verification), in one launch as ink_attn (engine_inkling.h ink_attn_dec). skipzx-lab's B60 (#45): ink_attn 37.6 % of a
+// token's GPU time, 339 us a launch at 512-640 positions and 690 at 2,200, with one work-group a (row, head): 24 groups
+// for a token, a whole key row dotted serially by each work-item, ~14 barriers every 128 keys, and the bias table
+// built again by every group. Here the keys of each row are cut into chunks over many work-groups, each for one KV
+// head: its IAD_G = H / HKV query heads one sub-group each (16 lanes along D, 8 values a lane), every sub-group walking
+// all the chunk's keys in order (the same K / V rows read by the G sub-groups, the second and third from L1), the dot
+// by sub_group_reduce_add, an online softmax; the bias of only the distances the chunk's keys have (inside ext; past
+// it the table's 0), built once by the work-group; each sub-group's chunk partial m / z / acc straight to part. The
+// last work-group of a (row, KV head) to finish (a counter, as ops_flashnext.cl's hc_up1 HC_UPQ: device-scope release
+// before it, acquire after) merges the chunks in order from the zero sink logit (m 0, z 1), divides and applies the
+// sigmoid gate, as ink_attn ends, and sets the counter back to 0. The same scores and softmax; another order of sums:
+// KL-checked, not bit for bit.
+// Registers, 128 GRF (the user: "I want it to fit GRF 128"): per lane q 8, acc 8, the K and V words 8 + 8, m and z:
+// ~34 live floats, ~68 registers on Xe-HPG's 32-byte ones (a SIMD16 float is 2), ~34 on Xe2's; nothing private
+// indexed at run time. Local: the bias, IAD_G x 1,025 floats (12.3 KB for 3 heads). Run and KL-checked on the laptop's
+// 125H, 2026-12-01 (engine_inkling.h ink_attn_dec_env)
+#if INK_D == 128
+#ifndef IAD_G
+#define IAD_G 3  // (query heads a KV head: H / HKV, -DIAD_G from engine_inkling.h; Inkling 2 Mini's 24 / 8)
+#endif
+// (IAD_SG: the sub-group's lanes, 16, or 32 on Panther Lake's Xe3 (2026-12-02, the user: "make sure to use simd32 for
+//  xe3 igpu"; engine_inkling.h ink_attn_dec_sg): 4 values of D a lane, the dot's lanes summed in another order than
+//  16's: KL-checked against the 16-lane form)
+#ifndef IAD_SG
+#define IAD_SG 16
+#endif
+#define IAD_V (INK_D / IAD_SG)  // (values of D a lane: 8 at 16 lanes, 4 at 32)
+// part[((t H + h) nch + c) (INK_D + 2) + ...]: chunk c's m, z, then acc[INK_D] (unnormalized), for its keys lo + c ck ..
+// min(pos, lo + (c + 1) ck - 1); an empty chunk m -inf, z 0. cnt[t HKV + kvh]: the chunks done, 0 between launches.
+// grid (IAD_SG IAD_G nch, T HKV), local (IAD_SG IAD_G, 1): sub-group g the KV head's query head g
+__attribute__((intel_reqd_sub_group_size(IAD_SG)))
+__kernel void ink_attn_dec(__global const float* q, __global const float* r, __global const float* sink,
+                           __global const float* gate, __global const half* kc, __global const half* vc,
+                           __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
+                           int window, int cap, int ck, int nch, __global float* part, __global int* cnt) {
+  __local float ltab[IAD_G][INK_EXT + 1];  // (the bias at this chunk's distances, from d_lo: at most ext of them)
+  __local int last;
+  const int c = get_group_id(0), tk = get_group_id(1), t = tk / HKV, kvh = tk % HKV;
+  const int g = get_sub_group_id(), lane = get_sub_group_local_id(), lid = get_local_id(0), nl = get_local_size(0);
+  const int h = kvh * IAD_G + g;
+  const int pos = pos0 + t, lo = window > 0 ? max(0, pos - window + 1) : 0;
+  const int u0 = lo + c * ck, u1 = min(pos, lo + (c + 1) * ck - 1);
+  // (the distances inside ext this chunk's keys have: pos - u1 .. pos - u0, cut to 0 .. ext - 1; none when empty)
+  const int d_lo = max(0, pos - u1), d_hi = min(ext - 1, pos - u0), nd = u0 <= u1 ? max(0, d_hi - d_lo + 1) : 0;
+  for (int i = lid; i < IAD_G * nd; i += nl) {
+    const int gg = i / nd, e = d_lo + i % nd;
+    __global const float* rr = r + ((size_t)t * H + kvh * IAD_G + gg) * NREL;
+    float b = 0.0f;
+    for (int j = 0; j < NREL; ++j) b += bias[(size_t)e * NREL + j] * rr[j];
+    ltab[gg][e - d_lo] = b;
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const float inv = rsqrt((float)INK_D), sk = sink[(size_t)t * H + h];
+  float qv[IAD_V], acc[IAD_V], m = -INFINITY, z = 0.0f;
+#if IAD_SG == 32
+  const float4 q4 = vload4(lane, q + ((size_t)t * H + h) * INK_D);
+  qv[0] = q4.s0, qv[1] = q4.s1, qv[2] = q4.s2, qv[3] = q4.s3;
+#else
+  const float8 q8 = vload8(lane, q + ((size_t)t * H + h) * INK_D);
+  qv[0] = q8.s0, qv[1] = q8.s1, qv[2] = q8.s2, qv[3] = q8.s3, qv[4] = q8.s4, qv[5] = q8.s5, qv[6] = q8.s6, qv[7] = q8.s7;
+#endif
+#pragma unroll
+  for (int i = 0; i < IAD_V; ++i) acc[i] = 0.0f;
+#if IAD_SG == 32
+  // one key u of the chunk, in order (K row kv, V row vv: this lane's 4 values of D)
+#define IAD_STEP(u, kv, vv)                                                                           \
+  {                                                                                                   \
+    float pd = qv[0] * kv.s0;                                                                         \
+    pd += qv[1] * kv.s1;                                                                              \
+    pd += qv[2] * kv.s2;                                                                              \
+    pd += qv[3] * kv.s3;                                                                              \
+    const int dist = pos - (u);                                                                       \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
+    z = z * corr + e;                                                                                 \
+    acc[0] = acc[0] * corr + e * vv.s0;                                                               \
+    acc[1] = acc[1] * corr + e * vv.s1;                                                               \
+    acc[2] = acc[2] * corr + e * vv.s2;                                                               \
+    acc[3] = acc[3] * corr + e * vv.s3;                                                               \
+    m = mn;                                                                                           \
+  }
+#define IAD_RAW uint2
+#define IAD_LOADRAW(p) vload2(lane, (__global const uint*)(p))
+#define IAD_CVT(r) vload_half4(0, (__private const half*)&(r))
+#define IAD_LOADH(p) vload_half4(lane, (p))
+#define IAD_FV float4
+#else
+  // one key u of the chunk, in order (K row kv, V row vv: this lane's 8 values of D)
+#define IAD_RAW uint4
+#define IAD_LOADRAW(p) vload4(lane, (__global const uint*)(p))
+#define IAD_CVT(r) vload_half8(0, (__private const half*)&(r))
+#define IAD_LOADH(p) vload_half8(lane, (p))
+#define IAD_FV float8
+#define IAD_STEP(u, kv, vv)                                                                           \
+  {                                                                                                   \
+    float pd = qv[0] * kv.s0;                                                                         \
+    pd += qv[1] * kv.s1;                                                                              \
+    pd += qv[2] * kv.s2;                                                                              \
+    pd += qv[3] * kv.s3;                                                                              \
+    pd += qv[4] * kv.s4;                                                                              \
+    pd += qv[5] * kv.s5;                                                                              \
+    pd += qv[6] * kv.s6;                                                                              \
+    pd += qv[7] * kv.s7;                                                                              \
+    const int dist = pos - (u);                                                                       \
+    /* (ink_attn's table: bias[dist] . r - sink inside ext, - sink past it) */                        \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
+    z = z * corr + e;                                                                                 \
+    acc[0] = acc[0] * corr + e * vv.s0;                                                               \
+    acc[1] = acc[1] * corr + e * vv.s1;                                                               \
+    acc[2] = acc[2] * corr + e * vv.s2;                                                               \
+    acc[3] = acc[3] * corr + e * vv.s3;                                                               \
+    acc[4] = acc[4] * corr + e * vv.s4;                                                               \
+    acc[5] = acc[5] * corr + e * vv.s5;                                                               \
+    acc[6] = acc[6] * corr + e * vv.s6;                                                               \
+    acc[7] = acc[7] * corr + e * vv.s7;                                                               \
+    m = mn;                                                                                           \
+  }
+#endif  // IAD_SG
+#ifndef IAD_KB
+#define IAD_KB 1
+#endif
+#if IAD_KB > 1
+  // (keys IAD_KB at a time: their K and V rows loaded together first, so the loads wait once a group, not once a key;
+  //  the steps then in the same order with the same sums: bit for bit. The rows kept as raw words, 16 bytes a lane
+  //  each, converted at their step. A group's tail past u1 loads u1's row again (a valid address) and skips its step)
+  for (int ub = u0; ub <= u1; ub += IAD_KB) {
+    IAD_RAW kr[IAD_KB], vr[IAD_KB];
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      const size_t row = ((size_t)kvh * cap + min(ub + j, u1) % cap) * INK_D;
+      kr[j] = IAD_LOADRAW(kc + row);
+      vr[j] = IAD_LOADRAW(vc + row);
+    }
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      if (ub + j <= u1) {  // (uniform)
+        const IAD_FV kv = IAD_CVT(kr[j]), vv = IAD_CVT(vr[j]);
+        IAD_STEP(ub + j, kv, vv)
+      }
+    }
+  }
+#else
+  for (int u = u0; u <= u1; ++u) {  // (every key of the chunk in order, the same for a sub-group's lanes: uniform)
+    const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
+    const IAD_FV kv = IAD_LOADH(kc + row), vv = IAD_LOADH(vc + row);
+    IAD_STEP(u, kv, vv)
+  }
+#endif
+#undef IAD_STEP
+#undef IAD_RAW
+#undef IAD_LOADRAW
+#undef IAD_CVT
+#undef IAD_LOADH
+#undef IAD_FV
+  {  // (this sub-group's head: the chunk's partial straight to part)
+    __global float* pp = part + (((size_t)t * H + h) * nch + c) * (INK_D + 2);
+    if (lane == 0) pp[0] = m, pp[1] = z;
+#pragma unroll
+    for (int i = 0; i < IAD_V; ++i) pp[2 + lane * IAD_V + i] = acc[i];
+  }
+  // (the last of the (row, KV head)'s nch work-groups merges them all)
+  barrier(CLK_GLOBAL_MEM_FENCE | CLK_LOCAL_MEM_FENCE);  // (this work-group's parts written)
+  if (lid == 0) {
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release, memory_scope_device);
+    last = atomic_inc(&cnt[tk]) == nch - 1;
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (!last) return;  // (uniform: the same local value for the whole work-group)
+  atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
+  for (int idx = lid; idx < IAD_G * INK_D; idx += nl) {
+    const int gg = idx / INK_D, dd = idx % INK_D, hh = kvh * IAD_G + gg;
+    float mm = 0.0f, zz = 1.0f, aa = 0.0f;  // (the zero sink logit)
+    __global volatile const float* pp = (__global volatile const float*)part + ((size_t)t * H + hh) * nch * (INK_D + 2);
+    for (int cc = 0; cc < nch; ++cc, pp += INK_D + 2) {
+      const float zc = pp[1];
+      if (zc == 0.0f) continue;  // (an empty chunk)
+      const float mc = pp[0], mn = fmax(mm, mc), a = exp(mm - mn), b = exp(mc - mn);
+      zz = zz * a + zc * b;
+      aa = aa * a + pp[2 + dd] * b;
+      mm = mn;
+    }
+    const size_t o = ((size_t)t * H + hh) * INK_D + dd;
+    out[o] = aa / zz * ink_sigmoid(gate[o]);
+  }
+  if (lid == 0) cnt[tk] = 0;  // (for the next launch)
+}
+#endif  // INK_D == 128
 
 // situ on a fused gate-up row pair (any size): out[i] = beta tanh(g / beta) sigmoid(g) * lb tanh(u / lb), g and u the
 // expert's outputs times its scale (llama: the scale on the matmul's output, before the activation). gu: rows of 2F
@@ -621,10 +1103,11 @@ __kernel void ink_conv_commit(__global float* states, __global const float* save
 }
 
 // rows 1 .. B-1 of the draft block: the mask embedding (row 0, the anchor, is written by the host)
-__kernel void dsp_block_init(__global float* x, __global const float* mask, int E, int B) {
+// (mrows: mask's rows, 1 (every slot the one row) or B - 1 (slot k > 0 its row k - 1: the DSpark file's second layout))
+__kernel void dsp_block_init(__global float* x, __global const float* mask, int E, int B, int mrows) {
   const int i = get_global_id(0);
   if (i >= E * (B - 1)) return;
-  x[(size_t)E + i] = mask[i % E];
+  x[(size_t)E + i] = mask[mrows > 1 ? i : i % E];
 }
 
 // a head's RMS norm (weights w, eps) and its rotary position (NeoX halves, theta = pos base^(-2i / D)) in the
@@ -654,7 +1137,7 @@ __kernel void dsp_kv_store(__global const float* kk, __global const float* vv, i
   __local float red[INK_D], y[INK_D];
   const int g = get_group_id(0), r = g / nkv, h = g % nkv, d = get_local_id(0);
   const float k = dsp_norm_rope1(kk[(size_t)g * INK_D + d], w, pos0 + r, eps, base, red, y);
-  const size_t o = ((size_t)((pos0 + r) % cap) * nkv + h) * INK_D + d;
+  const size_t o = ((size_t)h * cap + (pos0 + r) % cap) * INK_D + d;
   vstore_half(k, o, kc);
   vstore_half(vv[(size_t)g * INK_D + d], o, vc);
 }
@@ -677,7 +1160,7 @@ __kernel void dsp_attn(__global const float* q, __global const float* kb, __glob
     if (j < nk) {
       float dot = 0.0f;
       if (j < nctx) {
-        __global const half* kr = kc + ((size_t)((clo + j) % cap) * HKV + kvh) * INK_D;
+        __global const half* kr = kc + ((size_t)kvh * cap + (clo + j) % cap) * INK_D;
         for (int i = 0; i < INK_D; ++i) dot += qs[i] * vload_half(i, kr);
       } else {
         __global const float* kr = kb + ((size_t)(j - nctx) * HKV + kvh) * INK_D;
@@ -694,7 +1177,7 @@ __kernel void dsp_attn(__global const float* q, __global const float* kb, __glob
     const int n = min(INK_D, nk - base);
     for (int k = 0; k < n; ++k) {
       const int jj = base + k;
-      const float v = jj < nctx ? vload_half(((size_t)((clo + jj) % cap) * HKV + kvh) * INK_D + d, vc)
+      const float v = jj < nctx ? vload_half(((size_t)kvh * cap + (clo + jj) % cap) * INK_D + d, vc)
                                 : vb[((size_t)(jj - nctx) * HKV + kvh) * INK_D + d];
       acc += p[k] * v;
     }

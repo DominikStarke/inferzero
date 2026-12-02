@@ -58,7 +58,10 @@ class PpEngine {
     so.pp_begin = c[r];
     so.pp_end = c[r + 1];
     so.pp_size = (int)c.size() - 1;
-    if (r + 2 < (int)c.size()) so.mtp = false;
+    // (no stage drafts, the last neither: before 2026-11-27 the last kept opt.mtp, so runz --split layer --mtp loaded
+    //  the MTP block there while the line below said plain decoding; serverz cleared it first)
+    so.mtp = false;
+    so.dflash.clear();
     // (said once: the stages do not drive MTP or a drafter yet, so a layer split decodes plainly; #92)
     if (o.mtp || !o.dflash.empty()) {
       static std::once_flag said;
@@ -100,14 +103,24 @@ class PpEngine {
       double total = avail > keep ? std::min((avail - keep) / 2, 128 * GiB) : 0.0;
       // (Windows: what it lets the GPUs map of RAM (the non-local budget, less what is in use and 4 GiB), measured once
       //  here for all the stages, not by each against the whole: together they could pass it; the audit of 2026-11-23)
+      // (and divided by the GPUs, since 2026-11-26: the stages' engines pin their tiers in the one context of the
+      //  driver, which every GPU counts against the budget in full, as a tensor split's shards do (manoreken2's PR #100:
+      //  the failures at 205.45 GiB mapped against an ~818 GiB budget over 4 GPUs, engine_stream.h). In return no fixed
+      //  128 / 32 GiB caps there: the stages share budget / n less what is mapped and 8 GiB (the use off after the
+      //  division, as engine_stream.h's; the Researcher's review of 77d6ab8) by their layers, each at most its experts.
+      //  Linux, no budget known: as before)
       uint64_t nb = 0, nu = 0;
+      bool win = false;
       if (zrt::video_budget(nb, nu, true)) {
-        const double room = nb > nu + (4ull << 30) ? (double)(nb - nu - (4ull << 30)) : 0.0;
-        total = std::min(total, room);
+        const double top = (double)nb / n, used = (double)nu + (double)(8ull << 30), room = top > used ? top - used : 0.0;
+        total = std::min(avail > keep ? (avail - keep) / 2 : 0.0, room);
+        win = true;
       }
       const int nl = std::max(1, c[n] - c[0]);
-      for (int r = 0; r < n; ++r)
-        ram_gb[r] = std::min(32 * GiB, total * (double)(c[r + 1] - c[r]) / nl) / GiB;
+      for (int r = 0; r < n; ++r) {
+        const double part = total * (double)(c[r + 1] - c[r]) / nl;
+        ram_gb[r] = (win ? part : std::min(32 * GiB, part)) / GiB;
+      }
     }
     try {
       for (int r = 0; r < n; ++r) {

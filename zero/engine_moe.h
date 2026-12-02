@@ -74,6 +74,7 @@
       matmul("gemm_gate_sh", L.gate_sh, Mp, big_, 2 * Fs, 0, 0, true);
       matmul("gemm_up_sh", L.up_sh, Mp, big_, 2 * Fs, Fs, 0, true);
     }
+    if (gc_rl_) gc_route_set(rl, T, ldl);  // (tools/gemm_check.cpp: routings of its own, zero/gemm_check.h; null otherwise)
     // routing, then the slots grouped by expert and their tiles
     static const int tm_std = getenv("ARC_MOE_TM") ? std::max(1, atoi(getenv("ARC_MOE_TM"))) : 16;  // (standard experts: slots per decoded weight; 2048-token prompt: TM 8 416, 16 473, 32 423, 64 187 tok/s)
     // (Gemma 4, two passes: prompt chunks through the T > 1 routing and moe_rg, whose two passes it runs; generation
@@ -210,17 +211,118 @@
     //  2,048 tokens, 2026-11-17), so they stay per tile (or ARC_MOE_GEMM_PAD); its down projection, on moe_rg already,
     //  takes the XMX form as it is)
     const bool rgx = rg_ok && gemm_ok && rgx_layer(L);
-    const bool use_rg = rg_ok && (rgx || q2g || (gemm_ok && T < rg_max) || (g4 && !gemm_ok && g4_rg_gu) ||
-                                  (tp_moe() && tp_rg_gu)),
-               rg_down = rg_ok && (rgx || q2g || T < rg_max || !gemm_ok);
+    // (ARC_INK_MOE_GEMM=1: this layer's gate / up through decode + GEMM where its types take it; see ink_moe_gemm_on)
+    static const int ink_gemm_min = getenv("ARC_INK_MOE_GEMM_MIN") ? atoi(getenv("ARC_INK_MOE_GEMM_MIN")) : 256;
+    const bool ink_g = ink_moe_gemm_on() && hp.inkling && moe_group_ > 0 && ink_gemm_part_ok(L, 0) &&
+                       ink_gemm_part_ok(L, 1) && !tp_moe() && !q2g && tm == 16 && T > ink_gemm_min;
+    // (each layer's choice said once, the Researcher's run of a31263f: only 8 GEMM launches a forward against 96 per
+    //  tile, as the per-32 types (NVFP4, IQ4_NL, Q5_0) were left out; they take the tiles' Q8_0 form now)
+    if (ink_moe_gemm_on() && hp.inkling && tm == 16 && T > ink_gemm_min && L.il >= 0 && L.il < 64 &&
+        !(ink_gemm_layer_said_ >> L.il & 1ull)) {
+      ink_gemm_layer_said_ |= 1ull << L.il;
+      // (the form: Q8_16 for NVFP4 (exact per 16, from the expert cache), Q8_0 for the other per-32 types, else W8)
+      auto form = [&](int i) {
+        static const bool fold = getenv("ARC_NVFP4_FOLD") && atoi(getenv("ARC_NVFP4_FOLD")) != 0;
+        return L.ex_type[i] == GGML_NVFP4 && xc_ && !fold ? "Q8_16" : is_per32_type(L.ex_type[i]) ? "Q8_0" : "W8";
+      };
+      const bool dn_ok = ink_gemm_part_ok(L, 2) && Fp % 256 == 0;
+      zlog::eprintf("inferzero: ARC_INK_MOE_GEMM: layer %d, experts gate %s / up %s / down %s: gate / up %s%s, down %s%s\n",
+                    L.il, ggml_type_name(L.ex_type[0]), ggml_type_name(L.ex_type[1]), ggml_type_name(L.ex_type[2]),
+                    ink_g ? "decode + GEMM " : !(ink_gemm_part_ok(L, 0) && ink_gemm_part_ok(L, 1))
+                                                   ? "per tile (a type decode_w8 / the GEMM do not take)"
+                                                   : "per tile",
+                    ink_g ? form(0) : "", ink_g && dn_ok ? "decode + GEMM " : "as before", ink_g && dn_ok ? form(2) : "");
+    }
+    if (ink_g && !ink_gemm_said_ && (ink_gemm_said_ = true))
+      zlog::eprintf("inferzero: Inkling 2: the prompt's experts (gate / up and down) through decode + the int8 GEMM in the layers "
+                    "whose types take it, chunks of more than %d rows (%s; W8 area of %d experts)\n",
+                    ink_gemm_min,
+                    ink_moe_gemm_env() == 1 ? "ARC_INK_MOE_GEMM=1" : (std::string(ink_kind()) + "; ARC_INK_MOE_GEMM=0 off").c_str(),
+                    moe_group_);
+    const bool use_rg = !ink_g && rg_ok && (rgx || q2g || (gemm_ok && T < rg_max) || (g4 && !gemm_ok && g4_rg_gu) ||
+                                            (tp_moe() && tp_rg_gu));
+    // (ARC_INK_DOWN_TILE, 2026-11-29: Inkling 2's down projection of prompt chunks per tile (moe_down_q) instead of
+    //  moe_rg. NVFP4 experts are then read exactly per 16 in the down projection too (moe_rg folds per 32): another
+    //  rounding. The laptop's 125H, UD-IQ4_XS (NVFP4 experts in layers 0-19), 2026-12-01: pp512 67.5 -> 96.4 (+43 %),
+    //  pp4096 44.5 -> 54.5 / 57.2 (+23 %); against f32 over 480 prompt tokens KL mean 0.0035 -> 0.0037, the same top
+    //  token without near-ties 97.6 -> 98.1 %, max 0.040 (pos 24) -> 0.149 (pos 126, the per-tile kernels' own)).
+    //  On by default for Inkling on an integrated GPU (the Researcher's decision, 2026-12-01); =0 off; =1 also where
+    //  XMX is off or the down experts are NVFP4 on a discrete card (not measured there yet). ARC_MOE_RG_MIN set: that
+    //  decides, as before)
+    // (also NVFP4 expert layers on every GPU: hibagus's B70 (#92), Inkling 2K prompt, UD-Q4_K_XL (NVFP4 in 20 of 24
+    //  layers) moe_down 2,275 ms against 238 with ggml-org's IQ4_NL. Chunks of more than 8 rows only, so generation's
+    //  kernels are as before. The down kernel is the prompt tiles' single pass (no -DGU_TWO since 2026-11-24: the
+    //  user's rule, GU2 for generation only; the laptop's moe_down with it forced here 1,565 ms, 1,021 without)
+    static const int ink_down_env = getenv("ARC_INK_DOWN_TILE") ? (atoi(getenv("ARC_INK_DOWN_TILE")) != 0 ? 1 : 0) : -1;
+    static const bool rg_min_set = getenv("ARC_MOE_RG_MIN") != nullptr;
+    const bool down_tile = !rg_min_set && hp.inkling && !q2g && T > 8 &&
+                           ((ink_down_env < 0 && zrt::integrated()) ||
+                            ((ink_down_env == 1 || (ink_down_env < 0 && ink_alch())) &&
+                             (zrt::integrated() || !xmx_ || L.ex_type[2] == GGML_NVFP4)));
+    if (down_tile && !ink_down_tile_said_ && (ink_down_tile_said_ = true))
+      zlog::eprintf("inferzero: Inkling 2: the prompt's expert down projection per tile, not moe_rg (%s)\n",
+                    ink_down_env == 1 ? "ARC_INK_DOWN_TILE=1: an integrated GPU, XMX off or NVFP4 experts"
+                    : ink_alch()      ? "Alchemist, as =1: NVFP4 experts; ARC_INK_DOWN_TILE=0 off"
+                                      : "an integrated GPU; ARC_INK_DOWN_TILE=0 off");
+    // (ARC_INK_MOE_GEMM: the down projection too, K = Fp = 1,280: the expert records' down rows are padded to whole
+    //  superblocks with zero bytes, which decode to zero codes and zero scales, and moe_quant (-DFV) writes h's tail as
+    //  zeros with scale 0, so the padded blocks add exact zeros. Ahead of moe_rg and the per-tile down)
+    const bool ink_dn = ink_g && ink_gemm_part_ok(L, 2) && Fp % 256 == 0;
+    const bool rg_down = !ink_dn && !down_tile && rg_ok && (rgx || q2g || T < rg_max || !gemm_ok);
     const bool use_gemm = !use_rg && gemm_ok && tm == 16 && T >= gemm_min;
     // (ARC_MOE_GEMM_PAD: gate / up alone through decode + GEMM, padded experts; their down stays on moe_rg, rg_down)
-    const bool use_gemm_gu = use_gemm || (!use_rg && moe_group_ > 0 && Fp != F && moe_gemm_gu_layer_ok(L) && !tp_moe() &&
-                                          !hp.ds41 && tm == 16 && T >= gemm_min);
-    const std::string xdef = xc_ ? " -DXCACHE" : "";
+    const bool use_gemm_gu = use_gemm || ink_g ||
+                             (!use_rg && moe_group_ > 0 && Fp != F && moe_gemm_gu_layer_ok(L) && !tp_moe() &&
+                              !hp.ds41 && tm == 16 && T >= gemm_min);
+    // (ARC_MOE_GU2, 2026-11-29: the per-tile kernels' tiles in passes over K, the gate's sums then the up's, GU_MC slots
+    //  a pass (ARC_MOE_GU_MC, default 4); ocloc 26.40 builds it spill-free in 128 registers on mtl / arl-h / dg2 / bmg,
+    //  where one pass spilled up to 166 scratch messages on Xe-LPG. Q2F ignores it)
+    // (by default on an integrated GPU for T <= 8 (the user, 2026-11-24, "generation only"); =0 off, =1 every chunk.
+    //  Measured on the laptop's 125H, 2026-12-01: bit-identical (golden base / short on the 4B, 35B-A3B and Inkling,
+    //  off / default / =1), no speed change (Inkling tg128 9.00 / 9.05 off and on, the 35B 22.0 / 21.9, pp512 alike),
+    //  the spilling kernel forms 9 -> 5 (35B) and 14 -> 5 (Inkling), the TM 1 generation form among them. Kept on by
+    //  default for the spill gate; the other iGPUs' speed with it is not measured yet)
+    static const int gu2_env = getenv("ARC_MOE_GU2") ? (atoi(getenv("ARC_MOE_GU2")) != 0 ? 1 : 0) : -1;
+    // (Alchemist running Inkling: as on iGPUs, up to 8 rows, since 2026-12-02; every chunk before, but in prompt chunks
+    //  the per-tile form with it was 6 % slower on a B70; engine_xe2.h ink_alch)
+    const bool gu2_on = gu2_env == 1 || (gu2_env < 0 && (zrt::integrated() || ink_alch()) && T <= 8);
+    static const int gu_mc_env = getenv("ARC_MOE_GU_MC") ? gu_mc_pow2(atoi(getenv("ARC_MOE_GU_MC"))) : 0;
+    std::string gu2_def;
+    if (gu2_on) {
+      gu2_def = " -DGU_TWO";
+      if (gu_mc_env > 0) gu2_def += " -DGU_MC=" + std::to_string(gu_mc_env);
+    }
+    if (gu2_on && !gu2_said_ && (gu2_said_ = true))
+      zlog::eprintf("inferzero: MoE experts per tile in passes over K, gate then up (%s:%s)\n",
+                    gu2_env == 1  ? "ARC_MOE_GU2=1, every chunk"
+                    : ink_alch()  ? "up to 8 rows, Alchemist, Inkling; ARC_MOE_GU2=0 off"
+                                  : "up to 8 rows on an integrated GPU; ARC_MOE_GU2=0 off",
+                    gu2_def.c_str());
+    std::string xdef = xc_ ? std::string(" -DXCACHE") : std::string();
+    xdef += gu2_def;
     // the per-tile kernels' expert table: the layer's row in host memory, or its copy on the GPU for the missed experts
     // of a split token (ARC_XSPLIT_TAB below)
     cl_mem xtab_l = xc_ ? xc_->xtab[L.il] : nullptr;
+    // (NVFP4 experts in the per-tile kernels: exact per 16 since 2026-11-24 (decode.cl NV16, #45); ARC_NVFP4_FOLD=1 folds
+    //  the two halves per 32 there too, as the prompt's decode_w8 / moe_rg do, for A/B; the fold not measured on the
+    //  laptop)
+    static const bool nv_fold = getenv("ARC_NVFP4_FOLD") && atoi(getenv("ARC_NVFP4_FOLD")) != 0;
+    auto nvd = [&](int t) { return t == GGML_NVFP4 && nv_fold ? std::string(" -DNV_FOLD") : std::string(); };
+    // (the line once: a member flag checked first, so the per-token path takes no lock and builds no string; the
+    //  Researcher's review of f1d38f9)
+    // (what takes which path, said as it is (the Researcher's question after skipzx-lab's run; the paths of 2026-12-01):
+    //  exact per 16 wherever the per-tile kernels run (generation, short chunks, Inkling's down projection per tile on
+    //  an integrated GPU, ARC_INK_DOWN_TILE) and through ARC_INK_MOE_GEMM's GEMM (its Q8_16 form); folded per 32 where a
+    //  chunk takes moe_rg or the standard decode + GEMM (decode_w8 PER32))
+    if (!nv16_said_ && (L.ex_type[0] == GGML_NVFP4 || L.ex_type[2] == GGML_NVFP4) && (nv16_said_ = true) &&
+        first_for_device("nvfp4_per16")) {
+      if (nv_fold)
+        zlog::eprintf("inferzero: NVFP4 experts: the two scales folded per 32 everywhere (ARC_NVFP4_FOLD=1)\n");
+      else
+        zlog::eprintf("inferzero: NVFP4 experts: exact per 16 in the per-tile kernels (generation, chunks under %d tokens, "
+                      "Inkling's prompt down projection per tile) and through ARC_INK_MOE_GEMM's GEMM; folded per 32 where "
+                      "a chunk takes moe_rg or the standard decode + GEMM (ARC_NVFP4_FOLD=1: folded everywhere)\n", rg_min);
+    }
     // standard expert types, per tile (zero/kernels/decode.cl moe_gateup_q / moe_down_q): the tiles in `tiles`
     auto gateup_q = [&](cl_mem tiles) {
       const int grows = gr_gu;
@@ -231,10 +333,16 @@
       // (tried 2026-11-05: the tile's activations loaded once per step into local memory for the work-group's 16
       //  rows, two work-group barriers a step: bit-identical but gate / up 6.2 -> 9.6 s of a Flash Next 4K prompt)
       static const std::string moe_grf_env = grf_env("ARC_MOE_GRF");  // (read once: every MoE layer of every token)
-      cl_kernel k = kernel("decode", (q2f && tm > 1 ? std::string("-cl-intel-256-GRF-per-thread ") : moe_grf_env) +
-                                         "-DMOE_Q -DQT=" + std::to_string(L.ex_type[0]) + " -DGROWS=" +
-                                         std::to_string(grows) + " -DTM=" + std::to_string(tm) + xdef + hld + q2fd +
-                                         (asct ? " -DASCT" : "") + ds_swi_defs(), "moe_gateup_q");
+      const std::string gopts = (q2f && tm > 1 ? std::string("-cl-intel-256-GRF-per-thread ") : moe_grf_env) +
+                                "-DMOE_Q -DQT=" + std::to_string(L.ex_type[0]) + " -DGROWS=" + std::to_string(grows) +
+                                " -DTM=" + std::to_string(tm) + xdef + hld + q2fd + (asct ? " -DASCT" : "") + ds_swi_defs() +
+                                nvd(L.ex_type[0]);
+      // (the first tile build's options with ARC_GEMM_PLAN=1 only: -DGU_TWO in them)
+      static const bool plan_on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;
+      static bool gopts_said = false;
+      if (plan_on && gu2_on && tm > 1 && !gopts_said && (gopts_said = true))
+        zlog::eprintf("inferzero: ARC_MOE_GU2: moe_gateup_q built with %s\n", gopts.c_str());
+      cl_kernel k = kernel("decode", gopts, "moe_gateup_q");
       int M = Mp, K = E, FF = F;
       cl_mem sc = asc_;
       if (asct) {
@@ -253,6 +361,10 @@
       }
       if (ink) set_last_arg(k, ink_esc_gu(L.il));  // (-DMOE_SITU's gate-up scales: the last argument, 11 / 14)
       size_t gws[2] = {((size_t)(F + grows - 1) / grows * 16 + 255) / 256 * 256, max_tiles}, lws[2] = {256, 1};
+      // (--prof's bytes, one token over its whole tile list: its NU experts' gate and up rows, its int8 row and scales,
+      //  the h rows written. A prompt's tiles and their experts are known on the GPU only: no figure there)
+      if (T == 1 && tiles == mtiles_)
+        launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + (uint64_t)F * 4) + E + E / 32 * 4);
       run("moe_gateup", k, 2, gws, lws);
     };
     auto quant_h = [&] {
@@ -268,16 +380,25 @@
       static const int gr_dn_s = getenv("ARC_MOE_GR_DN_S") ? std::clamp(atoi(getenv("ARC_MOE_GR_DN_S")), 1, 8) : 4;
       const int grows = T == 1 ? gr_dn : T <= 8 ? gr_dn_s : 1;
       // (two passes fused: the 256-register file, as gate / up; with 128 the sums spilled, ocloc: 28-61 scratch messages)
-      cl_kernel k = kernel("decode", (q2f ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + "-DMOE_Q -DQT=" +
+      // (ARC_MOE_GRF=256, 2026-11-29: the down projection's prompt tiles (TM 8 / 16) at 256 too, as gate / up already take
+      //  it; ocloc 26.40: the single-pass form spills nothing at 256 on mtl / arl-h / dg2 / bmg-g21 / bmg-g31;
+      //  generation's forms stay 128. Before, ARC_MOE_GRF=256 changed gate / up alone: CHANGELOG 2026-12-01)
+      static const std::string dn_grf_env = grf_env("ARC_MOE_GRF");
+      cl_kernel k = kernel("decode", (q2f ? std::string("-cl-intel-256-GRF-per-thread ") : tm >= 8 ? dn_grf_env : std::string()) + "-DMOE_Q -DQT=" +
                                          std::to_string(L.ex_type[2]) + " -DGROWS=" + std::to_string(grows) +
                                          " -DTM=" + std::to_string(tm) + xdef +
-                                         (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) + q2fd, "moe_down_q");
+                                         (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) + q2fd +
+                                         nvd(L.ex_type[2]), "moe_down_q");
       int NN = E, K = Fp, S = slots_;
       if (xc_)
         set_args(k, 0, xtab_l, NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_, xtab_l, xoff(L, 2));
       else
         set_args(k, 0, L.ex_q[2], NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_);
       size_t gws[2] = {((size_t)(E + grows - 1) / grows * 16 + 255) / 256 * 256, max_tiles}, lws[2] = {256, 1};
+      // (--prof's bytes, one token over its whole tile list: its NU experts' down rows, their int8 h rows and scales,
+      //  each expert's output row written)
+      if (T == 1 && tiles == mtiles_)
+        launch_bytes((uint64_t)NU * ((uint64_t)E * (Fp / 256) * gguf_sb_bytes(L.ex_type[2]) + Fp + Fp / 32 * 4 + (uint64_t)E * 4));
       run("moe_down", k, 2, gws, lws);
     };
     // One token whose experts are partly not cached: the cached ones' gate / up and down run while stream_layer reads
@@ -444,7 +565,7 @@
     }
     if (rg_down) {
       moe_rg(L, 2, Mp, max_tiles);
-    } else if (use_gemm) {
+    } else if (use_gemm || ink_dn) {
       moe_gemm(L, 2, Mp);
     } else if (hp.moe_std) {
       if (xgpu) down_q(tiles);
@@ -529,10 +650,47 @@
   }
   bool moe_gemm_ok() const {
     if (!hp.moe_std) return false;
+    // (ARC_INK_MOE_GEMM=1: Inkling 2 decided per layer, so the buffers once any layer takes decode + GEMM; a layer whose
+    //  expert types the GEMM does not take (BF16 / Q8_0 in some files) keeps its per-tile kernels instead of blocking the
+    //  whole model)
+    if (ink_moe_gemm_on() && hp.inkling) {  // (gate / up only: K = n_embd; the down's K = 1152 is no whole superblocks)
+      for (const Layer& L : layers_)
+        if (ink_gemm_part_ok(L, 0) && ink_gemm_part_ok(L, 1)) return true;
+      return false;
+    }
     for (const Layer& L : layers_)
       if (!moe_gemm_gu_layer_ok(L)) return false;
     return true;
   }
+  // ARC_INK_MOE_GEMM=1 (opt-in, 2026-11-24): Inkling 2's prompt experts through decode + the int8 GEMM, per layer, for
+  // chunks of more than ARC_INK_MOE_GEMM_MIN rows (default 256). The laptop's 125H: the prompt >55 % moe_gateup +
+  // moe_down on the per-tile DP4a kernels; oneDNN's batched expert GEMM of the 35B 1.7x ours. Each chunk decodes the
+  // layer's experts to W8 once (moe_group_ at a time) and runs one GEMM over their tiles, instead of decoding a block for
+  // every 16 slots. Gate / up in the padded experts' form (ARC_MOE_GEMM_PAD's: N = F rows of K = n_embd, h at the row
+  // stride Fp) and the down projection at K = Fp (padded rows, below), each layer whose types it takes; the others as
+  // before. NVFP4 in the Q8_16 form (exact per 16, from the expert cache), the other per-32 types as Q8_0, the rest W8.
+  // Another order of sums than the per-tile kernels: KL-checked. Extra memory: the W8 area of moe_group_ experts (the
+  // start line). Checked on the laptop's 125H, 2026-12-01, Inkling 2 Mini UD-IQ4_XS (NVFP4 experts in layers 0-19, every
+  // layer 0-23 through the GEMM): against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00347, max 0.149 -> 0.053
+  // (pos 126), the same top token without near-ties 98.1 -> 98.7 %; speed against the default (the down per tile):
+  // pp512 ~100 -> 87-96 (slower), pp4096 ~60 -> ~60. On DP4a the per-tile kernels are as fast; opt-in, for XMX cards to
+  // measure (the GEMM on XMX).
+  // (a part ARC_INK_MOE_GEMM takes: moe_gemm_part_ok's types, and the per-32 ones (NVFP4, IQ4_NL, Q5_0, Q8_0: W8
+  //  variant 4), which decode_w8 writes in the GEMM's native Q8_0 layout (decode.cl PER32) and the tiles then run as
+  //  QTYPE 8 (moe_gemm_qtype). ocloc 26.40, gemm.cl -DMOE_TILES -DQTYPE=8 at 256 registers, with and without situ: 0
+  //  scratch messages on mtl and bmg-g21; arl-h 4 and dg2-g10 50 without situ (other GPUs: Sunday). Inkling only, so
+  //  the other models' decode + GEMM choices are as before)
+  static bool ink_gemm_part_ok(const Layer& L, int i) {
+    return moe_gemm_part_ok(L, i) || (is_w8_type(L.ex_type[i]) && w8_variant(L.ex_type[i]) == 4);
+  }
+  static int moe_gemm_qtype(uint32_t t) { return w8_variant(t) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(t); }
+  // (on by default on Alchemist since 2026-12-02, engine_xe2.h ink_alch; =0 off there)
+  static int ink_moe_gemm_env() {  // (-1 unset, 0 off, 1 on)
+    static const int v = getenv("ARC_INK_MOE_GEMM") ? (atoi(getenv("ARC_INK_MOE_GEMM")) != 0 ? 1 : 0) : -1;
+    return v;
+  }
+  // (and on B-series since 2026-12-02, engine_xe2.h ink_bseries)
+  bool ink_moe_gemm_on() const { return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && ink_disc4()); }
   // moe_rg's types: no per-block mins, not requantized by decode_w8 (IQ1_M: its own scale layout)
   static bool moe_rg_type(uint32_t t) {
     return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||
@@ -610,7 +768,9 @@
   void moe_gemm(Layer& L, int part, int Mp) {
     const int E = hp.n_embd, F = hp.n_ff_exp, NE = hp.n_expert, G = moe_group_, Fp = hp.n_ff_exp_pad;
     for (int i = part; i < (part == 0 ? 2 : 3); ++i) {
-      const int N = i == 2 ? E : F, K = i == 2 ? F : E;
+      // (Inkling's down: K = Fp, the padded rows as the per-tile down reads them; ARC_INK_MOE_GEMM only, other models'
+      //  down projections take this path only where Fp == F)
+      const int N = i == 2 ? E : F, K = i == 2 ? (hp.inkling ? Fp : F) : E;
       const size_t eb = (size_t)N * (K / 256) * raw_padded_sb_bytes(L.ex_type[i]);  // raw bytes per expert
       if (L.ex_sub[i].empty() && !xc_) {
         const size_t total = NE * eb + kRawSlack;  // (upload_padded: the superblocks + the slack)
@@ -623,7 +783,27 @@
         }
       }
       const bool ink_up = hp.inkling && i == 1;  // (Inkling: the up pass with situ and the gate-up scales)
-      cl_kernel k = moe_gemm_kernel(100 + w8_variant(L.ex_type[i]), -1, ink_up);
+      // (per-32 types: the Q8_0 form, ARC_INK_MOE_GEMM only; NVFP4 there exact per 16, the Q8_16 form (gemm.cl QTYPE
+      //  9, decode.cl -DW8_NV16), as the per-tile kernels read it, from the expert cache; ARC_NVFP4_FOLD=1 folded per 32)
+      static const bool nv_fold_g = getenv("ARC_NVFP4_FOLD") && atoi(getenv("ARC_NVFP4_FOLD")) != 0;
+      const bool nv16g = xc_ && hp.inkling && L.ex_type[i] == GGML_NVFP4 && !nv_fold_g;
+      const int gqt = nv16g ? 9 : moe_gemm_qtype(L.ex_type[i]);
+      // (the native forms ARC_INK_MOE_GEMM brings, Q8_0 (8) and Q8_16 (9), on DP4a tiles: gemm_x8.cl (8-lane XMX,
+      //  ARC_MOE_X8) takes W8 and H8 layouts only and stops with an #error for them, and the XMX start check
+      //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
+      const bool native = gqt < 100;
+      // (16 lanes, 2026-12-02: the Q8_0 form (8) on XMX only where xmx_check passed its tile, moe_q8_xmx_ok_; Q8_16 (9)
+      //  never, it has no XMX form (moe_gemm_kernel stops if asked))
+      const bool q8_dp4a = gqt == 8 && !moe_q8_xmx_ok_;
+      const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && (gqt == 9 || q8_dp4a);
+      static std::atomic<bool> dp4a_said{false};  // (once a process, the Researcher's review)
+      if (native && xmx_would && !dp4a_said.exchange(true))
+        LOG_INF("inferzero: Inkling's %s expert tiles: DP4a on this GPU (%s)\n", cl_.sg8 ? "Q8_0 / Q8_16" : gqt == 9 ? "Q8_16" : "Q8_0",
+                cl_.sg8 ? "8-lane XMX has no native-type tile"
+                : gqt == 9 ? "Q8_16 has no XMX tile"
+                           : "the XMX start check did not pass the Q8_0 tile");
+      const int gxmx = native && (cl_.sg8 || gqt == 9 || q8_dp4a) ? 0 : -1;
+      cl_kernel k = moe_gemm_kernel(gqt, gxmx, ink_up);
       // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)
       // (ARC_MOE_CG / ARC_MOE_WY: sub-groups per work-group along the columns / the tiles, default 1 x 1; the same
       //  sums in the same order whatever the shape)
@@ -637,7 +817,7 @@
       const size_t ny = (std::max<size_t>(64, (size_t)cur_T_ * hp.n_expert_used / 16 / (NE / G) + G) + mwy - 1) / mwy * mwy;
       for (int e0 = 0; e0 < NE; e0 += G) {
         if (xc_)
-          decode_w8_x(L, i, e0, G, N, K);
+          decode_w8_x(L, i, e0, G, N, K, nv16g ? " -DW8_NV16" : "");
         else
           decode_w8(L.ex_sub[i][e0 / G], L.ex_type[i], G * N, K, moe_wq_, moe_wh_);
         // (gate / up: h rows of Fp, as the per-tile kernels and moe_rg write them; Fp = F unless the experts are padded)

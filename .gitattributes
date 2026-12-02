@@ -1,4 +1,14 @@
 # shell scripts run on Linux: LF line endings whatever core.autocrlf says
 *.sh text eol=lf
+# the sources are LF everywhere: a tool that writes CRLF (.NET's WriteAllLines on Windows) must not turn a 98-line
+# change into a whole-file one (fix/ink-moe-gemm-r's merge, 2026-12-01)
+*.h text eol=lf
+*.hpp text eol=lf
+*.cpp text eol=lf
+*.cl text eol=lf
+*.ps1 text eol=lf
 # the chat goldens are compared byte for byte (tests/test_chat_golden.ps1): never convert their line endings
 tests/chat_golden/** -text
+# the GEMM golden set's fixed prompt and its token files: their bytes are every hash's input (tests/gemm_golden.ps1)
+tests/gemm_golden_prompt.txt -text
+tests/gemm_golden_*.ids -text

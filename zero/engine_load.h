@@ -9,7 +9,10 @@
     if (hp.moe) moe_src_ = read_file(dir + "/moe.cl");
     auto p = [&](const char* n) { return kernel("ops", "", n); };
     // (h8f_defs_: H8's float copy of the activations, zero/engine_h8.h; empty otherwise)
-    k_rmsnorm_ = kernel("ops", h8f_defs_, "rmsnorm_quant");
+    // (Xe-LPG with the float copy: 256 registers. ocloc 26.40 mtl spills its -DH8F form, one register written to
+    //  scratch and read back (2 scratch messages; 0 without H8F, 0 with 256 registers); the same arithmetic, 2026-11-26)
+    const bool rq256 = !h8f_defs_.empty() && zrt::integrated() && zrt::xe_lpg() && !cl_.xmx;
+    k_rmsnorm_ = kernel("ops", (rq256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + h8f_defs_, "rmsnorm_quant");
     if (hp.inkling) {  // (Inkling 2: its own kernels, built as used, zero/engine_inkling.h; quant_rows' k_swiglu_)
       k_swiglu_ = kernel("ops", h8f_defs_, "swiglu_quant");
       auto tabs = build_iq_tables();
@@ -120,6 +123,10 @@
     }
     memcpy(pr, o, 224);
   }
+  // (the last upload_padded put its rows in host memory, plan_tight: each caller copies it into its GpuWeight::host,
+  //  so every matrix in host memory, stacks and heads included, gets matmul1's split; #99, the Researcher's review:
+  //  the DeltaNet qkv + z stack qz, the first matrix of layer 0, never set it before)
+  bool up_host_ = false;
   cl_mem upload_padded(uint32_t type, const uint8_t* data, size_t nbytes, bool tile_ok = false, bool* tiled = nullptr) {
     const size_t bb = gguf_sb_bytes(type), bp = raw_padded_sb_bytes(type), nsb = nbytes / bb;
     const bool tile = tile_ok && type == GGML_IQ3_S && bp == 112 && nsb % 2 == 0 && iq3t_env();
@@ -132,6 +139,7 @@
       host_left_ -= total;
       host_bytes_ += total;
     }
+    up_host_ = host;  // (read by every caller that fills a GpuWeight: its host flag, matmul1's split for #99)
     if (opt.dry) {
       if (!host) gpu_bytes += total;
       return nullptr;
@@ -190,6 +198,7 @@
   // 13.3 GiB of its 32 GB busy at a 4K context, and 16 GB of resident W8 took its 4K prompt 2,217 -> 2,358 tok/s
   // (joshdev-de, issue #27). A dry load (--ctx auto's sizing) takes none, so the context is what it was.
   double w8_part_left_ = -1, w8_part_bytes_ = 0;
+  double dev_bytes0_ = 0;  // (this GPU's device allocations when the engine began: other engines', w8_part_auto)
   int w8_part_n_ = 0;
   // (on by default on discrete cards since 2026-11-15: a Pro B70's 27B 4K prompt 2,490 -> 2,694 tok/s at runz's
   //  4K context, 15.7 GiB resident, and 2,477 -> 2,578 at the server's 262K, 7.4 GiB; h8_decode 159 -> 64 / 116 ms;
@@ -237,7 +246,16 @@
     // (the server keeps 3 state snapshots (kSnaps, tools/server.cpp), snapshot_bytes() counts 2: the third, allocated
     //  at the first chat, is counted here too, not in snapshot_bytes(), which the --ctx auto plans and the expert cache
     //  use as before. Audit 2026-11-16: ~150 MiB of the 27B's 0.5 GiB margin)
-    double room = (double)device_mem() - driver_slack() - (double)gpu_bytes - 0.5 * GiB -
+    // (what this engine really holds on the GPU: the larger of its own count and the device allocations made on this
+    //  GPU since it began (zrt device_bytes: buffers made outside buf() too; not those of an engine loaded before it, a
+    //  Whisper engine, which stream_reserve keeps room for already). A B60's 27B at a 262K context lost the card at
+    //  depth with the room computed from gpu_bytes alone, #117; where the two agree nothing changes)
+    // (plan_dev_, the GPU the constructor read dev_bytes0_ from: the same device whatever thread runs this; review)
+    const double mine = (double)plan_dev_->device_bytes.load() - dev_bytes0_, used = std::max((double)gpu_bytes, mine);
+    if (mine > (double)gpu_bytes + 64.0 * 1048576)  // (said once a load: what the engine's own count misses)
+      zlog::eprintf("inferzero: resident W8: %.2f GiB allocated on the GPU, %.2f GiB in the engine's count: the room "
+                    "is taken from the first\n", mine / GiB, (double)gpu_bytes / GiB);
+    double room = (double)device_mem() - driver_slack() - used - 0.5 * GiB -
                   (double)snapshot_bytes() * 1.5 * std::max(opt.slots, 1) - (double)opt.stream_reserve;
     if (big_igpu) room = std::min(room, 16.0 * GiB);  // (what was measured; the rest stays the system's RAM)
     const double room0 = room;
@@ -268,6 +286,7 @@
     w.N = N;
     w.K = K;
     w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
+    w.host = !view && up_host_;  // (a view: its stack's, set by the caller as iq3t is)
     // Q8_0 (per-32 float scales) is fastest in its own repacked kernel; everything else goes through W8. The
     // repacked copy is kept only with resident weights of a dense model; otherwise (MoE: ~1.5 GB of Q8_0 matrices
     // stored twice, or just-in-time models) prompt chunks decode the raw rows into the same form (decode_w8, PER32).
@@ -422,6 +441,7 @@
     L.qz.K = E;
     L.qz.role = kRoles - 1;
     L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
+    L.qz.host = up_host_;
     has_qz_ = true;
     const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
     auto view = [&](int row0, int N) -> cl_mem {
@@ -438,9 +458,11 @@
     L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq);
     L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz);
     L.qkv.iq3t = L.z.iq3t = L.qz.iq3t;  // (views of the stack: its layout; rows start at whole pairs)
+    L.qkv.host = L.z.host = L.qz.host;  // (and its memory)
     if (L.qz_ab) {
       const cl_mem va = view(C + Di, nab);
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), nab, E, weight_role(p + "ssm_alpha.weight"), &va);  // (nab % 64 == 0: not padded)
+      L.ab.host = L.qz.host;  // (a view of the stack: its memory)
     } else {
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), tp_rows(nab), E, weight_role(p + "ssm_alpha.weight"));
     }
@@ -573,9 +595,12 @@
   // (precise mode, 2026-11-22: prompt chunks' Q2_K / Q4_K / Q5_K matrices decoded with their mins (gemm.cl 102 / 103),
   //  not requantized to signed int8 (~1/16 of a quantization step off): the values the token-by-token GEMVs use, so a
   //  prompt row is computed as a generated one. ARC_W8_MINS=0: requantized, as before)
+  // (ARC_W8_MINS=1, a test, 2026-11-26: the same for every model. The Qwen3.5 4B UD-Q4_K_XL's prompt path, 480 tokens
+  //  of USAGE.md against f32: KL 0.0122 with a max of 5.39 at one position, a markdown table's next row, where the
+  //  token-by-token path gives 0.17 and H8 0.023)
   bool w8_mins_on() const {
-    static const bool off = getenv("ARC_W8_MINS") && atoi(getenv("ARC_W8_MINS")) == 0;
-    return hp.hc && fn_precise() && !off;
+    static const int env = getenv("ARC_W8_MINS") ? atoi(getenv("ARC_W8_MINS")) : -1;
+    return env == 1 || (hp.hc && fn_precise() && env != 0);
   }
   // ARC_FN_KV16=1 (a test, 2026-11-21, the user for manoreken2's stray words, #4): only precise mode's attention part,
   // the K / V cache in f16 and the scores in f32, the default mode otherwise (one pass, the default experts and H8):
@@ -715,11 +740,21 @@
     // weights) at about half the speed (Gemma 4 12B's 826 MB head: 14 ms per token first, 21-28 ms last).
     // (a layer split's stage, opt.pp_begin / pp_end: its layers only, in layers_ from 0 with each layer's own il; the
     //  head and the MTP block on the last stage only; Qwen's dense and standard MoE models (2026-11-22: each stage its
-    //  own expert cache for its layers, open_experts), not Gemma, DeepSeek or Flash Next yet)
+    //  own expert cache for its layers, open_experts), not Gemma, DeepSeek, Flash Next or Inkling 2 yet. Inkling was
+    //  let through before 2026-11-27 (its experts are standard MoE, moe_std): load_weights_inkling loads every layer
+    //  whatever the stage's range and ink_forward runs the whole looped graph, so each stage ran the full model on the
+    //  previous stage's output; refused now, as the tensor split refuses it in engine_inkling.h)
     const int lb = std::max(0, opt.pp_begin), le = opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer);
-    if ((lb > 0 || le < hp.n_layer) && (hp.gemma || hp.ds41 || hp.hc || (hp.moe && !hp.moe_std) || hp.ple_layer >= 0 || lb >= le))
-      throw std::runtime_error("--split layer: Qwen's dense and standard MoE models only for now (not Gemma, DeepSeek or "
-                               "Flash Next) and a non-empty range of layers");
+    if ((lb > 0 || le < hp.n_layer) &&
+        (hp.gemma || hp.ds41 || hp.hc || hp.inkling || (hp.moe && !hp.moe_std) || hp.ple_layer >= 0 || lb >= le))
+      throw std::runtime_error("--split layer: Qwen's dense and standard MoE models only for now (not Gemma, DeepSeek, "
+                               "Flash Next or Inkling 2) and a non-empty range of layers");
+    // (Gemma 4 drafts with its own drafter (--mtp-model), never DFlash2: --dflash returned unread before 2026-11-27,
+    //  since load_weights_gemma4 returns before load_dflash. Refused, as DeepSeek-V4.1 and Inkling 2 refuse it. The
+    //  server's automatic search skips Gemma, so only a drafter given by hand reaches here)
+    if (hp.gemma && !opt.dflash.empty())
+      throw std::runtime_error("--dflash: Gemma 4 does not take a DFlash2 drafter (its own drafter: --mtp with "
+                               "--mtp-model, or the drafter next to the model)");
     if (pp_last()) load_head();
     if (hp.gemma) return load_weights_gemma4();
     if (hp.ds41) return load_weights_ds41();

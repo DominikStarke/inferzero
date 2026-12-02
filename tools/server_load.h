@@ -43,7 +43,9 @@ struct ServeOpts {
   // for clips of more than 4 minutes: the 14-minute file 129 -> 80 s with 4; 1 by default since 2026-10-30)
   int asr_slots = 1;
   // --gpus N: the model split over N GPUs (zero/mgpu): the server drives shard 0, its calls mirrored on the others.
-  // Qwen3.5 / 3.6 / 3.8 text only for now: no MTP / DFlash2, images, saved prompts or sessions, warm-up
+  // Text only for now: the tensor split takes Qwen3.5 / 3.6 / 3.8, Flash Next and DeepSeek-V4.1, the layer split
+  // Qwen's dense and standard MoE models; no MTP / DFlash2, images, saved prompts or sessions on either (the GPU and
+  // host snapshots do run; the kernels' warm-up runs on every GPU since 2026-11-27, #102)
   int gpus = 1;
   // --split layer (zero/mgpu/engine_pp.h): the GPUs as stages over ranges of the layers instead (--split tensor, the
   // default: each layer's matrices split); --tensor-split a,b,...: GPU g's share of the layers (GPU 0: the last ones)
@@ -76,40 +78,50 @@ struct Loaded {  // destroyed in reverse order: the server before the tokenizer 
   std::unique_ptr<Server> srv;
   std::string alias, path;
 };
-// general.architecture from the start of a GGUF's header, without parsing the rest: converters write general.* first,
-// so the read stops there, at most 32 keys in (a value it skips by its size; an array of strings, the vocabulary, is
-// never reached in practice: it ends the search). "" when not found or not a GGUF.
+// general.architecture from a GGUF's header, without parsing the rest: every key read until that one (converters
+// write general.* first, but nothing requires it), each other value skipped by its size, a string array (the
+// vocabulary) string by string. "" when not found, not a GGUF, or the header is damaged: a key count over 65,536, a
+// key or a string over 1 MiB, a nested array, or a read past the file's end (audit 2026-11-28).
 static std::string gguf_arch_peek(const std::string& path) {
   FILE* f = plat::fopen_path(std::filesystem::path(path), "rb");  // (the narrow name, as GgufFile opens it)
   if (!f) return "";
   struct Close { FILE* f; ~Close() { fclose(f); } } close{f};
   auto rd = [&](void* p, size_t n) { return fread(p, 1, n, f) == n; };
+  auto skip = [&](uint64_t n) { return n <= (1ull << 40) && plat::fseek64(f, (int64_t)n, SEEK_CUR) == 0; };
   char magic[4];
   uint32_t ver = 0;
   uint64_t nt = 0, nkv = 0;
   if (!rd(magic, 4) || memcmp(magic, "GGUF", 4) || !rd(&ver, 4) || !rd(&nt, 8) || !rd(&nkv, 8)) return "";
-  auto str = [&](std::string& s) {
-    uint64_t n = 0;
-    if (!rd(&n, 8) || n > 4096) return false;
-    s.resize((size_t)n);
-    return n == 0 || rd(&s[0], (size_t)n);
-  };
+  if (nkv > 65536) return "";
+  const uint64_t kMaxStr = 1ull << 20;
+  auto len = [&](uint64_t& n) { return rd(&n, 8) && n <= kMaxStr; };
   static const int sizes[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};  // (by GGUF value type; 8 string, 9 array)
-  for (uint64_t i = 0; i < nkv && i < 32; ++i) {
-    std::string key, val;
+  for (uint64_t i = 0; i < nkv; ++i) {
+    uint64_t n = 0;
+    std::string key;
     uint32_t t = 0;
-    if (!str(key) || !rd(&t, 4) || t > 12) return "";
+    if (!len(n)) return "";
+    key.resize((size_t)n);
+    if ((n && !rd(&key[0], (size_t)n)) || !rd(&t, 4) || t > 12) return "";
     if (t == 8) {
-      if (!str(val)) return "";
-      if (key == "general.architecture") return val;
+      if (!len(n)) return "";
+      if (key == "general.architecture") {
+        std::string val((size_t)n, '\0');
+        return n == 0 || rd(&val[0], (size_t)n) ? val : "";
+      }
+      if (!skip(n)) return "";
     } else if (t == 9) {
       uint32_t et = 0;
-      uint64_t n = 0;
-      if (!rd(&et, 4) || !rd(&n, 8) || et > 12 || et == 8 || et == 9) return "";  // (strings / nested: stop)
-      // (fseek's offset is a 32-bit long on Windows: an array over 1 GiB ends the search instead)
-      if (n > (1ull << 30) / sizes[et] || fseek(f, (long)(n * sizes[et]), SEEK_CUR)) return "";
-    } else if (fseek(f, sizes[t], SEEK_CUR)) {
-      return "";
+      uint64_t cnt = 0;
+      if (!rd(&et, 4) || !rd(&cnt, 8) || et > 12 || et == 9) return "";  // (nested arrays: never written; stop)
+      if (et == 8) {
+        for (uint64_t j = 0; j < cnt; ++j)
+          if (!len(n) || !skip(n)) return "";
+      } else if (cnt > (1ull << 40) / sizes[et] || !skip(cnt * sizes[et])) {
+        return "";
+      }
+    } else if (!skip(sizes[t])) {
+      return "";  // (a seek past the end succeeds: the next read fails, and ends the search there)
     }
   }
   return "";
@@ -144,7 +156,11 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   //  Gemma drafters alike) and, for another model after a switch, says so and loads that one as without it)
   eo.mtp_model_soft = true;
   bool dfl_auto = false;
-  if (eo.mtp && eo.dflash.empty() && so.dflash_auto) {  // (before --ctx auto: the drafter takes GPU memory)
+  // (not for the models whose engine refuses DFlash2: Gemma 4 (its own drafter), DeepSeek-V4.1, Inkling 2. A drafter
+  //  of matching sizes found for one would fail its load; 2026-11-27)
+  const std::string arch = gguf_arch_peek(model);
+  const bool dfl_none = arch == "gemma4" || arch == "deepseek41" || arch == "inkling2" || arch == "inkling2_loop";
+  if (eo.mtp && eo.dflash.empty() && so.dflash_auto && !dfl_none) {  // (before --ctx auto: the drafter takes GPU memory)
     eo.dflash = find_dflash(model);
     dfl_auto = !eo.dflash.empty();
     if (!eo.dflash.empty()) zlog::eprintf("DFlash2 drafter found: %s (--no-dflash: MTP block only)\n", eo.dflash.c_str());
@@ -248,11 +264,16 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     if (a.ctx <= 0 && so.gpus > 1) a.ctx = 4096;
     if (a.ctx <= 0) {  // (refused here, before any GPU memory is taken: a switch goes back to the model before it)
       char b[400];
+#ifdef _WIN32
+      const char* giver = "Windows gives the GPU";
+#else
+      const char* giver = "the driver gives the GPU";  // (#99: the line said Windows on Linux too)
+#endif
       snprintf(b, sizeof b, "it does not fit in the GPU memory%s: it needs %.1f GiB without any context, %.1f GiB are kept "
-                            "for the encoders and speech to text, and Windows gives the GPU %.1f GiB now. Unloading speech "
+                            "for the encoders and speech to text, and %s %.1f GiB now. Unloading speech "
                             "to text (Settings, GPU memory) or a smaller model leaves it room",
                enc ? " next to the image / audio encoders and speech to text" : "",
-               (a.weights + a.mtp + a.buffers) / 1073741824.0, enc / 1073741824.0, a.dev / 1073741824.0);
+               (a.weights + a.mtp + a.buffers) / 1073741824.0, enc / 1073741824.0, giver, a.dev / 1073741824.0);
       throw std::runtime_error(b);
     }
     eo.ctx = a.ctx;
@@ -358,15 +379,25 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       // (the resident W8 of ARC_W8_PARTIAL_GB, made after the context in the room it left: a term of its own, taken
       //  from "left"; joshdev-de, issue #27: the line said 7.33 GiB left with 7.43 GiB of it in use)
       const double w8p = eng.w8_partial_bytes();
-      const double left = used_ctx.dev - used_ctx.keep - used_ctx.snap - used_ctx.reserve - used_ctx.weights -
-                          used_ctx.mtp - used_ctx.buffers - used_ctx.context - w8p;
+      // (one slot on one GPU: the loaded engine's own parts, not the dry plan's. The plan sized its buffers at the
+      //  default chunk while the load took another (mtp_trade_chunk: a B60's 27B at 262K, chunk 1024, ~1.2 GiB less),
+      //  and the resident W8 above was sized from what was really allocated: the line mixed the two and said "left
+      //  -0.53" where 0.65 GiB were free by the engine's count (skipzx, #117). Its weights hold the resident W8 copy
+      //  (made before mem_load_ is taken): a term of its own here)
+      Engine::MemParts mp{used_ctx.weights, used_ctx.mtp, used_ctx.buffers, used_ctx.context};
+      if (one) {
+        mp = eng.mem_parts(eng.ctx);
+        mp.weights = std::max(0.0, mp.weights - w8p);
+      }
+      const double left = used_ctx.dev - used_ctx.keep - used_ctx.snap - used_ctx.reserve - mp.weights - mp.mtp -
+                          mp.buffers - mp.context - w8p;
       char tail[96] = "";
       if (one && w8p > 0) snprintf(tail, sizeof tail, " + resident W8 %.2f + left %.2f", w8p / g, left / g);
       else if (one) snprintf(tail, sizeof tail, " + left %.2f", left / g);
       LOG_INF("memory (--ctx auto): device %.2f GiB = kept free %.2f + snapshots %.2f + encoders / speech %.2f + "
               "weights %.2f + MTP / drafter %.2f + buffers %.2f + context %.2f%s (%.1f MiB per 1K tokens)%s\n",
-              used_ctx.dev / g, used_ctx.keep / g, used_ctx.snap / g, used_ctx.reserve / g, used_ctx.weights / g,
-              used_ctx.mtp / g, used_ctx.buffers / g, used_ctx.context / g, one ? "" : " (one slot, one GPU)",
+              used_ctx.dev / g, used_ctx.keep / g, used_ctx.snap / g, used_ctx.reserve / g, mp.weights / g,
+              mp.mtp / g, mp.buffers / g, mp.context / g, one ? "" : " (one slot, one GPU)",
               used_ctx.per_1k / 1048576.0, tail);
     }
     zmet::loaded(alias, h.arch, eng.ctx, so.gpus, (double)eng.gpu_bytes);
@@ -374,16 +405,37 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     LOG_WRN("model information incomplete: %s\n", e.what());
   }
   bool warmed = false;  // (the kernels compiled now, first start after an update: the audio encoder's too, below)
-  if (so.gpus == 1) {  // compile kernels before serving (all of the generation's after an update; --gpus: not yet)
+  {  // compile kernels before serving (all of the generation's after an update)
+    // (a split model too since 2026-11-27: the calls below are mirrored on every shard / stage, each building its own
+    //  GPU's kernels (the shards at once, the stages in turn). Before, only one GPU warmed up: zchef2k's first request
+    //  on 2 x A770, --split layer, took ~15 s, its kernels compiling; #102. The split's own marker: its shape, every
+    //  stage's layers and GPU, and the sums' kernels (tp.cl), so a one-GPU run's marker does not stand for it)
+    std::string split_key;
+    if (L->tp) {
+      std::ifstream f(eng.opt.kernel_dir + "/tp.cl", std::ios::binary);
+      const std::string tp_src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      split_key = "|tp" + std::to_string(so.gpus) + "|" + std::to_string(ClRt::fnv1a(tp_src));
+    } else if (L->pp) {
+      split_key = "|pp" + std::to_string(L->pp->stages());
+      for (int r = 0; r < L->pp->stages(); ++r) {
+        const Engine& se = L->pp->stage(r);
+        split_key += "|" + std::to_string(se.opt.pp_begin) + "-" + std::to_string(se.opt.pp_end) + "@" + se.gpu_id();
+      }
+    }
     const auto tw = std::chrono::steady_clock::now();
     loadp::busy("warming up the kernels (first start after an update: up to a minute)");
-    if ((warmed = eng.warm_up_once(L->tok->encode("Hi", false)[0], so.warm_prompt)))
-      zlog::eprintf("kernels warmed up for this model in %.1f s (once after an update)\n",
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - tw).count());
+    // (a tokenizer that gives no token for "Hi": no warm-up, the kernels compile on the first request. #102, a tiny
+    //  test model whose vocabulary encoded it to nothing, and [0] read past the end)
+    const std::vector<int> hi = L->tok->encode("Hi", false);
+    if (hi.empty()) LOG_WRN("warm-up skipped: the tokenizer gives no token for \"Hi\"\n");
+    if (!hi.empty() && (warmed = eng.warm_up_once(hi[0], so.warm_prompt, split_key)))
+      zlog::eprintf("kernels warmed up for this model in %.1f s (once after an update)%s\n",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - tw).count(),
+              L->tp || L->pp ? (", on " + std::to_string(so.gpus) + " GPUs").c_str() : "");
     // (Inkling 2's DSpark drafter: its first draft in a process costs ~150-200 ms, every start, the kernel cache
     //  warm or not (zero/engine_dspark.h, docs/inkling2.md): paid here, not by the first answer. runz keeps it)
-    if (eng.dsp_on() && eng.ctx > 16) {
-      const int t = L->tok->encode("Hi", false)[0];
+    if (eng.dsp_on() && eng.ctx > 16 && !hi.empty()) {
+      const int t = hi[0];
       eng.forward(&t, 1);
       const std::vector<int> d = eng.mtp_draft(t, eng.opt.mtp_drafts);
       if (!d.empty()) {
@@ -393,6 +445,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       eng.reset();
     }
   }
+  // (ARC_GEMM_PLAN=1: the routes the warm-up took, since a stopped server runs no destructor; zero/gemm_plan.h. A split
+  //  model: shard 0's / the last stage's)
+  eng.plan_summary("after the warm-up");
   if (const char* f = getenv("ARC_FAIL_PASS")) eng.fail_after = atol(f);  // (tests: a pass that throws, see Engine)
   L->srv = std::make_unique<Server>(eng, *L->tok, alias, so.webui);
   Server& srv = *L->srv;

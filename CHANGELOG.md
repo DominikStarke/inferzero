@@ -1,5 +1,634 @@
 # Changelog
 
+## 2026-12-02 (unreleased): Inkling 2 on Panther Lake
+
+- **Inkling 2's attention for new tokens runs in 32-lane sub-groups on Panther Lake iGPUs (Arc B390 and the other
+  Xe3 iGPUs)**, as their non-matrix kernels should: 4 values of each head a lane instead of 8. Other GPUs keep 16
+  lanes. Not bit-identical to the 16-lane form (the lanes' sums add in another order); against an f32 reference,
+  token by token over 2,048 generated tokens, the KL mean is 0.0063 either way and the top token agrees as often.
+  `ARC_INK_ATTN_DEC_SG=16` keeps 16 lanes there; `=32` asks for 32 elsewhere.
+
+## 2026-12-02 (unreleased): two fixes from users' runs
+
+- **`gemm_check` no longer reports the SwiGLU-in-the-up-GEMM rows as errors with two-pass activations** (#117: 12 `not ok`
+  on a Pro B50 with Gemma 4 26B). The engine never takes that fused form there (Gemma 4, `ARC_H8_Q2`); the rows now
+  say `not taken`.
+- **A GPU that runs out of memory while the expert cache fills no longer stops the load** (#118: GPU 2 of three Pro
+  B50s with Flash Next). The cache gives back its last piece, says so in one line, and the model runs with the slots
+  it filled; the answers are the same.
+
+## 2026-12-02 (unreleased): Inkling 2 on B-series
+
+- **Inkling 2 runs 2.4x faster on prompts and 2.3x faster in generation on Arc B-series cards (B580, Pro B50 / B60 /
+  B70 / B65)**, with four of its switches now on by default there: on an owner's Pro B70, a 4,096-token prompt 448 ->
+  1,062 tok/s, generation 17.3 -> 39.4 tok/s; after a 32K prompt 527 / 29.8. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_CTRL_TILE` and `ARC_INK_MOE_GEMM` each turn off with `=0`.
+- **Inkling 2's decode attention (`ARC_INK_ATTN_DEC`) is on by default on every GPU** (it was on integrated GPUs and
+  Alchemist only).
+- **On Alchemist cards `ARC_MOE_GU2` now applies to generation only**, as on integrated GPUs: in prompts the per-tile
+  form with it was 6 % slower on a B70, and with the expert GEMM on (the default there) prompts do not use it.
+
+## 2026-12-02 (unreleased): Inkling 2's attention for new tokens
+
+- **Inkling 2's attention for each new token takes about a third less time**, with the same results bit for bit: it
+  loads the next 4 keys' rows before working on them, instead of waiting on each key's in turn, and the cache keeps
+  each KV head's keys together. On a Core Ultra 5 125H, Inkling 2 Mini's attention a token after a 4,096-token prompt
+  29.2 -> 19.7 ms, after 16,384 tokens 45.0 -> 32.1 ms. `ARC_INK_ATTN_DEC_KB=1` loads one key at a time as before.
+
+## 2026-12-02 (unreleased): Inkling 2 on Alchemist
+
+- **Inkling 2 runs 2.8-3.3x faster on prompts and 1.7-2.0x faster in generation on Arc A-series cards (A770 / A750 /
+  A580)**, with six of its switches now on by default there: on two owners' A770s, a 4,096-token prompt 252 -> 836 and
+  313 -> 868 tok/s, generation 10.7 -> 18.5 and 11.8 -> 23.6 tok/s. The first prompt after the expert GEMM's kernels
+  are new is slow while they compile; they are cached for later starts. `ARC_INK_ATTN_PP`, `ARC_INK_ATTN_DEC`,
+  `ARC_INK_DOWN_TILE`, `ARC_INK_CTRL_TILE`, `ARC_MOE_GU2` and `ARC_INK_MOE_GEMM` each turn off with `=0`. B-series
+  cards keep their defaults until they are measured.
+- **On B-series cards, Inkling 2's expert GEMM (`ARC_INK_MOE_GEMM=1`) now checks its XMX tiles before using them.**
+  The expert types it decodes to plain int8 per 32 (Q8_0, Q5_0, IQ4_NL, and NVFP4 with `ARC_NVFP4_FOLD=1`) ran on
+  an XMX tile the start-up check did not cover; it now compares that tile with DP4a bit for bit, and a difference
+  keeps DP4a for those tiles alone, with a line saying so. NVFP4 read exactly per 16 never runs on XMX (it has no
+  XMX form). Alchemist cards are unaffected: these tiles run on DP4a there.
+- **The launchers start Inkling 2 with its DSpark drafter** (#119): `zero-server start`, the launcher window and
+  `./zero-launcher.sh --model <file>` find `dspark-*.gguf` next to the model, in any snapshot folder of its Hugging
+  Face repository (unsloth's drafter came in another commit than the model), or a drafter for the same model in
+  another repository, and pass `--dspark` to the server, as `--mtp` is passed for models with an MTP block. Before,
+  only `serverz --dspark FILE` by hand drafted. Off with `-Drafter off` / `-DSpark off` / `-NoMtp` (Linux:
+  `--dspark off`), the window's Drafting: Off; another file with `-DSpark <file>` / `-Drafter <file>` (Linux:
+  `--dspark FILE`); `-Drafter dspark` asks for it and says so when none is found. Presets keep `DSpark`. Never passed
+  for another model, and `--mtp` is no longer passed for an Inkling 2 file outside the model list.
+
+## 2026-12-01 (unreleased): MoE expert tiles without spills on iGPUs
+
+- **Inkling 2's controllers run as a tiled product in prompts on integrated GPUs**, with the same results bit for bit:
+  on a Core Ultra 5 125H, Inkling 2 Mini's 512-token prompt 102 -> 120 tok/s, 4,096 tokens 60 -> 66.
+  `ARC_INK_CTRL_TILE=0` turns it off; on a discrete card `ARC_INK_CTRL_TILE=1` turns it on (not measured there yet).
+
+- **Two more forms of Inkling 2's prompt attention to try, opt-in:** `ARC_INK_ATTN_PS=S` (each row's keys in slices)
+  and `ARC_INK_ATTN_QB=1` (query blocks with the keys staged in local memory). On a Core Ultra 5 125H both are slower
+  than the default and less close to an f32 reference at some lengths, so they stay off; they are there for GPUs where
+  they may pay.
+
+- **Inkling 2 reads long prompts much faster on integrated GPUs.** Its prompt attention runs one sub-group a row and
+  query head, without the old kernel's table and barriers: on a Core Ultra 5 125H, Inkling 2 Mini's 512-token prompt
+  102 -> 129 tok/s, 4,096 tokens 60 -> 109. Not bit-identical: against an f32 reference the KL mean is 0.0045 (0.0037
+  before), the top token agrees as often. `ARC_INK_ATTN_PP=0` turns it off; on a discrete card `ARC_INK_ATTN_PP=1`
+  turns it on (not measured there yet).
+
+- **Inkling 2 generates faster on integrated GPUs, more so in long conversations.** Its attention for new tokens
+  splits the keys over many work-groups: on a Core Ultra 5 125H, Inkling 2 Mini after a 4,096-token prompt 7.0-7.8 ->
+  9.2-9.6 tok/s, after 16,384 tokens 5.2 -> 8.1. Not bit-identical (another order of sums): against an f32 reference,
+  token by token, the KL mean is 0.0040 (0.0035 before) and the top token agrees as often or more.
+  `ARC_INK_ATTN_DEC=0` turns it off; on a discrete card `ARC_INK_ATTN_DEC=1` turns it on (not measured there yet).
+
+- **`gemm_check` runs most of its cases on a 16 GB card with a MoE model** (the kit's proof step). It loads the model
+  with a 1 GiB expert cache (unless `ARC_XCACHE_GB` is set): the automatic size filled the card, and an A770 with the
+  35B-A3B skipped 832 of 1,005 cases for lack of room. The expert checks run through the smaller cache with the same
+  values.
+- **The Linux kit gives a linked model's size** (`stat -L`): a model reached through a symbolic link said "0.00 GB".
+- **Inkling 2's prompt experts through one GEMM a layer, opt-in: `ARC_INK_MOE_GEMM=1`.** Each prompt chunk decodes a
+  layer's experts once and runs one int8 GEMM over them, NVFP4 experts read exactly. On a Core Ultra 5 125H it is
+  closer to an f32 reference than the default (the top token agrees 98.7 % of the time against 98.1 %, the worst
+  position's KL 0.05 against 0.15) but not faster (512-token prompts about 10 % slower, 4,096 the same): it is meant for
+  GPUs with XMX, not measured there yet. Takes room for 64 experts' decoded weights.
+- **The NVFP4 start line says which paths read NVFP4 experts exactly per 16 and which fold them per 32.**
+
+- **Inkling 2 prompts faster on integrated GPUs.** The experts' down projection of prompt chunks runs per tile instead
+  of `moe_rg`: on a Core Ultra 5 125H, Inkling 2 Mini UD-IQ4_XS's 512-token prompt 67 -> 95 tok/s, 4,096 tokens 45 ->
+  56. Its NVFP4 experts are now read exactly per 16 there too, so the numbers change a little: against an f32
+  reference the KL mean is 0.0037 (0.0035 before) and the top token agrees as often or more, with one position's KL at
+  0.15 (the per-tile kernels' own, which generation already uses). `ARC_INK_DOWN_TILE=0` turns it off; on a discrete
+  card `ARC_INK_DOWN_TILE=1` turns it on (not measured there yet).
+
+- **The MoE expert tiles of small batches no longer spill on integrated GPUs** (the 35B-A3B, Inkling 2 Mini): for up
+  to 8 rows they work through K in two passes, the gate's sums then the up's. On the laptop the spilling kernel forms
+  fall from 9 to 5 (35B) and 14 to 5 (Inkling); speed and answers are unchanged (bit for bit). `ARC_MOE_GU2=0` turns
+  it off, `ARC_MOE_GU2=1` uses it for every chunk (prompts too). Measured on a Core Ultra 5 125H only: the other iGPUs
+  (Arc 140T, 140V, B390, Iris Xe, the Xe-LPG desktops) take it too, with the same answers, at a speed not measured yet.
+- **`ARC_MOE_GRF=256` now also gives the MoE down projection's prompt tiles 256 registers** (8 and 16 tokens a tile),
+  as it did gate / up's before: a setting of 256 from the tuner or the catalog changes one more kernel.
+
+## 2026-12-01 (unreleased): the server's memory line and --ctx auto's saved sizes
+
+- **The server's memory line shows what the loaded model really takes** (`memory (--ctx auto): ...`). It took its
+  parts from the context-size plan, made at the default prompt chunk, and the resident W8 copy from the real load: on a
+  Pro B60 whose server took chunk 1,024 the line said "left -0.53" where 0.65 GiB were free. It now takes the loaded
+  model's own parts.
+- **--ctx auto never reuses a size worked out under another memory plan.** A saved row carried the plan it was made
+  with, and the laptop's 27B got "kept free 1.17" and "left -0.59" back from a plan of before. The saved key now holds
+  the memory kept free, and a row whose device size or kept-free figure differs from now is worked out again (all rows
+  once, after this update).
+- **Discrete cards: the resident W8 copy is sized from what is really allocated on the GPU**, the model's buffers made
+  outside its own count included, and the log says so when the two differ.
+
+## 2026-12-01 (unreleased): the contributor kit on Linux
+
+- **`bench/gpu_guard.sh` no longer fails every run where `systemd-inhibit` is refused** (over SSH, polkit asks for
+  interactive authentication; in an LXC container, "Failed to connect to bus"). It tries it once and, when refused,
+  runs without it with one warning line.
+- **The contributor kit runs from any folder** (`bench/contrib_kit.sh` and `.ps1`). Started outside the package
+  folder, every run failed with "cannot open zero/kernels/gemm.cl", because the programs read their kernels under the
+  folder they start in. The kit now runs them from the package folder; relative model paths and `--out` / `-Out` still
+  mean the folder you started in, and the Windows kit returns you there.
+- **The kit's spill scan reads the kind of the GPU its runs use**, from the PCI id runz prints, not from every card in
+  the PC. On Linux a B390 that `lspci` showed only as "Device [8086:b080]" was taken for an older iGPU (15 switch sets
+  instead of Panther Lake's 18), and a B60 picked with `--device` on a B60 + A770 PC got the A770's options too. The
+  launchers read the PCI id first as well (`zero-launcher.sh`, `scripts/pc-kinds.ps1`, one table), so an unnamed card
+  gets its options there too.
+- **The kit's memory step always says how the server's run ended**: listening, ended before listening (with its exit
+  code, a SIGKILL named as one, and its last lines), or not listening in time. A server killed while loading printed
+  none of the lines the step keeps, so the step was empty. The kit's file now ends with "# end: the kit finished", or
+  with a line saying it ended early (Ctrl+C, a closed terminal or SSH session, an error), so a file cut short is told
+  from a finished one.
+- **`gemm_check` runs its cases on discrete cards** (the kit's proof step). On a B60 and an A770 it skipped 936 of 1,006
+  cases: the engine fills what the model's 4K context leaves on a discrete card with a resident W8 copy of the model's
+  matrices (`ARC_W8_PARTIAL_GB=auto`), so no room was left for the cases' own buffers. gemm_check never reads the
+  model's matrices, so it now loads the model without that copy (unless `ARC_W8_PARTIAL_GB` is set). iGPUs take no such
+  copy, so their runs are as before. The kit also counts the skipped cases by reason.
+
+## 2026-12-01 (unreleased): the spill scan, in runz and the contributor kit
+
+- **`runz MODEL --spill-scan`** lists every kernel form the engine builds for that model on your GPU, with the bytes
+  each one spills to memory (the driver's own count; 0 is the goal), worst first, and exits without writing text. It
+  runs short passes of each kind the engine tells apart, drafting when a drafter is loaded, two conversations at once,
+  and a pass deep in the context (`--spill-depth N`, default 20,000), and names what it could not reach.
+- **The contributor kit has a step S:** the scan once with the defaults and once for each option the launcher offers
+  on your kind of PC and each best-setup row for it (18 runs on a Core Ultra 5 125H). The report lists the forms that
+  spill and which settings made them. `-Full` / `--full` adds the tuner's settings (many more runs).
+- **For developers:** `tests/test_spill_budget.ps1` (in `run_tests`) fails when a model's kernel forms on the laptop
+  spill where `tests/spill_budget.txt` says they do not, or spill more.
+
+## 2026-12-01 (unreleased): the contributor kit proves the numbers; gemm_check in the packages
+
+- **`gemm_check` comes built in the Windows and Linux packages** (`bin\gemm_check.exe`, `bin/gemm_check`). It checks
+  the engine's matrix products on your card against a CPU reference.
+- **The contributor kit proves the numbers too** (`bench\contrib_kit.ps1`, `bench/contrib_kit.sh`, a new step P): the
+  hashes of the logits of the golden prompts (the same ones `tests/gemm_golden.ps1` hashes) and `gemm_check --quick`
+  with any case that is not right. A report then shows that the card computes the right numbers as well as how fast.
+  About 2 more minutes for a 4B model on a laptop's Arc iGPU (`gemm_check --quick` 83 s of it; the whole kit took 3.5
+  minutes there); a larger model takes longer to load.
+- **For developers:** `tests/test_route_table.ps1` (in `run_tests`) fails when a kernel in `zero/kernels/*.cl` or an
+  engine header has no row in `docs/routes.md`, when a row has no destination, or when a row names a kernel that is
+  gone. `scripts/gen-routes.ps1` now reads every engine header and writes a kernel defined twice under `#if` once;
+  the int8 peak probe got its row. `scripts/switches.tsv` (`scripts\gen-switch-registry.ps1`,
+  `tests/test_switch_registry.ps1`) lists all 362 `ARC_*` switches with what they touch and what the migration does
+  with each. It is the switch registry's first step.
+
+## 2026-12-01 (unreleased): the Linux launcher's menu answers keys faster again (#81)
+
+- **The menu no longer starts a stack of small programs on every key.** d-dorok saw the CPU use and the input delay
+  come back over SSH. Each redraw still ran a few dozen subshells for the model's fields, the drafting default and
+  every row. These are now read once when the menu opens, and the rows are built in place. The menu shows the same
+  text, with one change: the folded options' row reads "N more that do not apply, folded" (or "..., shown"), and the
+  `a` key that folds them appears only once, in the keys line at the bottom.
+
+## 2026-11-30 (unreleased): Arc 140T prompts 8-16 % faster by default
+
+- **The Arc 140T preset's prompt GEMMs now use the big tile by default** (`ARC_140T_BIG`, opt-in since 2026-11-23).
+  Three owners measured it on the 27B, with the same logits:
+  - PascalSoftwares (Windows): 4K prompt 405.0 -> 469.9 tok/s (+16 %), 512 +8.5 %.
+  - mejoudeh (255H, Windows): +13 % at 4K and +14 % at 8K.
+  - tof06 (285H, Linux): +8.5 %.
+
+  Generation speed is unchanged. `ARC_140T_BIG=0` turns it off, and each of its switches set by hand still wins.
+  Other GPUs, the laptop's iGPU among them, are unchanged.
+
+## 2026-11-30 (unreleased): on Linux, a discrete card the driver recovered is tested instead of asking for a restart (#114)
+
+- **A discrete card under Linux no longer needs a restart after a hang the driver recovered from.** On Linux the
+  `xe` driver resets an engine whose job stops answering, and the card usually works again. A Pro B60 lost its
+  device once on the first long prompt after a driver install; llama.cpp ran on the same card minutes later, but
+  inferzero's hang marker refused every start until a restart. Now the next start tests that card first, with a
+  small fill and copy whose result is checked, waiting at most 10 s. If the test passes, the marker is deleted with
+  one warning line and the program goes on. If it fails, the start is refused as before (exit code 3). If the card
+  does not answer at all, from the start of the GPU runtime to the end of the test, the program ends after 30 s with
+  code 3 instead of waiting forever.
+- **Unchanged:** an iGPU still needs a restart, because a hung iGPU can freeze the screen. Windows is as before. A
+  marker written by an older version is refused as before. `ARC_IGNORE_HANG=1` still runs anyway.
+- **The marker says what ran:** besides the kernel, the last launch's grid and work-group size, the layer and its
+  token rows, the GPU's PCI address and kind, and the seconds since the program started. These are values the
+  program already kept, so nothing new is computed while it runs. docs/gpu-failsafe.md has the details, with the
+  driver's job timeout on Linux.
+- **Tested:** the decision is a plain function, tested without a GPU by `tests/test_hang_probe.cpp`. On the laptop's
+  iGPU the marker is still refused. The probe itself needs a discrete card under Linux, so it is proven by a user's
+  run.
+
+## 2026-11-30 (unreleased): a split model's first run after an update no longer gives up while it compiles
+
+- **A model split over several GPUs no longer stops at its first prompt after an update.** The first run after an
+  update compiles the kernels, on every GPU, in the middle of the first prompt. The multi-GPU safety timer, which gives
+  up when no sum completes for 120 s, took that for a GPU that hangs: 4 Pro B60s with DeepSeek-V4.1-Flash stopped at
+  the first chunk ("no sum completed for 120 s", every GPU "does not answer"), and ran on the next start. A kernel
+  compiling now counts as progress, as an expert read from the SSD already did, so a slow first run is waited for
+  and a real hang is still caught.
+
+## 2026-11-30 (unreleased): each kernel's GB/s in the profile
+
+- **`--prof` and `--prof-gen` show how close each kernel comes to the card's memory speed.** Each kernel's row now
+  also gives its bytes read and written a call, its GB/s, and its share of the bandwidth the engine measures on that
+  card; a prompt's matrix product its int8 TOPS. `ARC_GEMM_PLAN=1`'s lines end with the launch's bytes. The bytes are
+  counted where the code that launches a kernel knows its shapes: the matrix products and their decode, the norm, one
+  token's experts, attention and DeltaNet's recurrence. Others show "-" (a prompt chunk's experts, Inkling 2's mixes),
+  never a guess. Logging only: the output is unchanged. On the laptop the large one-token products read at 82-100 %
+  of its 72-77 GB/s; Inkling 2's attention, a quarter of its generation step, at 5 %.
+- **A matrix product's TOPS gets a share of the card's int8 peak.** The engine measures that peak once per GPU and
+  driver (DP4a, and XMX where the card has it, with gpu_bench's probes) and keeps it in the data folder's
+  `int8_peak.txt`, so later runs read it instead of measuring again. The laptop's DP4a: 13.0 TOPS; the 4B's prompt
+  products reach 58-69 % of it. A product on the matrix units (XMX) is counted against the XMX peak and one on DP4a
+  against the DP4a peak, so a prompt mixing both gets one share. A model split over several GPUs by layers gets each
+  GPU's tables against that GPU's own peaks. The peak is kept only when the measurement ran alone (no other GPU
+  program running) and the file is written whole or not at all; a damaged line is measured again.
+- **The launch-budget test** (`tests/test_launch_budget.ps1`) tells cards apart by their PCI id too: one OpenCL name
+  covers several iGPUs. runz's "kernels compiled by" line now ends with the PCI id.
+- **The contributor kit** keeps those rows, the measured bandwidth and the int8 peak in its file (both
+  `contrib_kit.ps1` and `.sh`).
+- **The contributor kit measures generation after long prompts** with `-Depth` (`--depth` on Linux): after prompts
+  of 4,096, 32,768 and 131,072 tokens and at the model's longest context on that card, how fast the prompt ran and
+  each generated token's time, once each. About 10-30 more minutes a model.
+
+## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
+
+- **The RAM tier stops itself before Windows' limit.** On Windows, before the tier takes each new 1 GiB of pinned
+  RAM, it reads how much RAM the GPU maps now. It stops growing a few GiB before the limit (budget / the number of
+  GPUs on a split model), with one line saying so: "the RAM tier stopped at X GiB". The tier fills while the model
+  runs, so a size set too big now costs speed instead of a crash or a hang. 4 Pro B60s with DeepSeek-V4.1-Flash and
+  the automatic size (49.1 GiB a GPU) ran out of memory or hung at 204.5-205.5 GiB mapped; 47 GiB a GPU ran.
+- **The automatic size of a split model** subtracts what the GPUs map outside the tier: every GPU's expert staging
+  (2.2 GiB each there), the sums' buffers and a little more, not only the memory in use when GPU 0 asks (0.0 there:
+  the other GPUs had not made their staging yet). The margin grows with the budget: 8 GiB or 5 %, whichever is more.
+  On that machine: 46.0 GiB a GPU. One GPU: the same, with a margin of 4 GiB or 2.5 %. The checks are plain
+  functions (`zero/xram_plan.h`), tested with these machines' numbers by `tests/test_xram_plan.cpp`, no GPU needed.
+- **A size set by hand** (`--expert-ram-gb`, `ARC_XRAM_GB`) above that is capped to it, with a line, as before; the
+  new estimate makes that line appear at 48 GiB a GPU there. The stop above applies to it too.
+- **serverz's start line marks a switch no program reads:** `ARC_* switches set: ... (unknown: no program reads it,
+  ignored)`, so a mistyped name shows in the log. The list is `src/arc_switches.h`, written by
+  `scripts\gen-switch-list.ps1`; `tests\test_switch_list.ps1` checks that it is current.
+
+## 2026-11-28 (unreleased): `gemm_check`, today's matrix kernels against CPU references
+
+- **`bin\gemm_check`** (new, `tools/gemm_check.cpp` with `zero/gemm_check.h`): checks the engine's matrix products
+  on random weights of every GGUF type it takes, at the shapes that break kernels (N not a multiple of 16, K = 640,
+  F = 1,152 and 512, the head's 200,058 and 248,320 rows) and random ones. It uses 1, 2, 8, 9, 127, 128, 129 and a
+  chunk's rows, with the weights resident and just in time. The weights go through the same load step as a model's, so
+  they take the same kernels. Each result is compared with a CPU sum, in double, of what that kernel itself read:
+  - the raw rows for the one-token and 2-8-token GEMVs;
+  - the W8 form for the prompt GEMM, so Q2_K / Q4_K / Q5_K against their requantized values;
+  - the rotated int8 forms for H8;
+  - decode32's int8 codes for Q4_1, Q5_1 and NVFP4.
+
+  It also runs each case twice and compares the bits, compares the resident and just-in-time results, and lists each
+  case's kernels with their build options, private and spill bytes. A shape past the given model's buffers is listed
+  as skipped, with the reason.
+
+  An `end_to_end` column compares each result with the plain product, the file's weights times the unquantized
+  activations, so it holds the quantization's own error. It is reported, not failed. A prompt form whose end-to-end
+  error is over 8x its type's one-token GEMV is noted. On the laptop the W8 prompt GEMM's median is 1.0x, and H8's
+  is 3.4x: one scale per token over the whole row. Every run also draws the types with a min (Q4_1, Q5_1, Q2_K,
+  Q4_K, Q5_K, Q2_0) a second time with block means far from zero (the `end_to_end_offsets` column). H8's error then
+  rises to 12-30x, the W8 GEMM's stays under 3x: H8's one scale a row after the rotation must cover the row's mean.
+
+  It also checks today's fused forms against their unfused chains, bit for bit, at random sizes:
+  - **equal on the laptop:** the norm and H8's rotation in one kernel (`rmsnorm_h8r`); the SwiGLU in the up GEMM's
+    epilogue; the down GEMM rotating that SwiGLU itself (`ARC_H8_SWI`); stacked matrices against each one alone (one
+    token, 2-8 tokens, a prompt chunk); gate + up in one GEMV (`gemv_gu`, with `ARC_GEMV_GU=1`);
+  - **not equal:** Gemma 4's `add_norm_quant` against `add_rmsnorm` + `rmsnorm_quant`. The residual differs in its last
+    bits (2-4 % of its bytes, under 1e-6 of the range), which flips 0.4-0.7 % of the next input's int8 bytes. No
+    golden row covers it on the laptop (no Gemma 4 file);
+  - a form this GPU does not take is listed as "not taken". The DeltaNet's fused forms, attention's preparation and
+    `ARC_H8_OUT` need a layer's own state: the golden set's fusion rows still prove them on the models.
+
+  On a MoE model (`--stage experts`, the 35B-A3B) it checks the expert paths on the model's own experts, with
+  routings of its own: random, every expert hit, and one expert in every row with half the experts unused. The same
+  rows run at the chunk sizes that pick each path, and each path is compared with the next:
+  - `moe_rg` equals decode + GEMM bit for bit (layers 0, 20 and 39, every routing), as the code says;
+  - the per-tile kernels differ from `moe_rg` by up to 4e-4 of the experts' output range (other kernels, other
+    rounding), and tiles of 8 differ from 16 in their last bits (the down kernel's 4 rows a sub-group against 1);
+  - 8, 4 and 2 slots and one token give the same results; every pass repeats bit for bit.
+
+  `--stage all | dense | fused | experts` runs one part. A model with an expert cache runs the dense and fused parts
+  at `--quick`'s sizes. A case's buffers are checked against the GPU memory left first.
+- **`decode_w8`** refuses a buffer too small for the decoded weight or its scales, or none, with an error, instead of
+  running. `gemm_check`'s first form gave a weight no buffer, on the 35B-A3B, and the GPU hung. No model reaches it.
+
+  `gemm_check --weights <model.gguf>` (no GPU) shows where a model's own rows sit: the 4B's, the 27B's and the 35B-A3B's
+  are at the centred level. Their largest rotation-block means are in the DeltaNet output projections, about 3x it
+  (docs/gemm-inventory.md K).
+
+  Usage: `gemm_check --model <model.gguf> --out <file.tsv> [--quick]`, through `bench\gpu_guard`. It needs a model
+  for the engine's buffers only (its own weights are not checked). On the laptop (the 4B, with H8, and the 27B, W8
+  GEMMs) all 1,222 cases of `--quick` pass, the largest error 7.9e-7 of the output's range; every case repeats bit
+  for bit, and every resident / just-in-time pair is equal. It found NVFP4's one-token GEMV spilling 512-2,912 bytes
+  on Meteor Lake (no model takes that path: Inkling 2's NVFP4 tensors are its experts).
+
+## 2026-11-28 (unreleased): fixes from the audit of the GEMM inventory's tools
+
+- **`ARC_GEMM_PLAN=1`'s summary** has a memory line: the GPU memory the engine counts (what `--ctx auto` plans with)
+  against the device memory allocated on its GPU at that moment, with the GPU's number. A gap is a buffer the memory
+  plan does not count.
+- **The layer split (`--split layer`)** drafts on no stage: the last stage kept the MTP setting before, so
+  `runz --split layer --mtp` loaded the MTP block there while it said it decoded plainly (serverz cleared it already).
+- **`runz` on a split model** (`--gpus N`, `--split layer`) prints the `generation: N tokens` line as on one GPU.
+- **`tests/gemm_golden.ps1`**:
+  - the split rows were all ERROR since that line was required: they pass again, with the same hashes as before;
+  - a fusion row says whether its fused form ran (the `form` column: `taken`, `NOT TAKEN`, `-`), read from
+    `ARC_GEMM_PLAN=1`'s lines only; a row whose form did not run proves nothing, and the summary counts them;
+  - under `-Baseline`, a row the baseline lacks is `MISSING`, a baseline row not run is `GONE`, and a default model
+    not found counts as a failure;
+  - a `switch ARC_BATCH=64` row for the models without MoE.
+- **The contributor kit** (`bench\contrib_kit.ps1`, `bench/contrib_kit.sh`):
+  - it starts only when no other GPU job runs (a server of yours included), and stops only the server it started;
+  - the file also hides this folder (`<inferzero>`), the temporary folder (`<temp>`, its short 8.3 form too), the
+    computer's full DNS name, and any other absolute path: from its start to the end of the line becomes `<path>`
+    (folder names may hold spaces), or `<path>` plus the file name when it names a given model; gpu_guard's own lines
+    are left out;
+  - a warning names any driver variables set (`ZE_*`, `IGC_*`, `NEO*`), which the runs keep;
+  - the memory step's lines appear once (they were doubled on Windows);
+  - on Linux the watchdog is called as `bash bench/gpu_guard.sh`, and every shell script is executable in git and in
+    the Linux package.
+- **The server's quick look at a model's architecture** (which decides whether to look for a DFlash2 drafter) reads
+  every key until `general.architecture`, skipping long strings and the vocabulary, instead of giving up after 32 keys
+  or at a string over 4 KiB.
+- **The engine's count of GPU memory** is atomic: the expert prefetch thread and a split model's shards change it while
+  another thread reads it.
+
+## 2026-11-28 (unreleased): more fused forms in the golden test set
+
+- **`tests/gemm_golden.ps1`'s fusion rows** now also switch off the DeltaNet fusions (`ARC_GDN_FUSE=0`, every Qwen
+  model, the 35B-A3B's too) and Inkling 2's fused controller (`ARC_INK_FUSE=0`). For the MoE models, a row runs the
+  experts without `moe_rg` (`ARC_MOE_RG_MIN=1000000 ARC_MOE_GEMM_MIN=1`). On the 35B-A3B every chunk then takes decode
+  + GEMM, and the logits equal `moe_rg`'s bit for bit, as the code says. On Inkling 2 the down layers take the per-tile
+  kernels instead, which give other numbers: that row records its own hash.
+
+## 2026-11-28 (unreleased): a contributor kit for the shared GEMM layer's measurements
+
+- **`bench\contrib_kit.ps1`** (Windows) and **`bench/contrib_kit.sh`** (Linux): one command on your card writes one file
+  to attach to the GitHub issue, in about 10-20 minutes a model. It holds:
+  - which kernel each matrix product takes on your GPU (`ARC_GEMM_PLAN=1`), and the start-up lines;
+  - the prompt speed at 512 and 4,096 tokens and the generation speed over 128 tokens, two runs each;
+  - the kernel launches a generated token, and each kernel's launch count;
+  - what `--ctx auto` picks and the GPU memory the server reports for it.
+
+  Usage: `powershell -File bench\contrib_kit.ps1 -Model <model.gguf>` or `bash bench/contrib_kit.sh --model <model.gguf>`
+  (`-Device N` for another GPU, `-Quick` for one run each). The runs use the default settings: switches set in your
+  shell are left out for them. The file has no user or host name, in any casing, and no paths but the model's file
+  name: the models' folders become `<model dir>`, the home folder `~`, and the user and computer names `<user>` /
+  `<host>` wherever they stand as a word (`-SelfTest` shows the hiding on sample lines). On Linux the header also
+  lists the compute runtime's package versions. Close any server you run before starting: the kit starts one for its
+  memory step and stops it. Every run goes through the GPU watchdog (`bench/gpu_guard`).
+
+## 2026-11-27 (unreleased): the golden test set of the shared GEMM layer
+
+- **`tests/gemm_golden.ps1`** records, per model, the hash of `runz --dump-logits` for each kind of path:
+  - the fixed prompt (`tests/gemm_golden_prompt.txt`) in chunks of 512, then 16 generated tokens;
+  - a 4-token prompt;
+  - drafting with the MTP block;
+  - two batched conversations (`--slots-check`);
+  - weights in host memory;
+  - the splits over 2 and 3 GPUs and the layer split, simulated on one GPU;
+  - each fused form switched off or on (`ARC_H8_NORM`, `ARC_H8_REUSE`, `ARC_H8_SWI`, `ARC_GEMV_GU`, `ARC_GDN_FUSE2`,
+    `ARC_BATCH`);
+  - the options page's `ARC_H8=0`.
+
+  The paths that must give the same numbers as the base run are checked against it in the same run. With `-Baseline`
+  every hash is compared with an earlier run's. The commit and the GPU driver are recorded with the hashes, since a
+  baseline holds for one build and driver. Every run goes through `bench\gpu_guard.ps1`; the results go to a temporary
+  folder, not the repository.
+- **`ARC_GEMM_PLAN=1`** now gives the model file's line for the norm, quantization and rotation steps launched by
+  helpers too (`rmsnorm_quant`, `add_norm_quant`, `add_rmsnorm`, `rmsnorm_h8`).
+
+## 2026-11-27 (unreleased): `ARC_GEMM_PLAN=1`, a log of which kernel each step takes
+
+- **`ARC_GEMM_PLAN=1`** logs one line the first time each distinct case launches:
+  - the role (`gemm_gate`, `rmsnorm_quant`, ...), the weight type and the rows (load, 1, 2-8 or a prompt chunk);
+  - what the kernel reads: a GEMV the raw rows ("raw", "host raw"), a GEMM its W8 form ("w8 resident", "w8 jit", or
+    "host" for rows in host memory);
+  - the kernel with its `-D` options, its grid and work-group size;
+  - what a fused launch fuses (gate+up, norm+rot, swiglu+quant, ...);
+  - the launch's line in the source and the model-file line that asked for the product;
+  - the GPU, and a split model's shard or stage.
+
+  A summary line gives the model's routes, kernels and fused forms: runz prints it at the end, serverz after its
+  start-up warm-up (what the warm-up took) and again for the old model when it switches models. A stopped server
+  prints no final summary, since it is ended without its destructors. It records what ran, after the
+  start checks, the memory plan and the row counts have decided, so it is the source for the inventory of every GEMM
+  path (docs/gemm-inventory.md). Logging only: the logits are the same with it on and off. Off by default.
+
+## 2026-11-27 (unreleased): two silent paths refused with a message
+
+- **Inkling 2 Mini is refused on `--split layer`** with a message, as it already was on `--gpus N` (the tensor split).
+  The layer split let it through, but every stage loaded all of Inkling's layers and ran the whole looped model, so each
+  stage ran the model again on the previous stage's output.
+- **Gemma 4 refuses `--dflash`** with a message: DFlash2 drafters are for the Qwen3.8 27B, Qwen3.6 35B-A3B and Flash
+  Next, and Gemma 4 drafts with its own drafter. Before, the option was ignored without a word. The server's automatic
+  search for a DFlash2 drafter now skips the models that can't take one (Gemma 4, DeepSeek-V4.1, Inkling 2). Checked by
+  reading; no Gemma 4 run (no Gemma 4 file on the test laptop).
+- Five code comments that described what a model supports out of date are corrected (Inkling 2's, the NPU's, the
+  splits', batched decoding's, the multi-GPU sums').
+
+## 2026-11-27 (2026.11.27.04): API only for use behind a reverse proxy
+
+- **`serverz --no-webui`** (or `INFERZERO_NO_WEBUI=1`) **serves only the OpenAI-compatible API**: `/v1/chat/completions`,
+  `/v1/completions`, `/v1/models`, `/v1/embeddings`, `/v1/messages`, `/v1/responses`, `/v1/audio/transcriptions` /
+  `translations`, plus `/health` and `/props`. Everything else answers 404, for every client, this computer included:
+  - the web UI and its files;
+  - projects, memory, MCP, the tools (the terminal, web search, the file tools);
+  - saved files and chats, sessions, slots, the server settings, remote access, `/metrics`.
+
+  A chat request may not name a saved file, and an OCR request may not save to a folder. This is for use from other
+  machines behind a reverse proxy, which adds TLS and a key. A proxy on the same machine connects from 127.0.0.1, so
+  without this mode its requests would pass as "this computer" and reach the local-only endpoints. One start line
+  says so: "API only: /v1/*, /health, /props (--no-webui)". Off by default: the local app is unchanged.
+- **The launchers have the option:**
+  - Windows: "API only (no web UI)" in the advanced options, and `zero-server -NoWebui`;
+  - Linux: `zero-launcher.sh --no-webui`.
+
+  When it is on, the web UI is not opened after the start.
+- **The 403s a reverse proxy meets** (a host name instead of 127.0.0.1, or forwarding headers) now say how to set one
+  up: forward to 127.0.0.1 with `Host: 127.0.0.1` and no `X-Forwarded-For` / `X-Real-IP`. The rules are unchanged.
+
+## 2026-11-27 (2026.11.27.04): the server warms up a split model's kernels too
+
+- **`serverz --gpus N` (both `--split tensor` and `--split layer`) warms up the kernels before it serves**, as on one
+  GPU. Before, a split model skipped the warm-up, and its first request waited while every GPU built its kernels:
+  ~15 s on two Arc A770s with `--split layer` (zchef2k, #102). The warm-up runs on every GPU: the tensor split's
+  shards at once, the layer split's stages in turn, each building its own GPU's kernels. It leaves nothing behind: the
+  first request's answer is the same as without it. The "kernels warmed up ... in N s" line says how many GPUs.
+  Each split (its GPU count, its stages' layers and GPUs) is warmed once after an update, apart from a one-GPU run of
+  the same model.
+
+## 2026-11-27 (2026.11.27.03): fixes from the review of the day's changes
+
+- **Weights kept in host memory have their one-token GEMVs split into pieces on every model kind**, not only on
+  some. Since 2026.11.27.01 a discrete card that holds part of a dense model in host memory reads it in pieces of at
+  most 4 MB (#99, the A380's hang). A few kinds of weights were not marked as being in host memory, so they still ran
+  as one long launch: the output head, Qwen's DeltaNet projections, Gemma's weights and output head, the drafters' heads, Inkling's
+  stacked weights, and the MoE models' router with the shared expert's gate and up. Gate and up in one launch (`ARC_GEMV_GU=1`) now leave host weights to the split
+  path. The start line says how those GEMVs run.
+- **A split over an iGPU and a discrete card picks the piece size per GPU**: the first GPU's choice was kept for the
+  whole process.
+- **The expert file goes through the OS file cache automatically on discrete cards only** (an iGPU's GPU memory is the
+  RAM already). `ARC_XBUF=1` still forces it anywhere.
+- **The Windows launcher knows an Arc 140T by its PCI device ID** (0x7D51 / 0x7DD1) when Windows names it only
+  "Intel(R) Arc(TM) Graphics", as the Linux launcher already did.
+- **`ARC_GV_SMALL=2` leaves Q4_K / Q5_K alone when `ARC_GV_K4=0` is set.**
+
+## 2026-11-27 (2026.11.27.03): a hand-set expert RAM tier is capped to what is safe
+
+- **`--expert-ram-gb` / `ARC_XRAM_GB` set by hand above what Windows lets the GPUs map is capped to it**, not only
+  warned about. A tier past it hung the GPUs or ran out of memory (manoreken2: 47 GiB a GPU ran, 48 hung). One start
+  line names the size asked for and the size used. Below that limit the size you set is used as before. On Linux a
+  split model's hand-set tier keeps the automatic size's caps (32 GiB a GPU, 128 in all) until a Linux run measures the
+  limit. The automatic size was already the largest safe one, with `ARC_XBUF` or without.
+- **An integrated GPU ignores a hand-set tier**: its GPU memory is the RAM already, and pinned copies only took RAM
+  from it.
+
+## 2026-11-27 (2026.11.27.02): the launchers tell Iris Xe / UHD from Meteor Lake; options for H8 and the expert file cache
+
+- **The launchers tell the iGPUs apart by their PCI device ID**, as the engine does. Iris Xe and UHD Graphics (Tiger /
+  Alder / Raptor Lake) were taken for Meteor Lake on Windows, with its options and its NPU setting on PCs that have no
+  NPU. On Linux they had no kind, and an Arrow Lake-S desktop was taken for the Arc 140T. Now 0x7Dxx is Meteor Lake /
+  Arrow Lake-S (the 140T's 0x7D51 / 0x7DD1 excepted), and any other Intel iGPU is a new kind, "Iris Xe / UHD".
+- **The options pages list "Prompts without H8"** (`ARC_H8=0`: faster short prompts on models decoded per prompt, such
+  as the 9B) and **"Expert file through the OS file cache"** (`ARC_XBUF=1`). More precise prompt reading now lists
+  Meteor Lake / Arrow Lake-S, where H8 runs since 2026.11.26.03.
+
+## 2026-11-27 (2026.11.27.02): the expert file through the OS file cache when it is needed
+
+- **`ARC_XBUF` is decided at load when it is not set.** The OS file cache is used when the GPU's expert cache and the
+  RAM tier together cannot hold every expert, and at least 16 GiB of RAM stays free after the tier and an 8 GiB
+  margin: a DeepSeek-V4.1-Flash on four B60s, where it took an 8K prompt from 64 to 96 tok/s (manoreken2, PR #100).
+  Where they hold every expert it stays off: there it gains nothing and keeps the records twice. A start line names
+  the sizes and the choice. `ARC_XBUF=1` / `0` still force it on / off.
+
+## 2026-11-27 (2026.11.27.01): `ARC_XBUF=1` reads the expert file through the OS file cache (manoreken2, PR #100)
+
+- **`ARC_XBUF=1`** (opt-in): a mixture-of-experts model's expert file is read through the operating system's file cache
+  instead of unbuffered. On a machine whose RAM can hold the whole file, an expert missed by the GPU's cache and the
+  RAM tier then comes from RAM instead of the SSD, and the SSD stays mostly idle. DeepSeek-V4.1-Flash on four Pro B60s
+  with 1 TB of RAM (Windows, manoreken2): an 8K prompt 63-64 -> 96 tok/s, generation 16.3-16.5 -> 15.8-15.9.
+  - **Where the experts already fit** the GPU cache and the RAM tier, it gains nothing (hansong80's two A770s, the
+    Qwen3.6 35B-A3B: the same speed once warm).
+  - **Costs:** a record in the RAM tier is then also held in the file cache, so it counts RAM twice.
+  - **Logits:** unchanged (the same bytes are read).
+  - **Linux** is not measured yet.
+
+## 2026-11-27 (2026.11.27.01): `ARC_GV_SMALL`, a generation test for small Xe-LPG iGPUs
+
+- **`ARC_GV_SMALL=1` / `2`** (off by default), for Xe-LPG iGPUs with at most 640 hardware threads, such as a 64-EU
+  Core Ultra 200S desktop (#97). `1` runs generation's GEMVs at 4 rows a sub-group, which gave such an iGPU +13.6 %.
+  `2` also reads every Q4_K / Q5_K matrix straight into registers. The output is the same bit for bit. Both are slower
+  on our 112-EU Core Ultra 5 125H, so they apply only to the smaller GPUs, once measured there.
+
+## 2026-11-27 (2026.11.27.01): serverz stops at once as a container's first process; no crash on an empty warm-up token
+
+- **`podman stop` / `docker stop` stop serverz at once** when it is the container's first process (#102). As PID 1 the
+  kernel gives it no default action for SIGTERM / SIGINT, so a stop waited its 15 s and killed it. serverz now ends at
+  once on either, as any other process does (exit status 128 + the signal; checked under `unshare --pid`: 2 ms, 143,
+  against still running without the handler). Only as PID 1, on Linux. `--init` was the workaround.
+- **A model whose tokenizer gives no token for "Hi" no longer crashes serverz at start** (#102, a tiny test model): the
+  kernels' warm-up is skipped with a warning, and they compile on the first request.
+
+## 2026-11-27 (2026.11.27.01): generation reads weights in host memory in short pieces on discrete cards
+
+- **A matrix kept in host memory is read in pieces of at most 4 MB per GEMV launch** on discrete cards (#99). On an Arc
+  A380 the Qwen3.5 4B at a 131K context keeps 0.43 GiB of its weights in host memory. Its first generated token hung the
+  GPU, and the driver reset it; the last kernel recorded was this GEMV, reading over PCIe. The pieces give the same
+  results bit for bit. `ARC_HOST_GEMV_MB=N` sets the size, `0` keeps one launch. Integrated GPUs are unchanged.
+
+## 2026-11-27 (2026.11.27.01): Q5_K weights decoded faster for prompts (3.5x on a 125H; a Pro B70's Q5_K decode took ~10x Q4_K's)
+
+- **Q5_K matrices decode to the prompt GEMMs' int8 form 3.5-3.8x faster** (#101). The decoder's loops for Q5_K were
+  left rolled by the compiler, so it reached its per-block values through slow indirect register accesses. On a Pro
+  B70 a Q5_K matrix took 10x a Q4_K one's time, and Q5_K_M / UD-Q4_K_XL files paid ~1.2-1.8 s per prompt pass. That
+  made a 4K prompt half as fast as with a Q4_K_M file. On our Core Ultra 5 125H: the 9B UD-Q4_K_XL's Q5_K decode
+  149 -> 39-43 ms per 4K prompt. The decoded weights are the same bit for bit (the 4B / 9B logits with H8 and without).
+  Q2_K / Q4_K are unchanged.
+
+## 2026-11-27 (2026.11.27.01): the Docker image includes ffmpeg
+
+- **`docker/Dockerfile` installs ffmpeg** (#104). On Linux the server decodes every image, and audio and video files,
+  with ffmpeg, and the image had none: a request with an image (an opencode client and the 27B on a B60) failed with
+  "ffmpeg missing" until it was installed in the container by hand.
+
+## 2026-11-26 (2026.11.27.01): drafting verification keeps its old path for weights decoded per chunk on Xe-LPG
+
+- **Verification passes of more than 8 rows** (a DFlash2 block of 16) no longer take H8 for weights decoded per chunk on
+  Xe-LPG iGPUs: they take the path they had before 2026.11.26.03. Only a model like a Qwen3.8 27B UD-Q4_K_XL with a
+  DFlash2 drafter reaches this; H8 would decode and rotate its weights again at every pass. Not measured: no model on our
+  laptop reaches it (MTP verifies at most 8 rows), and the 4B / 9B give the same logits as before. Prompts, and weights
+  kept on the GPU, are unchanged.
+
+## 2026-11-26: H8 prompt GEMMs on iGPUs without XMX for the Qwen3.5 4B / 9B (4K prompt +3-5 %, the 4B's KL 7x lower)
+
+- **Xe-LPG iGPUs** (Meteor Lake such as the Core Ultra 5 125H, and Arrow Lake-S; no XMX) now use H8 for every prompt chunk
+  of the Qwen dense models whose decoded weights stay on the GPU, or are decoded per chunk from a Q4_K / Q5_K file (the
+  Qwen3.5 4B and 9B UD-Q4_K_XL). Xe-LP (Iris Xe, UHD) keeps the old path: H8's rotation spills there, and it is
+  unmeasured. Where the norm's rows take 512-value rotation blocks (the 4B), the norm and the rotation run as one kernel
+  (`ARC_H8_NORM`): 18 % less time in those two steps, the same logits.
+  - **Long prompts are faster:** a 4K prompt 841-867 -> 852-896 tok/s (4B) and 455-461 -> 462-476 (9B).
+  - **Short prompts are slower:** -6 % for the 4B at 128 tokens, and -16 % to -29 % for the 9B below 1K tokens (about
+    0.3 s).
+  - **The 4B's first long prompt after loading** takes ~0.3 s once.
+  - **Accuracy against f32:** the 4B's KL goes from 0.0122 (one position fully flipped by the default's requantized
+    weights) to 0.0017; the 9B's from 0.0011 to 0.0017.
+  - **Unchanged:** generation, the 27B IQ3_S (slower with H8), MoE models, Gemma, two-pass models and GPUs with XMX.
+    One path, so a prompt resumed from the cache gives the same logits as fed whole. `ARC_H8=0` turns it off.
+- **`ARC_W8_MINS=1`** (a test): every model's prompt GEMMs on the exact Q4_K / Q5_K weights with their mins (Flash
+  Next's precise mode had them alone). The 4B's KL 0.0009, at 27 % less prompt speed.
+
+## 2026-11-26: tall Q5_K GEMVs 7-13 % faster on iGPUs without XMX; Q4_K / Q5_K GEMVs measured per type
+
+- **Tall Q5_K matrices read their weights straight into registers** (`gemv_v` at 2 rows a sub-group) in one-token
+  generation, on iGPUs without XMX (such as the Core Ultra 5 125H). Tall means N >= 8,192 and N >= 2K: the Qwen3.5 4B's
+  and 9B's Q5_K gate / up and q. Those matrices are 7-9 % faster on the 4B and 8-14 % on the 9B, with the same output
+  bit for bit. Generation as a whole moves under 1 %, within noise. The other matrices keep the usual kernel, as do
+  two-pass models, discrete cards and the iGPUs with XMX. `ARC_GV_K4=0` turns it off.
+- **`ARC_GV_K4=1` (a test)**: every one-token Q4_K and Q5_K GEMV through `gemv_v`, with its own row counts. The
+  output is the same bit for bit (the 4B and the 9B). On the 125H it is not faster as a whole: the 4B's Q4_K gate
+  goes 430 -> 442 ms over 64 steps, and the 9B's Q4_K down and qkv are 2-4 % slower. It is there to measure on smaller
+  iGPUs, where decoding limits the GEMV (#97). Models in two-pass mode (Qwen3 dense, Gemma 4) keep the usual kernel.
+- **`ARC_PROF_GVTYPE=1`**: `--prof-gen` splits each one-token GEMV's row by weight type (`gemm_gate Q4_K`,
+  `gemm_gate Q5_K`), so a row that mixes types no longer averages them. On the 4B, Q4_K reads at 66 GB/s and Q6_K at
+  67-68; Q5_K is the slow one, at 59-61.
+- **`tools/kernel_isa.sh` counts the kernel it is given**: it took the first assembly file whose name contains the
+  kernel's name, so `gemv` was reported with `gemv_v`'s or `gemv_mt`'s numbers. It now uses the exact name, as
+  `tools/kernel_isa.ps1` did.
+
+## 2026-11-26: a split model's experts in RAM sized from the machine (DeepSeek-V4.1 over 4 B60s: an 8K prompt 2.2x)
+
+- **The RAM tier of a model split over several GPUs is sized from its parts** (manoreken2, PR #100): each GPU keeps up to its own share of the experts in RAM, and on Windows up to the budget divided by the GPUs, less what is mapped already and 8 GiB, divided by the GPUs again. Each GPU counts the shared pinned memory against Windows' budget in full: on 4 Pro B60s with 1 TB of RAM every failure came at 205.45 GiB mapped against an ~818 GiB budget, 818 / 4. The fixed caps of 32 GiB a GPU and 128 GiB in all are gone on Windows. DeepSeek-V4.1-Flash Q8_K_XL, `--gpus 4`: the automatic size goes from 32 to ~46 GiB a GPU, where `ARC_XRAM_GB=47` took an 8K prompt from 63.5 to 142.3 tok/s. A layer split (`--split layer`) shares the same room by its stages' layers. Linux, which has no such budget, keeps half the free RAM beyond 16 GiB over the GPUs and the 32 / 128 GiB caps (until a Linux run measures the limit), now also at most each GPU's share. One start line names the parts: the GPU's share, the budget, what is in use and the size chosen. `ARC_XRAM_GB` / `--expert-ram-gb` still set it by hand, with a warning past the same limit. One GPU and integrated GPUs: unchanged.
+
+## 2026-11-26: the website benchmark goes on after a failed size
+
+- **`bench/website_bench.sh` / `.ps1` keep going after a prompt size fails** (#99): a size that runs but gives no prompt speed (a lost GPU, an error) is recorded as failed with its error line, the model's larger sizes are marked skipped, and the generation modes and the KL still run. The KL run is tried once more after the cooldown, and where it still gives nothing the line says why instead of printing empty fields. An Arc A380's 4B reset its GPU at a 131,072-token context, and the KL line after it came out blank.
+- **The sizes that run with part of the weights in host RAM say so** (the memory tiers): each size's row records how much of the weights sat in host RAM (`host_weights_gib`), so such a size runs and is shown as what it is.
+
+## 2026-11-25: small cards load models whose decoded copy does not fit (Arc A380)
+
+- **A model whose decoded weights do not fit the card is decoded just in time instead of failing to load** (#99): an Arc A380 (5.6 GiB) could not load the 4B. The file and its decoded copy (7.3 GiB) were within the 9 GB budget, so the copy was planned on a card that cannot hold it, `--ctx auto` found no room for any context, and the server refused the model. The copy is now also checked against the GPU's own memory (less the driver's part); where it does not fit, the weights are decoded just in time (the file's copy only, ~3 GiB for the 4B), with a line saying so. runz and the server alike. Where the copy fits, nothing changes. `--budget N` still keeps it resident on request.
+- **Memory tiers in `--ctx auto` for every model**: resident weights that leave no context fall back to the weights decoded just in time, and from there to part of them in host memory (as the 27B already did on a B580). A model is refused only when even that leaves no context.
+- **`ARC_140T_RES=1`** (resident and just in time together, on Alchemist cards) keeps the copy only where it fits, and says so when it does not.
+- **Launchers**: the "best measured" setting for the 4B / 9B on Alchemist (resident weights for short prompts, measured on a 16 GB A770) now applies to an A770 only (the need `a770` in `scripts/best-setups.tsv`), not to an A380 or A580. `./zero-launcher.sh`'s check asks for 8 GB of RAM with a discrete card (it asked for 15, so a 14.3 GiB PC with an A380 could not start it); 16 GB on an integrated GPU as before.
+- **The refusal message names the driver on Linux**, not Windows.
+- **A limit**: the engine's own check counts the weights only, not the buffers or the context. So a card where the weights fit but a long context does not (an 8 GB A770 with the 4B) still keeps them resident, and relies on `--ctx auto`'s fallback; `runz` with a large `--ctx` given is refused there rather than falling back, for now.
+
+## 2026-11-24: Inkling 2 generates with about 190 fewer GPU launches a token
+
+- **Inkling 2's attention projections run as one matrix a token** (#45): q, gate and rel (and k and v on a sliding layer) read the same input, so they are stored as one stack of rows and a generated token runs one GEMV over them; no more memory. The same numbers bit for bit. A Pro B60, Inkling 2 Mini IQ4_NL: 1,548 -> 1,412 GPU launches a token, generation +0.7 % (skipzx-lab).
+- **The k and v inputs' norms and quantization in one launch** where they have their own inputs (the loop's later passes, the global layers): 1,548 -> 1,492 launches a token on the same card, the same numbers bit for bit (skipzx-lab). Both together: about 1,356 a token.
+
+## 2026-11-24: NVFP4 experts another 7 % faster in generation; a warning when a kernel spills registers
+
+- **A warning when a GPU kernel spills registers** to memory on your card (one line per kernel, naming it and its build options): such a kernel runs slower than it should, so please report the line with your GPU's name. `ARC_ZE_KPROPS=1` lists every kernel's private and spill memory as before; `ARC_ZE_KPROPS=0` turns both off.
+
+- **NVFP4 experts read straight into registers in generation** (#45): each 32-value block of an expert's weights is now loaded in one go, as MXFP4's are, instead of through a staged copy in local memory. The same numbers bit for bit. A Pro B60, Inkling 2 Mini UD-Q4_K_XL: generation 20.24 -> 21.73 tok/s (+7.4 %); the expert GEMVs moe_gateup 832 -> 596 ms, moe_down 496 -> 297 ms over 128 tokens, now level with IQ4_NL's 556 / 303 (skipzx-lab).
+
+## 2026-11-24: NVFP4 experts about 1.8x faster in generation; DSpark's new drafter file
+
+- **NVFP4 experts read exactly, and about 1.8x faster in generation** (Inkling 2 Mini UD files, #45): each 16 values now use their own scale, as the file stores them, instead of the two scales of a 32-value block being merged into one (which rounded the smaller half and cost a division a value). A Pro B60, Inkling 2 Mini UD-Q4_K_XL: generation 11.40 -> 20.22 tok/s; KL against the f32 reference 0.00468 -> 0.00450 (skipzx-lab). This covers generation and, for Inkling 2, every prompt chunk's gate / up; the down projection of prompt chunks of 320 tokens or more still merges the two scales (the start line says which). `ARC_NVFP4_FOLD=1` merges them everywhere, as before.
+- **DSpark's drafter in its new file layout loads** (#45, #96): unsloth's re-exported `dspark-Inkling-2-Mini` (made with llama.cpp's converter, which folds some of the drafter's constants into the file) was refused as "not a DSpark drafter". It is the same drafter, so it drafts as the old file does: on a Pro B60 the same 207 drafts and 59 accepted, the text the same as without drafting, +4.7 % over plain (skipzx-lab). The old file runs as before, bit for bit.
+- **`./build.sh` builds `gguf_dump` on Linux** too (the tool that prints a model file's header and tensors, asked of users for a new file layout).
+- **A line when `ARC_MOE_X8` / `ARC_MOE_RG_XMX` are set but unused** because XMX is off on the GPU (the start-up speed check chose DP4a, or its kernels do not build or differ): they did nothing without a word (#45). Where the speed check chose DP4a, it says that `ARC_XMX_FORCE=1` forces XMX, for the dense prompt GEMMs too.
+
 ## 2026-11-24: the Max 1550's prompt attention; split models' sums on the GPUs; xw_peak on 16-lane cards
 
 - **Two or more GPUs: a generated token's sums can meet on the GPUs** (`ARC_TP_DEVSYNC=1`, opt-in; hibagus, #90): the GPUs wait for each other's parts themselves, through small counters in each other's memory, instead of the host waiting for every copy about 128 times a token. On two Arc Pro B70s with `ARC_TP_P2P=1`: the 27B 49.4 -> 54.5 tok/s (+10 %), the 35B-A3B 133 -> 143 (+7 %); the same results. With it set, generated tokens' sums now always take the direct GPU-to-GPU path (a link check that measured host memory faster left it doing nothing); the prompt chunks keep the link check's choice, and the start line says which form it runs or why it is not used. Not for GPUs linked only through a slow fabric (four Max 1550 stacks over Xe Link were slower). Checked on Linux drivers only.

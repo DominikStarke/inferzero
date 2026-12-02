@@ -411,7 +411,24 @@
     // (ARC_TP_SIM: every shard on the one GPU, so the budget is theirs together, as device_mem is divided there)
     const double budget =
         opt.w8_budget_gb / (tp_on() && getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0 ? opt.tp_size : 1);
-    w8_resident = (tp_on() ? raw_s + w8_s : (double)(raw + w8)) / 1073741824.0 <= budget;
+    const double res_need = tp_on() ? raw_s + w8_s : (double)(raw + w8);
+    w8_resident = res_need / 1073741824.0 <= budget;
+    // (2026-11-25, issue #99: an Arc A380, 5.6 GiB, and the 4B: its file + W8 copy, 7.3 GiB, were within the 9 GB
+    //  budget, so the weights stayed resident on a card that cannot hold them, --ctx auto found no context, and the load
+    //  failed. The copy is now also checked against the GPU's memory less the driver's part (as the fit checks count
+    //  it): where it does not fit, the weights are decoded just in time (the file's copy only), unless --budget asked.
+    //  Where it fits, nothing changes. runz, serverz and --ctx auto's probes alike)
+    if (w8_resident && !opt.w8_budget_set) {
+      double room = (double)device_mem() - driver_slack();
+      if (tp_on() && getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0) room /= opt.tp_size;  // (every shard on one GPU)
+      if (device_mem() > 0 && res_need > room) {
+        w8_resident = false;
+        if (!opt.dry)
+          LOG_INF("inferzero: the weights are decoded just in time: the file and its decoded copy need %.2f GiB, the GPU "
+                  "has %.2f GiB less %.1f for the driver (--budget N keeps them resident anyway)\n",
+                  res_need / 1073741824.0, device_mem() / 1073741824.0, driver_slack() / 1073741824.0);
+      }
+    }
     // (discrete cards with 8-lane XMX, the Alchemist A-series: the Arc 140T preset, which decodes the weights just in
     //  time, rather than resident weights on DP4a, unless --budget was given. An A770's 4B 4K prompt 3,600 -> 4,821
     //  tok/s with 3.98 GiB of buffers against 7.40, generation the same (hansong80, issue #35, release .02); the
@@ -422,6 +439,10 @@
       p140_res_ = true;
       return;
     }
+    // (#99: ARC_140T_RES=1 asked, but the resident copy does not fit this GPU (above): the preset just in time alone)
+    if (res && !w8_resident && !tp_on() && !zrt::integrated() && !opt.dry)
+      LOG_INF("inferzero: ARC_140T_RES=1: the resident copy does not fit this GPU, the Arc 140T preset decodes just in "
+              "time only\n");
     if (w8_resident && !opt.w8_budget_set && !tp_on() && !zrt::integrated() && p140_off_resident()) {
       w8_resident = false;
       if (!opt.dry)
@@ -529,11 +550,19 @@
                               ((xmx < 0 ? xmx_ : xmx != 0) ? xmx_defs() + xe2_x2d() + xe2_wpf() : std::string()),
                   "gemm");
   }
+  // whether gemm_kernel(qtype, ..., xmx) runs its products on XMX (--prof's int8 share, launch_bytes): logging only
+  bool gemm_on_xmx(int qtype, int xmx = -1) const {
+    return (xmx < 0 ? xmx_ : xmx != 0) && (!cl_.sg8 || qtype >= 100);
+  }
   // the mixture-of-experts prompt GEMM over slot tiles (gemm.cl MOE_TILES; W8 layouts 100..103, per-32 scales)
   // (situ: Inkling 2's up pass, gemm.cl -DMOE_SITU with the gate-up scales as the last argument, I1.7 step 4)
   // (8-lane GPUs, Alchemist and the 140T: gemm_x8.cl -DMOE_TILES with ARC_MOE_X8=1, where XMX is on and its tile
   //  checks passed (moe_x8_ok_, xmx_check); ARC_XMX_TRY=2 / 3 its DP4a stand-ins, as gemm_kernel's)
   cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false) {
+    // (Q8_16, NVFP4 exact per 16 (QTYPE 9), has no XMX tile form and no XMX check: never on XMX (engine_moe.h asks
+    //  for it with xmx 0); asked for there, a bug: stop rather than run an unchecked tile)
+    if (qtype == 9 && (xmx < 0 ? xmx_ : xmx != 0))
+      throw std::logic_error("moe_gemm_kernel: the Q8_16 expert tile (QTYPE 9) asked for on XMX, which has no form of it");
     if (cl_.sg8 && (xmx < 0 ? xmx_ && moe_x8_ok_ : xmx != 0) && moe_x8_env()) {
       static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
       return kernel("x8", xe2_moe_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
@@ -565,6 +594,9 @@
     return on;
   }
   bool moe_x8_ok_ = true;
+  // (16 lanes: the native Q8_0 form's MoE tile (QTYPE 8) passed xmx_check on XMX. False until it has, so XMX forced on
+  //  without the check (ARC_XMX_FORCE) keeps those tiles on DP4a; engine_moe.h)
+  bool moe_q8_xmx_ok_ = false;
   // ARC_MOE_DPASW=1 (2026-11-24, opt-in): the split DPAS (dpasw, a fused EU pair) in the 8-lane expert kernels, gemm_x8's
   // tiles (-DX8_DPASW) and moe_rg's 8-lane form (-DRG_DPASW): a work-group's two sub-groups share the token operand, each
   // reading half. Discrete 8-lane cards only (Alchemist; the big tile's ARC_GEMM_XW_DPASW gained 3.6 % on an A770, #45).
@@ -781,6 +813,37 @@
       } catch (const std::exception& e) {
         if (!cl_.sg8) throw;  // (16 lanes: as before, the outer handler keeps DP4a for everything)
         bad += std::string(" moe-x8 does not build (") + e.what() + ")";
+      }
+      // (16 lanes: the native Q8_0 form's tile (QTYPE 8), which ARC_INK_MOE_GEMM gives the per-32 expert types (Q8_0,
+      //  Q5_0, IQ4_NL, and NVFP4 with ARC_NVFP4_FOLD=1), checked as 100 / 101 are. A difference or a build failure keeps
+      //  DP4a for those tiles alone (moe_q8_xmx_ok_) and XMX for the rest. 2026-12-02, the Researcher: it ran on XMX
+      //  unchecked. 8 lanes: the native types never reach XMX (engine_moe.h), nothing to compare)
+      if (!cl_.sg8 && mode == 0) {
+        const std::string bad_before_q8 = bad;
+        try {
+          for (int acc : {0, 2}) {
+            auto make = [&](int x) { return moe_gemm_kernel(GGML_Q8_0, x); };
+            check(std::string("8/moe") + (acc ? "/swiglu" : ""), make, [&](cl_kernel k) {
+              int MM = M, NN = N, KK = K, ldc = N, ac = acc, e0 = 0, e1 = 2, um = acc ? 1 : 0, us = acc ? 0 : 1;
+              set_args(k, 0, bq, bh, ba, bs, bb, bc, MM, NN, KK, ldc, ac, bt, bts, e0, e1, bm, um, bw, us);
+              size_t gws[2] = {(size_t)N, 3}, lws[2] = {16, 1};  // (3 tile groups for 4 tiles: one loops)
+              run("xmx_check", k, 2, gws, lws);
+            });
+          }
+        } catch (const std::exception& e) {
+          bad += std::string(" 8/moe does not build (") + e.what() + ")";
+        }
+        // (ARC_XMX_Q8_TEST=1: a test of this fallback, as ARC_SELF_CHECK=2 is of the self check's warning: the cases
+        //  counted as differing; ARC_XMX_TRY=3's wrong stand-in does not reach the tile kernels)
+        if (getenv("ARC_XMX_Q8_TEST") && atoi(getenv("ARC_XMX_Q8_TEST")) == 1) bad += " (a test: ARC_XMX_Q8_TEST=1)";
+        moe_q8_xmx_ok_ = bad == bad_before_q8;
+        if (moe_q8_xmx_ok_)
+          LOG_DBG("inferzero: the native Q8_0 form's MoE tiles on XMX: the same results as DP4a bit for bit\n");
+        else
+          zlog::eprintf("inferzero: the MoE expert tiles of the native Q8_0 form (ARC_INK_MOE_GEMM's per-32 types) DIFFER "
+                        "on XMX from DP4a (%s ): DP4a kept for them, XMX for the rest (please report)\n",
+                        bad.substr(bad_before_q8.size()).c_str());
+        bad = bad_before_q8;
       }
       if (cl_.sg8 && moe_x8_env() && mode == 0) {
         moe_x8_ok_ = bad == bad_before_moe;

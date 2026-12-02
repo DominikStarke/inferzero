@@ -1,8 +1,10 @@
 // inferzero tensor parallel: one model split over several GPUs (--gpus N), each GPU running an Engine shard
 // (zero/mgpu/engine_tp_shard.h says what each holds) on a thread of its own, the shards in lockstep.
 //
-// The output projections' partial sums meet in host memory: GPUs that cannot reach each other's memory (Arc B60s on
-// Windows: no peer access, docs/multi-gpu.md) all reach pinned host memory of the one context. Each shard copies its
+// The output projections' partial sums meet in host memory: GPUs that cannot reach each other's memory all reach
+// pinned host memory of the one context. Which way is chosen from the driver, not the OS (choose_sums: peer access
+// reported and the direct copy timed at least 0.8x the host's; ARC_TP_P2P overrides); in practice Windows takes host
+// memory (its B60s report no peer access, docs/multi-gpu.md) and Linux can take P2P. Each shard copies its
 // part there, waits for its GPU, meets the others at a barrier, then adds every shard's part to its residual stream
 // in rank order (the same float sum on every GPU, so their x_ stay identical). Parts alternate between two halves of
 // the buffer: a shard can be one projection ahead of another, never two (it would have passed a barrier the other
@@ -84,8 +86,9 @@ struct TpComm {
   std::vector<int64_t> reduces;       // per shard: how many
   // Failsafe against a GPU that hangs: a shard waiting longer than this at a barrier (ARC_TP_TIMEOUT seconds,
   // default 120: far beyond one layer of a prompt chunk) stops every shard and names the GPUs that did not come.
-  // The limit counts from the last expert read from the SSD that finished (g_expert_reads_done): a shard reading its
-  // experts is slow, not hung (DeepSeek-V4.1's cold first prompt over 4 B60s, issue #4).
+  // The limit counts from the last expert read from the SSD that finished, or the last kernel build's start or end
+  // (zero/io_beat.h): a shard reading its experts or compiling is slow, not hung (DeepSeek-V4.1's cold first prompt
+  // over 4 B60s, issue #4; the first runz after an update, PR #100).
   // Each GPU's own waits give up after it too (zrt::Dev::sync_timeout_ns), or once another shard failed.
   double timeout_s = 120;
   std::unique_ptr<std::atomic<int>[]> reached;  // (per shard: 1 + the barrier generation it last reached)
@@ -143,7 +146,7 @@ struct TpComm {
       std::this_thread::yield();
       if (spins % 1024) continue;
       const auto now = std::chrono::steady_clock::now();
-      const unsigned long long b = g_expert_reads_done.load(std::memory_order_relaxed);
+      const unsigned long long b = io_beat();  // (an expert read or a kernel build finished: slow, not hung)
       if (t0 == std::chrono::steady_clock::time_point{} || b != beat) t0 = now, beat = b;
       if (std::chrono::duration<double>(now - t0).count() < timeout_s) continue;
       std::string late;
@@ -176,7 +179,7 @@ struct TpComm {
       std::this_thread::yield();  // (a prompt chunk's GEMMs take milliseconds: let the core go)
       if (spins % 1024) continue;
       const auto now = std::chrono::steady_clock::now();
-      const unsigned long long b = g_expert_reads_done.load(std::memory_order_relaxed);
+      const unsigned long long b = io_beat();  // (an expert read or a kernel build finished: slow, not hung)
       if (t0 == std::chrono::steady_clock::time_point{} || b != beat) t0 = now, beat = b;
       if (std::chrono::duration<double>(now - t0).count() < timeout_s) continue;
       std::string late;
@@ -1543,8 +1546,10 @@ class TpEngine {
     const auto started = moved;
     // (progress: barriers completed, and the pipelined sums' pieces, ARC_TP_PIPE, which meet at no barrier: a long
     //  prompt of such sums is not a hang)
+    // (and a kernel build or an expert read finishing anywhere in the process, zero/io_beat.h: the first pass after an
+    //  update compiles on every shard between two sums, PR #100)
     auto progress = [this] {
-      int64_t v = comm_.gen.load(std::memory_order_acquire);
+      int64_t v = comm_.gen.load(std::memory_order_acquire) + (int64_t)io_beat();
       for (int r = 0; r < n_ && comm_.put_n; ++r) v += comm_.put_n[r].load(std::memory_order_relaxed) + comm_.res_n[r].load(std::memory_order_relaxed);
       // (ARC_TP_EVSUM: its sums meet at no barrier; a GPU that stops leaves its host at the pass end, these with it)
       for (int r = 0; r < n_ && comm_.ev_n; ++r) v += comm_.ev_n[r].load(std::memory_order_relaxed);

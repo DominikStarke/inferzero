@@ -81,7 +81,7 @@
     // (never with the NPU: its shares copy a weight (N.gate = L.gate) over the same buffers, so the in-place conversion
     //  ran twice on the shared rows, and the NPU read its own rows as W8 after they had become H8; kernel audit 2026-11-03)
     // (p140_: the Arc 140T preset; h8_auto_: the default on discrete cards for Qwen dense models; zero/xe2/engine_xe2.h)
-    h8_ = (h8_env() || p140_ || h8_auto_) && !q2mm_ && !npu_wanted();
+    h8_ = (h8_env() || p140_ || h8_auto_ || h8_dp4a_) && !q2mm_ && !npu_wanted();
     if (h8_ && h8_float()) {
       h8f_off_ = (size_t)max_chunk * aq_max_k();
       h8f_defs_ = " -DH8F=" + std::to_string(h8f_off_);
@@ -271,12 +271,19 @@
   // lines cross at ~140 tokens (a 128-token prompt spends 59 % of its time decoding weights for H8). Accuracy: KL against
   // f32 on 480 tokens 0.00117 (max 0.029, top token 470 / 480) with H8, 0.00057 (473 / 480) without: both far inside
   // 0.015, and generation never runs H8. (The first threshold, 1,024, came from cold one-shot runs and made 256-1,023
-  // tokens 1.4-1.8x slower: release .05.) Discrete cards and ARC_H8=1 as before; the 125H never runs H8.
+  // tokens 1.4-1.8x slower: release .05.) Discrete cards and ARC_H8=1 as before; iGPUs without XMX (the 125H): every
+  // chunk for the Qwen3.5 4B / 9B-type models since 2026-11-26 (h8_dp4a_, zero/xe2/engine_xe2.h), else never.
   // (Weights resident in W8 always take H8 (h8_takes): h8_prepare rotates a resident copy in place the first time, so
   //  the plain GEMM would then read rotated weights with unrotated activations, wrong logits on a short chunk after a
   //  long one. Self audit 2026-11-20, A1; the 140T preset's resident form keeps its copy unrotated instead, p140_res_)
   bool h8_igpu_rows_ok(int Mp) const {
-    if (!h8_auto_ || !zrt::integrated() || h8_env()) return true;
+    // (iGPUs without XMX, h8_dp4a_: every prompt chunk, but not a drafting verification pass (spec_: verify,
+    //  verify_batch, DSpark; a DFlash2 block of 16 rows passes cur_T_ > 8) for a weight decoded just in time, which H8
+    //  would decode and rotate again at every pass of ~16 rows, the short-chunk case where the 9B's H8 lost 16-29 %.
+    //  Resident weights are rotated in place once and so always take H8 (h8_takes' w.wq). The Researcher's audit,
+    //  2026-11-26; only the 9B measured among the just-in-time models)
+    if (h8_dp4a_ && !h8_env() && spec_) return false;
+    if (!h8_auto_ || !zrt::integrated() || h8_env()) return true;  // (iGPUs without XMX, h8_dp4a_: every chunk)
     static const int min_rows = getenv("ARC_H8_MIN") ? std::max(0, atoi(getenv("ARC_H8_MIN"))) : 256;
     return Mp >= min_rows;
   }
@@ -302,17 +309,26 @@
   // (on by default in the Arc 140T preset since 2026-11-17: a 140T's 27B 4K prompt 368.3 -> 382.1 tok/s, logits
   //  identical (PascalSoftwares, issue #5, release .07). On discrete cards since 2026-11-18: a Pro B70's 27B 4K prompt
   //  2,890 -> 2,972 tok/s, h8_act 88.4 -> 60.3 ms and the norm 69.7 -> 60.0, hashes equal (joshdev-de, issue #27,
-  //  7368768); the B60's no gain of 11-14 was before the 128-register default. iGPUs off; =0 off, =1 on)
-  bool h8_norm_env() const {
+  //  7368768); the B60's no gain of 11-14 was before the 128-register default. Other iGPUs off, Xe-LPG as
+  //  below; =0 off, =1 on)
+  // (Xe-LPG with H8 (h8_dp4a_, zero/xe2/engine_xe2.h), 2026-11-26: on for rotation blocks of up to 512 (hb, from the
+  //  norm's row length), the form that does not spill there. The laptop's 4B (2,560-wide rows: HB 512), 4K prompt,
+  //  two alternated rounds: h8_act + the norm 297-305 -> 244-249 ms, tok/s within noise (883-914 -> 887-919), logits
+  //  bit-identical. ocloc 26.40 mtl: HB 512 0 scratch messages, HB 1024 (the 9B's 4,096-wide rows) 42: that form
+  //  is never built by default)
+  bool h8_norm_env(int hb = 0) const {
     static const char* e = getenv("ARC_H8_NORM");
-    return e ? atoi(e) != 0 : p140_ || (!zrt::integrated() && !xehpc_on());  // (a Max: off, see xehpc_on)
+    if (e) return atoi(e) != 0;
+    return p140_ || (!zrt::integrated() && !xehpc_on()) || (h8_dp4a_ && hb > 0 && hb <= 512);  // (a Max: off, see xehpc_on)
   }
   // rmsnorm_quant for the input of `next` (the first GEMM of the open H8Share scope that reads it); rmsnorm_quant as
   // before where the fused form does not apply
-  void rmsnorm_h8(cl_mem x, int row_off, cl_mem w, int K, int Mp, int T, int act32, const GpuWeight& next) {
+  void rmsnorm_h8(cl_mem x, int row_off, cl_mem w, int K, int Mp, int T, int act32, const GpuWeight& next,
+                  const std::source_location plan_loc = std::source_location::current()) {
+    const PlanFrom plan_from(this, plan_loc);  // (ARC_GEMM_PLAN=1: the model file's line, zero/gemm_plan.h)
     XwRole xr(this, next.role);  // (the input in the order of the GEMM that reads it)
     const int hb = h8_block(K);
-    if (!h8_norm_env() || h8_q2() || !h8_share_ || !h8_row() || h8f_defs_.empty() || wide_rows(T) || !h8_takes(next, Mp) ||
+    if (!h8_norm_env(hb) || h8_q2() || !h8_share_ || !h8_row() || h8f_defs_.empty() || wide_rows(T) || !h8_takes(next, Mp) ||
         next.K != K || K % 256 || K % hb || K / hb > 16 || (size_t)K * 4 + 64 > 60 * 1024) {  // (the row in local memory)
       rmsnorm_quant(x, row_off, w, K, Mp, T, act32);
       return;
@@ -615,6 +631,12 @@
     for (int sp = 0; sp < splits; ++sp) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1;
       set_args(k, 0, wq, hh, h8_aq_, h8_asc_, absum_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
+      {  // (--prof's bytes: the rotated int8 weight and its scales (a column's, H8R; a superblock's, per-256), the
+         //  rotated int8 activations and theirs, the output; launch_bytes, zero/engine.h)
+        const uint64_t kp = (uint64_t)(s1 - s0) * 256, sc = h8_row() ? 4 : (kp / 256) * 4;
+        launch_bytes((uint64_t)N * (kp + sc) + (uint64_t)Mp * (kp + sc) + (uint64_t)Mp * N * 4 * (ac ? 2 : 1),
+                     2ull * Mp * N * kp, gemm_on_xmx(h8_qtype(), pt ? 1 : -1));
+      }
       run(name, k, 2, gws, lws);
     }
   }

@@ -353,6 +353,7 @@ $prefixBox = New-Num 0 512 8 0 70
 $noPrefixChk = New-Check "no prefix cache"
 $noSwapChk = New-Check "keep the loaded model (requests do not switch models)"
 $netChk = New-Check "reachable from other computers (0.0.0.0)"
+$apiOnlyChk = New-Check "API only (no web UI)"
 $f32Chk = New-Check "f32 attention (tests)"
 $noMtpChk = New-Check "no speculative decoding"
 $visionBox = New-Combo @("on", "off") 60
@@ -431,6 +432,8 @@ function Read-OptChoice {
 }
 # (which kinds of PC this is: scripts\pc-kinds.ps1, shared with zero-server options)
 . (Join-Path $PSScriptRoot "pc-kinds.ps1")
+# (Inkling 2's DSpark drafter next to the model: scripts\dspark.ps1, shared with zero-server)
+. (Join-Path $PSScriptRoot "dspark.ps1")
 $script:pcKinds = @(); try { $script:pcKinds = @(Get-PcKinds) } catch {}
 $script:gpuCount = 1; try { $script:gpuCount = Get-DiscreteGpuCount } catch {}
 # (the automatic preset's rows, scripts\best-setups.tsv: Apply-Auto)
@@ -496,7 +499,7 @@ function Set-Choices($panel, $items, [string]$sel, [bool]$enabled, [string]$tip)
 function New-Reason { $r = New-Label ""; $r.ForeColor = $Pal.sub; $r }
 $draftPanel = New-Choice "Drafting"; $draftWhy = New-Reason
 $draftRow = Add-Opt "Drafting" $draftPanel; [void]$draftRow.Controls.Add($draftWhy)
-[void]$draftRow.Controls.Add((New-InfoMark "Drafting: small, fast guesses of the next tokens, each checked by the model itself, so the text stays the same and comes faster. MTP: the model's own draft block (a Gemma drafter on Gemma). DFlash2: a separate drafter, found next to the model. MTP + DFlash2: both, picked per step."))
+[void]$draftRow.Controls.Add((New-InfoMark "Drafting: small, fast guesses of the next tokens, each checked by the model itself, so the text stays the same and comes faster. MTP: the model's own draft block (a Gemma drafter on Gemma). DFlash2: a separate drafter, found next to the model. MTP + DFlash2: both, picked per step. DSpark: Inkling 2's drafter (dspark-*.gguf, found next to the model), for answers at temperature 0."))
 $imgChk = New-Check "on"; $imgWhy = New-Reason
 $imgRow = Add-Opt "Images" $imgChk; [void]$imgRow.Controls.Add($imgWhy)
 [void]$imgRow.Controls.Add((New-InfoMark "Images (and audio on Gemma E4B): the model's image encoder is loaded, which takes GPU memory from the context. Off: a longer context."))
@@ -578,6 +581,8 @@ $presetPanel.AutoSize = $true; $presetPanel.WrapContents = $false; $presetPanel.
 [void](Add-Opt "Preset" $presetPanel -Advanced)
 [void](Add-Opt "Port" $portBox -Advanced)
 $netPanel = Add-Opt "Network" $netChk -Advanced
+[void](Add-Opt "" $apiOnlyChk -Advanced)
+Hook-Tip $apiOnlyChk "For use from other machines behind a reverse proxy (TLS, a key); see USAGE.md. Only the OpenAI-compatible API (/v1), /health and /props answer; the web UI does not open. zero-server -NoWebui (serverz --no-webui)"
 # the addresses other apps connect to (OpenAI / Anthropic / Ollama formats), with a Copy button each
 $apiPanel = New-Object System.Windows.Forms.FlowLayoutPanel
 $apiPanel.AutoSize = $true; $apiPanel.WrapContents = $false; $apiPanel.Margin = New-Object System.Windows.Forms.Padding(0)
@@ -661,7 +666,7 @@ Show-Advanced $false
 
 # overrides: field name -> value the user set (passed on by Start, saved by Set as default / a preset)
 $script:over = @{}
-# a preset's options the window has no field for (-DFlash, -Drafter): passed on by Start
+# a preset's options the window has no field for (-DFlash, -Drafter, -DSpark): passed on by Start
 $script:extraArgs = [ordered]@{}
 $script:filling = $false
 $fields = [ordered]@{
@@ -672,7 +677,7 @@ $fields = [ordered]@{
   preserve_think = $keepThinkChk; whisper = $whisperBox; asr = $asrBox; whisper_device = $whDevBox; whisper_max = $whMaxBox
   host = $hostBox; expert_ram = $xramBox; expert_cache = $xcacheBox; driver_reserve = $drvBox; asr_slots = $asrSlotsBox
   mtp_model = $mtpModelBox; mmproj = $mmprojBox; alias = $aliasBox; log_file = $logFileBox; log_v = $logVBox
-  no_web = $noWebChk; no_term = $noTermChk
+  no_web = $noWebChk; no_term = $noTermChk; api_only = $apiOnlyChk
 }
 function Get-Field($k) {
   $c = $fields[$k]
@@ -729,13 +734,16 @@ $whisperBox.Add_TextChanged({ Update-Speech })
 # its Drafting and Images choices. The grid row's Tag is the list row these choices pick (what Start starts); the
 # file's group (its rows, the choices) is in the row's first cell's Tag
 function Get-DraftMode($e) {
+  # (Inkling 2: its DSpark drafter, found by Show-List next to the model (scripts\dspark.ps1); one list row for both,
+  #  Off passes -Drafter off. Issue #119)
+  if (Test-InklingArch $e.arch) { return $(if ($e.PSObject.Properties["dspark"] -and $e.dspark) { "dspark" } else { "off" }) }
   if (-not $e.mtp) { return "off" }
   if ("$($e.draft)" -eq "mtp" -or -not $e.dflash) { return "mtp" }
   if ("$($e.draft)" -eq "dflash") { return "dflash" }
   return "both"
 }
 function Get-DraftLabel([string]$d, $e) {
-  switch ($d) { "off" { "Off" } "mtp" { $(if ("$($e.arch)" -eq "gemma4") { "Drafter" } else { "MTP" }) } "both" { "MTP + DFlash2" } default { "DFlash2" } }
+  switch ($d) { "off" { "Off" } "mtp" { $(if ("$($e.arch)" -eq "gemma4") { "Drafter" } else { "MTP" }) } "both" { "MTP + DFlash2" } "dspark" { "DSpark" } default { "DFlash2" } }
 }
 # the row for the file's Drafting and Images; Images off with no row of its own: a row with images, and Start
 # passes -Vision off (zero-server then takes the file's row without them, and passes the drafter itself)
@@ -806,11 +814,13 @@ function Refresh-Model {
   Fit-Rows
   $e0 = $g.entries[0]
   $modelHead.Text = "{0}   {1:N1} GB file" -f $g.title, ($e0.bytes / 1e9)
-  $modes = @(foreach ($d in "off", "mtp", "both", "dflash") { if (@($g.entries | Where-Object { (Get-DraftMode $_) -eq $d }).Count) { $d } })
+  $modes = @(foreach ($d in "off", "mtp", "both", "dflash", "dspark") { if (@($g.entries | Where-Object { (Get-DraftMode $_) -eq $d }).Count) { $d } })
+  $ink = Test-InklingArch $e0.arch
+  if ($ink -and $modes -contains "dspark") { $modes = @("off", "dspark") }  # (Inkling 2: one row, drafter off or on)
   $items = @(foreach ($d in $modes) { [pscustomobject]@{ value = $d; label = (Get-DraftLabel $d $e0) } })
   $many = $modes.Count -gt 1
   Update-Choices $draftPanel $items $g.draft { param($v) $many } $draftTip
-  $draftWhy.Text = $(if ($many) { "" } else { "this model has no MTP block or drafter" })
+  $draftWhy.Text = $(if ($many) { "" } elseif ($ink) { "no DSpark drafter (dspark-*.gguf) found next to this model" } else { "this model has no MTP block or drafter" })
   $script:swFilling = $true
   try { $imgChk.Checked = $imgHere -and $g.img; $imgChk.Enabled = $imgHere } finally { $script:swFilling = $false }
   $imgWhy.Text = $(if (-not $hasImg) { "this model reads no images" } elseif (-not $imgHere) { "not with " + (Get-DraftLabel $g.draft $e0) + " drafting for this model" } else { "" })
@@ -989,7 +999,7 @@ function Fill-Defaults {
     network = $false; attn_f32 = $false; no_mtp = $false; vision = "on"; slots = 1; gpus = 1; npu = "off"; no_stream = $false; precise = $true
     preserve_think = $false; whisper = "off"; asr = "auto"; whisper_device = "gpu"; whisper_max = 180
     host = ""; expert_ram = -1; expert_cache = 0; driver_reserve = 0.5; asr_slots = 1; mtp_model = ""; mmproj = ""; alias = ""
-    log_file = ""; log_v = "info"; no_web = $false; no_term = $false
+    log_file = ""; log_v = "info"; no_web = $false; no_term = $false; api_only = $false
   }
   foreach ($k in $fields.Keys) {
     Put-Field $k $(if ($script:over.ContainsKey($k)) { $script:over[$k] } else { $v[$k] })
@@ -1015,6 +1025,7 @@ function Update-Fit {
   $w = [double]$mm.weights / $gp
   $g = Sel-Group; $enc = $(if ($g -and -not $g.img) { 0 } else { [double]$mm.encoders })  # (Images off: no encoder)
   $buf = [double]$mm.buffers + $mm.snapshots / $gp + $(if ($gp -gt 1) { 0 } else { [double]$mm.mtp + $enc })  # (a split runs without MTP and images)
+  if ($g -and $g.draft -eq "dspark" -and $m.dspark -and (Test-Path -LiteralPath $m.dspark)) { $buf += [double](Get-Item -LiteralPath $m.dspark).Length }  # (Inkling 2's DSpark drafter, as zero-server's estimate)
   $wh = Get-Field "whisper"; $as = Get-Field "asr"
   $speech = if ($wh -notin "", "off") { 8GB } elseif ($script:over.ContainsKey("asr") -and $as -notin "", "off") { 3.7GB } else { 0 }
   $ctx = Get-Field "ctx"
@@ -1159,7 +1170,8 @@ function Show-Detail {
   if ($m.supported -and $m.moe -and -not (Is-Package $m)) { $L.Add("package: More > Pack makes an inferzero package of it (then its original GGUF can be deleted)") }
   $L.Add("id      $($m.alias)" + $(if ($m.short) { "   (shortcut: zero-pi $($m.short))" } else { "" }))
   $L.Add("variant $(if ($m.tags) { $m.tags } else { '-' })")
-  $L.Add("MTP / drafter: $(if ($m.mtp) { 'yes (drafts checked by the main model: same output, faster)' } else { 'no' })")
+  if (Test-InklingArch $m.arch) { $L.Add("DSpark drafter: $(if ($m.dspark) { "$($m.dspark) (greedy answers: same output, faster)" } else { 'none found (dspark-*.gguf next to the model: unsloth/Inkling-2-Mini-GGUF)' })") }
+  else { $L.Add("MTP / drafter: $(if ($m.mtp) { 'yes (drafts checked by the main model: same output, faster)' } else { 'no' })") }
   $L.Add("images: $(if ($m.vision) { 'yes (encoder from the mmproj file)' } else { 'no' })")
   $L.Add(("max context length (model): {0:N0} tokens" -f $m.ctx_train))
   $mm = $m.memory
@@ -1394,10 +1406,17 @@ function Show-List {
     $selRow = -1
     foreach ($k in $script:groups.Keys) {
       $g = $script:groups[$k]; $e0 = $g.entries[0]
+      # (Inkling 2: its DSpark drafter's file, looked for at every refresh, so one downloaded meanwhile is offered)
+      $ink = $e0.supported -and (Test-InklingArch $e0.arch)
+      if ($ink) { $dsp = Find-DSpark $e0.path; foreach ($e in $g.entries) { $e | Add-Member dspark $dsp -Force } }
       $g.title = $e0.name; $g.draft0 = Get-DraftMode $e0; $g.img0 = [bool]$e0.vision
       # (the choices made for the file stay over a refresh of the list; the running row's choices otherwise)
       $hit = @($g.entries | Where-Object { $sel -and $_.alias -eq $sel })[0]
-      if ($old.Contains($k)) { $g.draft = $old[$k].draft; $g.img = $old[$k].img; $g.imgWant = $old[$k].imgWant }
+      if ($old.Contains($k)) {
+        $g.draft = $old[$k].draft; $g.img = $old[$k].img; $g.imgWant = $old[$k].imgWant
+        # (Inkling 2 whose drafter came or went: the new default, unless Drafting was changed by hand)
+        if ($ink -and ($old[$k].draft -eq $old[$k].draft0 -or ($g.draft -eq "dspark" -and $g.draft0 -ne "dspark"))) { $g.draft = $g.draft0 }
+      }
       elseif ($hit) { $g.draft = Get-DraftMode $hit; $g.img = [bool]$hit.vision; $g.imgWant = $g.img }
       else { $g.draft = $g.draft0; $g.img = $g.img0 }
       $i = $grid.Rows.Add($e0.name + "  -  " + $e0.file, ("{0:N1} GB" -f ($e0.bytes / 1e9)), (Get-FitWord $e0),
@@ -1557,7 +1576,13 @@ function Get-StartArgs([switch]$Speech) {
   $g = $(if ($Speech) { $null } else { Sel-Group })
   if ($g) {
     if (-not $g.img -and $m.vision) { $a += @("-Vision", "off") }
-    if ($g.draft -ne "off" -and (Get-DraftMode $m) -ne $g.draft) { $a += @("-Drafter", $(switch ($g.draft) { "both" { "auto" } default { $g.draft } })) }
+    # (Inkling 2: one row with and without its DSpark drafter; zero-server finds the same file itself, given here so
+    #  the command says which. Off: -Drafter off, which zero-server would otherwise not know)
+    if (Test-InklingArch $m.arch) {
+      if ($g.draft -eq "dspark" -and $m.dspark -and -not $script:extraArgs.Contains("DSpark")) { $a += @("-DSpark", "`"$($m.dspark)`"") }
+      elseif ((Get-DraftMode $m) -eq "dspark") { $a += @("-Drafter", "off") }
+    }
+    elseif ($g.draft -ne "off" -and (Get-DraftMode $m) -ne $g.draft) { $a += @("-Drafter", $(switch ($g.draft) { "both" { "auto" } default { $g.draft } })) }
     elseif ($g.draft -ne "off" -and -not $g.img -and $m.vision -and $g.draft -ne "both") { $a += @("-Drafter", $g.draft) }
   }
   foreach ($k in @($script:over.Keys)) {
@@ -1593,6 +1618,7 @@ function Get-StartArgs([switch]$Speech) {
       "log_v" { $a += @("-LogVerbosity", "$v") }
       "no_web" { if ($v) { $a += "-NoWebTools" } }
       "no_term" { if ($v) { $a += "-NoTerminal" } }
+      "api_only" { if ($v) { $a += "-NoWebui" } }
       "attn_f32" { if ($v) { $a += "-AttnF32" } }
       # (no_mtp and vision: the Drafting and Images switches above; a preset's NoMtp / Vision set them)
       "slots" { $a += @("-Slots", [int]$v) }
@@ -1611,6 +1637,7 @@ function Get-StartArgs([switch]$Speech) {
     # (one already given by a field above, -ListenHost by Network or -Drafter by Drafting: the field's, once;
     #  PowerShell refuses a parameter given twice, the launcher spec A5)
     if ($a -contains "-$k") { continue }
+    if ($k -eq "DSpark" -and $g -and $g.draft -eq "off") { continue }  # (a preset's drafter file, Drafting switched off)
     $v = $script:extraArgs[$k]
     if ($v -is [bool]) { if ($v) { $a += "-$k" } } else { $a += @("-$k", $(if ("$v" -match '[\s\\/]') { "`"$v`"" } else { "$v" })) }
   }
@@ -1671,7 +1698,7 @@ $paramToField = [ordered]@{ Ctx = "ctx"; Chunk = "chunk"; MtpDrafts = "drafts"; 
   Whisper = "whisper"; Asr = "asr"; WhisperDevice = "whisper_device"; WhisperMaxMinutes = "whisper_max"; Port = "port"
   ExpertRamGb = "expert_ram"; ExpertCacheGb = "expert_cache"; DriverReserveGb = "driver_reserve"; AsrSlots = "asr_slots"
   MtpModel = "mtp_model"; Mmproj = "mmproj"; Alias = "alias"; LogFile = "log_file"; LogVerbosity = "log_v"; NoWebTools = "no_web"
-  NoTerminal = "no_term" }
+  NoTerminal = "no_term"; NoWebui = "api_only" }
 $script:presetName = ""
 $script:presetFilling = $false
 function Load-PresetList([string]$select = "") {
@@ -1701,7 +1728,7 @@ function Apply-Preset([string]$name) {
     if ($fk) {
       $c = $fields[$fk]
       $script:over[$fk] = switch ($c.GetType().Name) { "NumericUpDown" { [double]$v } "CheckBox" { [bool]$v } default { "$v" } }
-    } elseif ($k -in "DFlash", "Drafter") { $script:extraArgs[$k] = $v }
+    } elseif ($k -in "DFlash", "Drafter", "DSpark") { $script:extraArgs[$k] = $v }
     elseif ($k -in "Opt", "NoOpt", "DefaultOpt") {
       # (a preset's switches by id, as zero-server takes them: -Opt id or id=value, -NoOpt id, -DefaultOpt id; they
       #  were dropped as unknown, the launcher spec A5, 2026-11-22)
@@ -1727,12 +1754,19 @@ function Apply-Preset([string]$name) {
     if ($script:over.ContainsKey("vision")) { $g.img = "$($script:over['vision'])" -ne "off"; $g.imgWant = $g.img }
     if ($script:over["no_mtp"]) { $g.draft = "off" }
     $dp = "$($script:extraArgs['Drafter'])".ToLower()
-    if ($dp -in "auto", "mtp", "dflash", "off") {
+    $ink = Test-InklingArch $g.entries[0].arch
+    if ($dp -in "auto", "mtp", "dflash", "dspark", "off") {
       $want = $(if ($dp -eq "auto") { "both" } else { $dp })
-      if (@($g.entries | Where-Object { (Get-DraftMode $_) -eq $want }).Count) { $g.draft = $want }
+      if ($ink -and $dp -eq "off") { $g.draft = "off" }  # (Inkling 2: no row of its own without the drafter)
+      elseif (@($g.entries | Where-Object { (Get-DraftMode $_) -eq $want }).Count) { $g.draft = $want }
       elseif ($dp -eq "auto" -and @($g.entries | Where-Object { (Get-DraftMode $_) -eq "mtp" }).Count) { $g.draft = "mtp" }
+      elseif ($dp -eq "auto" -and @($g.entries | Where-Object { (Get-DraftMode $_) -eq "dspark" }).Count) { $g.draft = "dspark" }
       $script:extraArgs.Remove("Drafter")
     }
+    # (a preset's -DSpark: off is Drafting off; a file is passed on as it is, with Drafting on)
+    $ds = "$($script:extraArgs['DSpark'])".Trim().ToLower()
+    if ($ink -and $ds -in "off", "no", "none", "0", "false") { $g.draft = "off"; $script:extraArgs.Remove("DSpark") }
+    elseif ($ink -and $ds -and @($g.entries | Where-Object { (Get-DraftMode $_) -eq "dspark" }).Count) { $g.draft = "dspark" }
   }
   $script:over.Remove("vision"); $script:over.Remove("no_mtp")
   Refresh-Model
@@ -2157,7 +2191,8 @@ $timer.Add_Tick({
           if ($code -ne 0) { Show-ActionFailed $code }
           elseif ($what -eq "start") {
             if ($form.Visible -eq $false -and $tray.Visible) { $tray.ShowBalloonTip(3000, "inferzero", "Ready: $last", "Info") }
-            if ($openWebChk.Checked -or $script:openWeb) {
+            # (API only: the server has no web UI to open)
+            if (($openWebChk.Checked -or $script:openWeb) -and -not $apiOnlyChk.Checked) {
               $script:openWeb = $false
               Start-Process "$(Base)/"  # (the web UI, in the default browser)
             }
@@ -2205,7 +2240,7 @@ if ($SelfTest) {
         [Console]::Out.WriteLine("selftest preset: " + ((Get-StartArgs) -join " ") + "  |  fit: " + $fitLbl.Text + "  |  " + $msg.Text)
       }
       # ($env:ARC_SELFTEST_MODEL = an id: that model selected (its row's Drafting and Images); ARC_SELFTEST_DRAFT =
-      #  off / mtp / both / dflash and ARC_SELFTEST_IMAGES = on / off: those set; ARC_SELFTEST_OPTS =
+      #  off / mtp / both / dflash / dspark and ARC_SELFTEST_IMAGES = on / off: those set; ARC_SELFTEST_OPTS =
       #  "copy_draft=on,xcpu=off": those switches set (on / off / auto). Then each switch's state and reason, the
       #  changes and what Start would pass, printed)
       if ($env:ARC_SELFTEST_MODEL -or $env:ARC_SELFTEST_OPTS -or $env:ARC_SELFTEST_DRAFT -or $env:ARC_SELFTEST_IMAGES) {

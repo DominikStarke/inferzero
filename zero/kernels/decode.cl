@@ -22,6 +22,17 @@
 #define Q2_0 42
 #define MXFP4 39
 #define NVFP4 40  // (Inkling 2 Mini's experts: blocks of 64, a UE4M3 scale per 16; folded per 32 in decode32)
+// (NV16: NVFP4 in the expert GEMVs (-DMOE_Q, decode_moe.cl) exact per 16, each 16-value half's DP4a sum times its own
+//  scale; the bug of 2026-11-24 (#45): the fold per 32 rounds the smaller half's codes. -DNV_FOLD (ARC_NVFP4_FOLD=1):
+//  the fold there too, as before, for A/B)
+// (-DW8_NV16, 2026-11-24: decode_w8 the same way for the GEMM's Q8_16 form (kernels/gemm.cl QTYPE 9), a header of 16
+//  f32 per superblock, each half's scale as the file has it; ARC_INK_MOE_GEMM's NVFP4 experts)
+#if (defined(MOE_Q) || defined(W8_NV16)) && QT == NVFP4 && !defined(NV_FOLD)
+#define NV16 1
+#define NV16_ON 1
+#else
+#define NV16_ON 0  // (for #if expressions: VB_TYPE below)
+#endif
 #define Q5_1 7  // (Unsloth's UD-Q4_K_XL Flash Next: its down experts; requantized per block, see decode32)
 #define Q4_1 3  // (#88, 2026-11-23: as Q5_1 without the fifth bit; it was requantized to Q8_0 on the CPU at load)
 #define Q5_0 6  // (the same day: d (q - 16), q = 0..31, exact in int8)
@@ -35,8 +46,11 @@
 #define PER32 (QT == Q8_0 || QT == Q4_0 || QT == IQ4_NL || QT == Q2_0 || QT == MXFP4 || QT == AR4_128 || QT == Q5_1 || QT == Q4_1 || QT == Q5_0 || QT == Q8_1 || \
                QT == NVFP4)
 // a vector decoder, vblock (gemv_v, and the experts' MOE_VB / moe_rg): each 32-block read straight into registers
+// (NVFP4 only in its exact per-16 form, NV16: the expert kernels of -DMOE_Q; its folded form stays on decode32, so
+//  gemv_v and the dense paths are as before. 2026-11-24, after skipzx-lab's B60: the per-tile experts still 1.50x /
+//  1.64x IQ4_NL's time through the staged window, #45)
 #define VB_TYPE (QT == AR4_128 || QT == IQ4_XS || QT == Q6_K || QT == Q4_0 || QT == Q8_0 || QT == IQ4_NL || QT == Q2_0 || \
-                 QT == MXFP4)
+                 QT == MXFP4 || (QT == NVFP4 && NV16_ON))
 
 #if QT == AR4_128
 // AR4_128's GPU superblock: the two 128-groups' f16 scales, then 8 x 16 nibble bytes in Q4_0 order, 4 pad bytes. A
@@ -53,7 +67,10 @@ inline void ar4_unpack(uint4 q, uint* w) {
 #endif
 // header uints per superblock and lane: W8 (d, dmin, 16 scales, 16 mins) or, for PER32, the 8 f32 block scales in
 // the layout of the GEMM's native Q8_0 form (kernels/gemm.cl QTYPE 8), which reads the decoded weights directly
-#if PER32
+#if PER32 && defined(NV16) && defined(W8_NV16)
+#define W8N16 1
+#define HSTR 16  // (the Q8_16 form: a scale per 16 values, d for values 0..15 of a 32-block, dmin for 16..31)
+#elif PER32
 #define HSTR 8
 #else
 #define HSTR 10
@@ -436,7 +453,10 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
     // 32-block (8 per half: low nibbles values 0..7 of the half, high 8..15). The per-32 form has one scale, so the two
     // halves' scales s0, s1 are folded as src/quants.h nvfp4_block32_w8 does, in the same integers: equal halves keep
     // their codes (d = s); else d = max / 8, the larger half's codes x 8, the other's round(|kv| 8 M_h / (M_big
-    // 2^(E_big - E_h))) half away from zero. Every path decodes through here, so prompt and generation agree.
+    // 2^(E_big - E_h))) half away from zero. The longer prompt chunks' paths decode through this fold (decode_w8,
+    // moe_rg); the per-tile expert kernels (decode_moe.cl moe_gateup_q / moe_down_q, built with -DMOE_Q: generation,
+    // short chunks, and every chunk's gate / up where decode + GEMM is off) read the halves exactly per 16 (NV16, below)
+    // since 2026-11-24, so those paths no longer use bit-identical weights (engine_moe.h's start line says which runs).
     const uchar* kv = (const uchar*)aux;
     int M[2], E[2];
 #pragma unroll
@@ -449,8 +469,16 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
     }
     const float s0 = ldexp((float)M[0], E[0] - 11), s1 = ldexp((float)M[1], E[1] - 11);
     const int big = s1 > s0 ? 1 : 0;
+#ifdef NV16
+    // (NV16: the codes as they are and each half's own scale, d for values 0..15, dmin for 16..31; moe_term multiplies
+    //  each half's DP4a sum by its scale. Exact per 16 as the file stores it: no fold, no rounding)
+    const bool same = true;
+    d = s0;
+    dmin = s1;
+#else
     const bool same = s0 == s1;
     d = same ? s0 : fmax(s0, s1) * 0.125f;
+#endif
     sc0 = sc1 = 1;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
@@ -737,9 +765,20 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
 #else
   const float qmax = 3.0f;
 #endif
+  // (Q5_K: every loop below unrolled, W8RQ_UNROLL, 2026-11-27, #101. The compiler kept its loops rolled (ocloc 26.40
+  //  bmg-g31: 17 branches against Q4_K's 7, 124 indirect register accesses against 83), so wv / fs / fm / am were
+  //  indexed at run time through the address register: a Pro B70's Q5_K decode_w8 7.26 ms a launch against Q4_K's
+  //  0.71. Unrolled: 0 indirect accesses, no spill on bmg / mtl / dg2 / tgllp. Q2_K and Q4_K as before: unrolled they
+  //  spill (8-16 registers) on several of those)
+#if QT == Q5_K
+#define W8RQ_UNROLL _Pragma("unroll")
+#else
+#define W8RQ_UNROLL
+#endif
   uint wv[8][8];
   float fs[16], fm[16], am[16];
   float D = 0.0f;
+  W8RQ_UNROLL
   for (int ib = 0; ib < 8; ++ib) {
     int sc0, sc1, mn0, mn1;
     float d, dmin;
@@ -747,14 +786,17 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
     fs[2 * ib] = d * sc0; fs[2 * ib + 1] = d * sc1;
     fm[2 * ib] = dmin * mn0; fm[2 * ib + 1] = dmin * mn1;
   }
+  W8RQ_UNROLL
   for (int h = 0; h < 16; ++h) {
     am[h] = fmax(fabs(fm[h]), fabs(fs[h] * qmax - fm[h]));
     D = fmax(D, am[h]);
   }
   D /= 127.0f * 127.0f;
   uint scw[4] = {0, 0, 0, 0};
+  W8RQ_UNROLL
   for (int ib = 0; ib < 8; ++ib) {
     float step[2];
+    W8RQ_UNROLL
     for (int hh = 0; hh < 2; ++hh) {
       const int h = 2 * ib + hh;
       const int sq = D > 0.0f ? clamp((int)ceil(am[h] / (127.0f * D) - 1e-4f), 1, 127) : 1;
@@ -762,10 +804,12 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
       step[hh] = D * sq;
     }
     __global uint* dst = wq + (((size_t)g * nsb + s) * 4 + ib / 2) * 16 * GL + (ib % 2) * 8 * GL + lane;
+    W8RQ_UNROLL
     for (int k = 0; k < 8; ++k) {
       const int h = 2 * ib + k / 4;
       const float inv = step[k / 4] > 0.0f ? 1.0f / step[k / 4] : 0.0f;
       uint o = 0;
+      W8RQ_UNROLL
       for (int b = 0; b < 4; ++b) {
         const float v = fs[h] * (float)((wv[ib][k] >> (8 * b)) & 0xFF) - fm[h];
         o |= (uint)(clamp(convert_int_rte(v * inv), -127, 127) & 0xFF) << (8 * b);
@@ -790,7 +834,10 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
     __global uint* dst = wq + (((size_t)g * nsb + s) * 4 + ib / 2) * 16 * GL + (ib % 2) * 8 * GL + lane;
 #pragma unroll
     for (int k = 0; k < 8; ++k) dst[k * GL] = w[k];
-#if PER32
+#if defined(W8N16)
+    hd[(2 * ib) * GL + lane] = as_uint(d);
+    hd[(2 * ib + 1) * GL + lane] = as_uint(dmin);
+#elif PER32
     hd[ib * GL + lane] = as_uint(d);
 #else
     const int b0 = 2 * ib, b1 = 2 * ib + 1;
@@ -1007,7 +1054,10 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
     __global uint* dst = wq + (((size_t)g * nsb + s) * 4 + ib / 2) * 16 * GL + (ib % 2) * 8 * GL + lane;
 #pragma unroll
     for (int k = 0; k < 8; ++k) dst[k * GL] = w[k];
-#if PER32
+#if defined(W8N16)
+    hd[(2 * ib) * GL + lane] = as_uint(d);
+    hd[(2 * ib + 1) * GL + lane] = as_uint(dmin);
+#elif PER32
     hd[ib * GL + lane] = as_uint(d);
 #else
     const int b0 = 2 * ib, b1 = 2 * ib + 1;
@@ -1386,7 +1436,10 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 #endif
 }
 
-#if VB_TYPE || defined(GRID_OFF)
+#if VB_TYPE || defined(GRID_OFF) || QT == Q4_K || QT == Q5_K
+// (Q4_K / Q5_K here for the one-token gemv_v only (tall Q5_K by default, ARC_GV_K4), 2026-11-26: not in VB_TYPE, so the experts' MOE_VB
+//  kernels and decode_w8_vb keep their forms for them; see vblock's Q4_K branch. gemv_mt_v builds for them too but
+//  has no mins term: the engine never takes it for these types, gemv_mt does their 2-8 tokens)
 // GEMVs that read the weights straight into registers (gemv_v: one token, gemv_mt_v: TB tokens): IQ4_XS, and Q6_K
 // for output heads. As gemv / gemv_mt, lane l handles 32-element block (l % 8) of superblock (sp + l / 8), the 16
 // lanes two contiguous superblocks; but each lane vector-loads its own bytes from global memory instead of the
@@ -1397,9 +1450,9 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 // memory): E4B IQ4_XS matrices 44-65 -> 67-70 GB/s, Q6_K output heads 66-67 -> 72 GB/s; Q4_K / Q5_K matrices were
 // as fast or faster with gemv (their decoding is cheap and every lane would reload the shared header), so they
 // stay there. Q4_0 (Google's QAT Gemma 4) in its regrouped GPU form: one 16-byte vector load per block.
-#if QT == IQ4_XS || QT == IQ4_NL || QT == MXFP4
+#if QT == IQ4_XS || QT == IQ4_NL || QT == MXFP4 || (QT == NVFP4 && NV16_ON)
 #define VB_TABLES 64
-#if QT == MXFP4
+#if QT == MXFP4 || QT == NVFP4  // (NVFP4: the same E2M1 values, kvalues_mxfp4)
 #define VB_TAB TAB_KFP4
 #else
 #define VB_TAB TAB_KVAL
@@ -1496,6 +1549,35 @@ inline void vblock(__global const uchar* p, int ib, __local const uint* kt, uint
   const int lsh = quarter >= 2 ? 4 : 0, hsh = 2 * quarter;
 #pragma unroll
   for (int k = 0; k < 8; ++k) w[k] = sub32_bytes(((L[k] >> lsh) & 0x0F0F0F0Fu) | (((H[k] >> hsh) & 0x03030303u) << 4));
+#elif QT == Q4_K || QT == Q5_K
+  // (2026-11-26: gemv_v for Q4_K / Q5_K; by default only tall Q5_K matrices on iGPUs without XMX, 7-13 % faster
+  //  there, engine.h gemv1_rows; ARC_GV_K4=1 every one. On the 125H gemv reads a Qwen3.5-4B's Q4_K gate at 66 GB/s
+  //  (Q6_K 67-68) and barely faster with the decode taken out (ARC_GV_PROBE=1): its reads, not the 6-bit scale unpack,
+  //  set its speed, and this form was 2-5 % slower for Q4_K.
+  //  decode32's values from the same bytes: d / dmin and the 12 scale bytes in one 16-byte load, get_scale_min_k4's
+  //  sc / mn from bytes j % 4 of the three scale words, the nibbles from qs (and Q5_K's fifth bit from qh), so the
+  //  same w, sc, mn, d, dmin and with gemv_v's mins term the same sums as gemv bit for bit)
+  const uint4 h = vload4(0, pu);
+  *d = f16(h.x & 0xFFFFu);
+  *dmin = f16(h.x >> 16);
+  {
+    const int sh8 = 8 * (ib & 3);
+    const uint b0 = (h.y >> sh8) & 0xFFu, b1 = (h.z >> sh8) & 0xFFu, b2 = (h.w >> sh8) & 0xFFu;
+    *sc0 = *sc1 = ib < 4 ? (int)(b0 & 63u) : (int)((b2 & 0xFu) | ((b0 >> 6) << 4));
+    *mn0 = *mn1 = ib < 4 ? (int)(b1 & 63u) : (int)((b2 >> 4) | ((b1 >> 6) << 4));
+  }
+  const uint8 q = vload8(0, (__global const uint*)(p + (QT == Q5_K ? 48 : 16) + 32 * (ib / 2)));
+  const int sh = 4 * (ib % 2);
+#if QT == Q5_K
+  const uint8 qh = vload8(0, pu + 4);
+#endif
+#pragma unroll
+  for (int k = 0; k < 8; ++k) {
+    w[k] = (q[k] >> sh) & 0x0F0F0F0Fu;
+#if QT == Q5_K
+    w[k] |= ((qh[k] >> ib) & 0x01010101u) << 4;
+#endif
+  }
 #elif QT == Q8_0
   const uint8 q = vload8(0, pu + 4 + 8 * ib);
   *d = f16(((__global const ushort*)p)[ib]);
@@ -1526,6 +1608,35 @@ inline void vblock(__global const uchar* p, int ib, __local const uint* kt, uint
     const uint bk = k == 0 ? q.x : k == 1 ? q.y : k == 2 ? q.z : q.w;
     w[k] = kt[bk & 15u] | kt[16 + ((bk >> 8) & 15u)] | kt[32 + ((bk >> 16) & 15u)] | kt[48 + ((bk >> 24) & 15u)];
     w[4 + k] = kt[(bk >> 4) & 15u] | kt[16 + ((bk >> 12) & 15u)] | kt[32 + ((bk >> 20) & 15u)] | kt[48 + (bk >> 28)];
+  }
+#elif QT == NVFP4 && NV16_ON
+  // (2026-11-24, #45: NVFP4 in the expert kernels exact per 16, as decode32's NV16 branch, the block read straight into
+  //  registers instead of a sub-group-staged window. The superblock's 16 UE4M3 scale bytes, then 16 code bytes per
+  //  32-block: 8 a half, the half's values 0..3 in the low nibbles of its bytes 0..3, 4..7 in bytes 4..7's, 8..11 in
+  //  bytes 0..3's high nibbles, 12..15 in bytes 4..7's (decode32's word order). The same int8 words and the same two
+  //  scales as decode32 under NV16 (d the values 0..15's, dmin 16..31's, moe_term multiplying each half's sum), so the
+  //  same terms bit for bit; the kernels' order of terms over the lanes is the MOE_VB one, as for every VB type)
+  const uint4 q = vload4(0, (__global const uint*)(p + 16 + 16 * ib));
+  float s[2];
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {  // (UE4M3 as decode32 reads it: 0 and 0x7F are 0)
+    const uint x = p[2 * ib + h];
+    const uint e = (x >> 3) & 15u, m = x & 7u;
+    const bool z = x == 0u || x == 0x7Fu;
+    const int M = z ? 0 : (e == 0u ? (int)m : 8 + (int)m), E = z || e == 0u ? 1 : (int)e;
+    s[h] = ldexp((float)M, E - 11);
+  }
+  *d = s[0];
+  *dmin = s[1];
+  *sc0 = *sc1 = 1;
+  *mn0 = *mn1 = 0;
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {
+    const uint lo = h ? q.z : q.x, hi = h ? q.w : q.y;
+    w[4 * h + 0] = kt[lo & 15u] | kt[16 + ((lo >> 8) & 15u)] | kt[32 + ((lo >> 16) & 15u)] | kt[48 + ((lo >> 24) & 15u)];
+    w[4 * h + 1] = kt[hi & 15u] | kt[16 + ((hi >> 8) & 15u)] | kt[32 + ((hi >> 16) & 15u)] | kt[48 + ((hi >> 24) & 15u)];
+    w[4 * h + 2] = kt[(lo >> 4) & 15u] | kt[16 + ((lo >> 12) & 15u)] | kt[32 + ((lo >> 20) & 15u)] | kt[48 + (lo >> 28)];
+    w[4 * h + 3] = kt[(hi >> 4) & 15u] | kt[16 + ((hi >> 12) & 15u)] | kt[32 + ((hi >> 20) & 15u)] | kt[48 + (hi >> 28)];
   }
 #elif QT == Q2_0
   const uint2 q = vload2(0, (__global const uint*)(p + 8 + 16 * (ib / 2) + 8 * (ib % 2)));
@@ -1699,7 +1810,10 @@ __kernel void decode_w8_vb(__global const uchar* raw, int N, int K, __global con
     __global uint* dst = wq + (((size_t)g * nsb + s) * 4 + ib / 2) * 16 * GL + (ib % 2) * 8 * GL + lane;
 #pragma unroll
     for (int k = 0; k < 8; ++k) dst[k * GL] = w[k];
-#if PER32
+#if defined(W8N16)
+    hd[(2 * ib) * GL + lane] = as_uint(d);
+    hd[(2 * ib + 1) * GL + lane] = as_uint(dmin);
+#elif PER32
     hd[ib * GL + lane] = as_uint(d);
 #else
     const int b0 = 2 * ib, b1 = 2 * ib + 1;
@@ -1751,9 +1865,16 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
     const int s = has ? sp + hs : sp;
     const uint8 a8 = has ? vload8(0, (__global const uint*)(aq + 32 * b)) : (uint8)0;
     const float sa = has ? asc[(size_t)b * M] : 0.0f;
+#if QT == Q4_K || QT == Q5_K  // (the mins' activation sums per 16, as gemv reads them)
+    const int bs0 = has ? (short)absum[(size_t)(2 * b) * M] : 0, bs1 = has ? (short)absum[(size_t)(2 * b + 1) * M] : 0;
+#endif
 #ifdef Q2F
     const uint8 r8 = has ? vload8(0, (__global const uint*)(aq + Q2_AQ + 32 * b)) : (uint8)0;
     const float sr = has ? asc[Q2_SC + (size_t)b * M] : 0.0f;
+#if QT == Q4_K || QT == Q5_K
+    const int rs0 = has ? (short)absum[Q2_AB + (size_t)(2 * b) * M] : 0;
+    const int rs1 = has ? (short)absum[Q2_AB + (size_t)(2 * b + 1) * M] : 0;
+#endif
 #endif
 #pragma unroll
     for (int r = 0; r < GROWS; ++r) {
@@ -1770,7 +1891,11 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
       hi += dot_4x8packed_ss_int(a8.s5, w[5]);
       hi += dot_4x8packed_ss_int(a8.s6, w[6]);
       hi += dot_4x8packed_ss_int(a8.s7, w[7]);
+#if QT == Q4_K || QT == Q5_K
+      acc[r] += sa * (d * (float)(sc0 * lo + sc1 * hi) - dmin * (float)(mn0 * bs0 + mn1 * bs1));
+#else
       acc[r] += sa * d * (float)(sc0 * lo + sc1 * hi);
+#endif
 #ifdef Q2F
       int lo2 = dot_4x8packed_ss_int(r8.s0, w[0]);
       lo2 += dot_4x8packed_ss_int(r8.s1, w[1]);
@@ -1780,7 +1905,11 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
       hi2 += dot_4x8packed_ss_int(r8.s5, w[5]);
       hi2 += dot_4x8packed_ss_int(r8.s6, w[6]);
       hi2 += dot_4x8packed_ss_int(r8.s7, w[7]);
+#if QT == Q4_K || QT == Q5_K
+      acc2[r] += sr * (d * (float)(sc0 * lo2 + sc1 * hi2) - dmin * (float)(mn0 * rs0 + mn1 * rs1));
+#else
       acc2[r] += sr * d * (float)(sc0 * lo2 + sc1 * hi2);
+#endif
 #endif
     }
   }

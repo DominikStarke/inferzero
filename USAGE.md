@@ -165,7 +165,7 @@ zero-server version -Check      # this package's version, and whether a newer on
 zero-server start -Model 27b -Ctx 65536 -DryRun   # check the options, print the serverz.exe command and the memory estimate
 zero-server save-preset -Preset long -Model 27b -Ctx 65536 -Npu on   # save options under a name
 zero-server start -Preset long  # start with them (an option given here wins over the preset's)
-zero-server start -Model 27b -Drafter off   # speculative decoding: auto, mtp, dflash, off, or a DFlash2 folder
+zero-server start -Model 27b -Drafter off   # speculative decoding: auto, mtp, dflash, dspark, off, a DFlash2 folder or a DSpark .gguf
 zero-server start -Model 27b -Port 8091     # another port (default 8090; also --port 8091, --port=8091)
 zero-server start -Model 27b -Host 0.0.0.0  # reachable from other computers (default 127.0.0.1, this PC only; also
                                             # --host 0.0.0.0, --host=0.0.0.0, -ListenHost); open it by IP address
@@ -265,6 +265,17 @@ server like another model does. On the command line: `--draft auto|mtp|dflash` (
 use: `-df` for code, `-nodf` for Indonesian and other prose (the drafter was trained mostly on English text and
 code), the default (both) when the text is mixed. Speeds of each variant:
 [docs/before-after.md, "Where it stands"](docs/before-after.md#where-it-stands).
+
+**DSpark drafter (Inkling 2, `--dspark FILE`).** Inkling 2 drafts with its own DSpark drafter, a separate file:
+unsloth's `dspark-Inkling-2-Mini-Q8_0.gguf` (`powershell -File scripts\hf-get.ps1 unsloth/Inkling-2-Mini-GGUF
+dspark-Inkling-2-Mini-Q8_0.gguf`). It drafts answers at temperature 0 only; the text is the same as without it. The
+launchers find it themselves: next to the model, in any snapshot folder of the model's Hugging Face repository
+(unsloth's drafter came in another commit than the model), or another repository's drafter for the same model (so
+bartowski's file gets unsloth's drafter). `zero-server start` passes it to the server for an Inkling 2 model the way
+it passes `--mtp` for a model with an MTP block; `-Drafter off` (or `-DSpark off`, `-NoMtp`) starts without it,
+`-DSpark <file>` (or `-Drafter <file>`) gives another file. The launcher window shows it as Drafting: Off / DSpark;
+`./zero-launcher.sh --model <Inkling .gguf>` on Linux finds it the same way (`--dspark off` / `--dspark FILE`).
+Other models never get it.
 
 **Gemma 4 runs in its accurate mode** (float attention; the 26B and 12B with two int8 passes per matmul, E4B with
 one: [docs/architecture.md, "How it works"](docs/architecture.md#how-it-works), its KL under "Validation"). Conversations saved by an older
@@ -632,6 +643,104 @@ r = client.chat.completions.create(model="qwen3.8-27b", messages=[{"role": "user
 print(r.choices[0].message.content)
 ```
 
+### Using it from other machines
+
+(`--no-webui` and the 403 texts below are in `main` and come with the release after 2026.11.27.03.)
+
+inferzero is a local app: by default `serverz` answers only this computer (127.0.0.1). To use it from other machines,
+pick one of these setups. inferzero itself has no API key and no HTTPS. Where those are needed, a reverse proxy in
+front does them, and its own updates keep them secure.
+
+| Setup | How | Use it for |
+|---|---|---|
+| **This computer only** (the default) | nothing to set | one user, the web UI, Pi |
+| **Your own network, by IP address** | `zero-server start -Host 0.0.0.0` (or `serverz --host 0.0.0.0`); open `http://<this PC's IP>:8090/` | a home or office network you trust. Anyone on it can use the model, and nothing is encrypted |
+| **Behind a reverse proxy** (nginx, Caddy) | `serverz` on 127.0.0.1 with `--no-webui`; the proxy does HTTPS, the key and the host names | other machines by name, over a network you don't fully trust, or the internet |
+| **A load balancer** over several inferzero machines | each machine `serverz --host 0.0.0.0 --no-webui`; the proxy spreads the requests | more users than one GPU serves |
+| **The web UI over the internet** | Cloudflare Tunnel with a password ([docs/remote-access.md](docs/remote-access.md)) | your own web UI from your phone or another place |
+
+**`--no-webui`** (`INFERZERO_NO_WEBUI=1`; the launchers' option "API only (no web UI)", `zero-server -NoWebui`,
+`zero-launcher.sh --no-webui`) serves only the model API:
+`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages` (and `/count_tokens`), `/v1/embeddings`,
+`/v1/models`, `/v1/audio/transcriptions` / `translations`, `/health` and `/props`. Everything else answers 404, from this
+computer too: the web UI, its files, projects, memory, MCP servers, the tools, saved sessions, slots, remote access,
+`/metrics`, `/tokenize` and Ollama's `/api/*`. Requests can't refer to files saved on the server. Tool calls go back to
+the client, as always. The start line says "API only: /v1/*, /health, /props (--no-webui)". Use it whenever a proxy
+is in front.
+
+**Why `--no-webui` matters behind a proxy on the same machine:** the proxy connects from 127.0.0.1, so `serverz` sees
+its requests as "this computer". Without `--no-webui`, a proxy that forwards more than `/v1` would give the network
+what only this computer may use: the terminal tool, your projects' files, memory. With `--no-webui` those don't exist.
+
+**What `serverz` accepts from a proxy** (it refuses everything else with 403, and the message says why):
+- `Host: 127.0.0.1`, or the IP address it was started on with `--host`, not a DNS name. A name could be another
+  site's that points at this machine (DNS rebinding), so it's refused;
+- no forwarding headers: `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Forwarded-Host` / `-Proto` and Cloudflare's.
+  They mark a request that came from elsewhere, which only the password-protected Cloudflare Tunnel may send.
+
+**nginx in front of one `serverz`** on the same machine, with HTTPS and a key:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name ai.example.lan;
+    ssl_certificate     /etc/ssl/ai.crt;
+    ssl_certificate_key /etc/ssl/ai.key;
+    location = /health { proxy_pass http://127.0.0.1:8090; proxy_set_header Host 127.0.0.1; }
+    location /v1/ {
+        if ($http_authorization != "Bearer <your key>") { return 401; }
+        proxy_pass http://127.0.0.1:8090;
+        proxy_set_header Host 127.0.0.1;
+        proxy_buffering off;          # answers stream
+        proxy_read_timeout 600s;      # long prompts
+    }
+}
+```
+
+**Caddy, the same:**
+
+```
+ai.example.lan {
+    @nokey not header Authorization "Bearer <your key>"
+    respond @nokey 401
+    reverse_proxy /v1/* 127.0.0.1:8090 {
+        header_up Host 127.0.0.1
+        header_up -X-Forwarded-For
+        header_up -X-Forwarded-Proto
+        header_up -X-Forwarded-Host
+        flush_interval -1
+    }
+}
+```
+
+Caddy adds forwarding headers by default, so the `header_up -...` lines remove them.
+
+**A load balancer over several machines** (nginx; each machine runs `serverz --host 0.0.0.0 --no-webui`):
+
+```nginx
+upstream inferzero {
+    hash $http_x_conversation_id consistent;   # or ip_hash: one conversation stays on one machine
+    server 192.168.1.20:8090;
+    server 192.168.1.21:8090;
+}
+server {
+    listen 443 ssl;
+    # ... certificates as above ...
+    location /v1/ {
+        if ($http_authorization != "Bearer <your key>") { return 401; }
+        proxy_pass http://inferzero;
+        proxy_set_header Host $upstream_addr;  # the machine's IP: what serverz --host accepts
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+    }
+}
+```
+
+- **Keep a conversation on one machine** (`hash` on a conversation id your client sends, or `ip_hash`). Each machine
+  keeps its own prompt cache, so a conversation that moves re-reads its whole prompt, which is slow on long chats.
+- **Don't add `X-Forwarded-For` or `X-Real-IP`.** Many load-balancer examples do, and `serverz` refuses them.
+- **Run the same model** on every machine, under the same name, so any of them can answer any request.
+
 ## 5. Context size, and when a conversation gets long
 
 Each model uses the largest context that fits the GPU memory currently available (set in Intel Graphics Software,
@@ -728,6 +837,7 @@ Only the `zero-pi` / `zero-server` shortcut commands store the folder location; 
 | Flash Next does not read images | Its image projector is not in the model's folder: `hf download bartowski/Qwen3.8-Flash-Next-GGUF mmproj-Qwen3.8-Flash-Next-f16.gguf`, copied next to the model (or its package in `%USERPROFILE%\.inferzero\zero\models\<name>\`). |
 | A MoE model stops at once: "unsupported expert tensor ... the experts run in a quantized type only" | The GGUF's experts are BF16 or another float type, which the expert paths do not run. Use a quantized file of the model (Q8_0 is close to the unquantized one). The check runs before the expert file is written, so no disk is used. |
 | "h8.cl needs rot.cl in front of it: ... rebuild both" | `bin\runz.exe` / `bin\serverz.exe` are older than `zero\kernels`: rebuild both (section 9), or unpack a whole package. |
+| Linux: an image, audio or video file fails ("cannot decode image: ... (Linux decodes images with ffmpeg: apt install ffmpeg)") | On Linux the server decodes images, audio and video with `ffmpeg`. Install it (`sudo apt install ffmpeg`, `sudo dnf install ffmpeg`). The Docker image includes it since 2026-11-27 (#104): rebuild the image from `docker/`. Windows doesn't need it. |
 | "Model file ... not found" | The model has not been downloaded to the Hugging Face cache yet (see [docs/install.md, section 6](docs/install.md#6-download-models)). |
 | Models in another folder or drive (`zero-server list` finds none) | Add the folder: `zero-server model-dirs -Add D:\ai\models`, or in the launcher window **More > Model folders...** (on Linux `./zero-launcher.sh --add-model-dir /path`). `zero-server model-dirs` lists them, `-Remove D` takes one out. They are kept one per line in `%USERPROFILE%\.inferzero\model-dirs.txt` (or `ARC_MODEL_DIRS`, `;`-separated), e.g. `D:\models` (a Hugging Face cache layout `models--...`, or `.gguf` files directly in that folder). The Hugging Face cache on C: is still searched first, so a model kept in both places loads from there. A plain folder of `.gguf` files (a copied model, e.g. `hub\agentionai-Qwen3.8-27B-AP-GGUF\`) is found one level deep in the Hugging Face cache and in those folders too. A model that is in several places (the same file name and size, such as a backup on another drive, or the GGUF an inferzero package was made from) is listed once: the package, else the Hugging Face cache, else the C: copy. If that drive is removed, its models disappear from the list until the drive is connected again. |
 | Pi stops with a context error | Type `/compact` in Pi, or start a new session. |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Linux package: dist/inferzero-<version>-linux-x64.tar.gz, the Linux side of scripts/make-package.ps1. Unpacked
-# anywhere, ./zero-launcher.sh runs without a compiler: bin/ holds runz, serverz, mgpu_probe, ref_forward, gpu_bench and xw_peak built by ./build.sh,
+# anywhere, ./zero-launcher.sh runs without a compiler: bin/ holds runz, serverz, mgpu_probe, ref_forward, gpu_bench, xw_peak and gemm_check built by ./build.sh,
 # bin/PREBUILT.txt says so. It holds every file git tracks but the .py ones (the sources too, so ./build.sh still builds), nothing
 # untracked (no recordings, reports or models).
 #   scripts/make-package-linux.sh                       build, then the archive
@@ -23,7 +23,7 @@ done
 if [ -n "$release" ] && ! [[ "$release" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]]; then
   echo "--release: yyyy.MM.dd.NN with two digits for NN, e.g. 2026.11.14.13 (got $release)" >&2; exit 2
 fi
-progs=(runz serverz mgpu_probe ref_forward gpu_bench xw_peak)  # (xw_peak: gpu_sweep.sh's phase X, 2026-11-21)
+progs=(runz serverz mgpu_probe ref_forward gpu_bench xw_peak gemm_check)  # (xw_peak: gpu_sweep.sh's phase X, 2026-11-21; gemm_check: the contributor kit's check of the GEMM layer, 2026-12-01)
 [ $build -eq 1 ] && ./build.sh "${progs[@]}"
 commit=$(git rev-parse --short HEAD)
 dirty=""; [ -n "$(git status --porcelain --untracked-files=no)" ] && dirty="-dirty"
@@ -48,7 +48,9 @@ for p in "${progs[@]}"; do
   [ -x "bin/$p" ] || { echo "bin/$p is missing: build it (or run without --no-build)" >&2; exit 1; }
   cp -p "bin/$p" "$stage/bin/"
 done
-chmod +x "$stage/build.sh" "$stage/zero-launcher.sh" "$stage/scripts/make-package-linux.sh"
+# (every shell script runnable, bench/gpu_guard.sh and bench/contrib_kit.sh among them: a checkout on /mnt/c has no
+#  git file modes for cp -p to keep, 2026-11-28)
+find "$stage" -name '*.sh' -type f -exec chmod +x {} +
 printf 'inferzero %s (built %s, commit %s, %s)\nThe programs in this folder are built: ./zero-launcher.sh runs them (./build.sh builds them from the sources instead).\n' \
   "$version" "$(date '+%Y-%m-%d %H:%M')" "$commit" "$("${CXX:-g++}" --version | head -1)" > "$stage/bin/PREBUILT.txt"
 # (owned by root in the archive, not the builder's uid: unpacked by root into /opt, the files must not belong to
