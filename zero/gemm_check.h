@@ -560,6 +560,8 @@
     std::vector<float> asc;
     int B = 32;  // (the activations' scale block)
     std::vector<float> tok;  // (H8R: the per-token scales)
+    std::vector<int8_t> aq2;  // (ARC_H8_Q2: the residual plane and its per-token scales)
+    std::vector<float> tok2;
     std::vector<float> colsc;
     if (h8) {
       if (!h8_row()) { r.status = "ran"; r.ref = "none (H8 per-256, ARC_H8_SB)"; gc_keep(resident, got); return; }
@@ -571,6 +573,14 @@
       aq = gc_read<int8_t>(h8_aq_, (size_t)Mp * Kp);
       tok = gc_read<float>(h8_asc_, (size_t)Mp);
       r.ref = "H8R int8 x int8";
+      // (ARC_H8_Q2: the GEMM's second pass adds the residual plane times its own per-token scales, engine_h8.h h8_matmul;
+      //  the reference takes both planes. Before 2026-12-02 it took the first alone, and every H8R row FAILed by about the
+      //  residual's size while end_to_end showed the two planes closer to f32: 780 rows on the 4B, a reference's gap)
+      if (h8_q2()) {
+        aq2 = gc_read<int8_t>(h8_aq2_, (size_t)Mp * Kp);
+        tok2 = gc_read<float>(h8_asc2_, (size_t)Mp);
+        r.ref = "H8R int8 x int8, two planes";
+      }
     } else {
       aq = gc_read<int8_t>(aq_, (size_t)Mp * Kp);
       B = a32 ? 32 : 256;
@@ -641,6 +651,11 @@
           int64_t is = 0;
           for (int k = 0; k < Kp; ++k) is += (int64_t)wref[ci * Kp + k] * aq[(size_t)m * Kp + k];
           s = (double)is * colsc[ci] * tok[m];
+          if (!aq2.empty()) {
+            int64_t is2 = 0;
+            for (int k = 0; k < Kp; ++k) is2 += (int64_t)wref[ci * Kp + k] * aq2[(size_t)m * Kp + k];
+            s += (double)is2 * colsc[ci] * tok2[m];
+          }
         } else {
           for (int k = 0; k < Kp; ++k)
             s += wref[ci * Kp + k] * ((double)aq[(size_t)m * Kp + k] * asc[(size_t)(k / B) * Mp + m]);
