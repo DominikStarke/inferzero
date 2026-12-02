@@ -1106,6 +1106,15 @@ run_server() {
       { [ "${API_ONLY:-0}" = 1 ] || extra_has --no-webui; } && api=1
       say ""
       if [ $api = 1 ]; then say "ready: API only at ${url}v1  (Ctrl+C stops the server)"; else say "ready: $url  (Ctrl+C stops the server)"; fi
+      # (the decoded W8 copies kept for faster prompts, /health's w8_resident_bytes: said here too, the summary of the
+      #  start, so the RAM they take on an iGPU is never read as a leak; the user, 2026-12-02)
+      local hj w8b w8in
+      hj=$(curl -s --noproxy '*' --max-time 2 "${url}health" 2>/dev/null)
+      w8b=$(printf '%s' "$hj" | sed -n 's/.*"w8_resident_bytes": *\([0-9.e+]*\).*/\1/p')
+      w8in=$(printf '%s' "$hj" | sed -n 's/.*"w8_in": *"\([a-z-]*\)".*/\1/p')
+      if [ -n "$w8b" ] && awk -v b="$w8b" 'BEGIN { exit !(b + 0 > 0) }'; then
+        say "$(awk -v b="$w8b" -v w="$w8in" 'BEGIN { printf "uses %.1f GiB of %s to make prompts faster (decoded weights kept; not a leak; --budget 0 after -- frees it)", b / 1073741824, (w == "system-ram" ? "RAM" : "GPU memory") }')"
+      fi
       if [ "$NO_BROWSER" != 1 ] && [ $api = 0 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v xdg-open >/dev/null; then
         # (a session of its own: Ctrl+C or a closed terminal must not take the browser with it)
         setsid xdg-open "$url" >/dev/null 2>&1 < /dev/null &

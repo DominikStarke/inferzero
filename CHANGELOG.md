@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-03 (unreleased): resident decoded weights as large as memory allows, and always said
+
+- **runz keeps the decoded weights resident where they fit, as the server does.** Without `--budget` it no longer
+  stops at a fixed 9 GB: where the model, its decoded copy and the run's context fit the GPU, every layer's copy stays
+  resident. The 9B on the laptop: a 512-token prompt 295 -> 495 tok/s (4K the same, 467), with 6.6 GiB more of the
+  GPU's share (system RAM on an iGPU). Logits bit for bit. `--budget N` works as before; `--budget 0` decodes just in
+  time.
+- **No 16 GiB ceiling on iGPUs with a large share.** The decoded copy of a just-in-time model's first layers (iGPUs with
+  16-lane XMX and a GPU share of 64 GiB or more, as on discrete cards) now takes the room the context leaves, as on a
+  card; 16 GiB was the one size measured, not a limit found.
+- **Always said where it lives:** runz and the server name the GiB at start, in system RAM or GPU memory, "for faster
+  prompts", "not a leak", and how to free it (the partial copy's line too); `/health` gives `w8_resident_bytes` and
+  `w8_in`, `/props` `memory.w8_resident` and `memory.integrated`; the Windows launcher's running-server panel,
+  `zero-server doctor` and the Linux launcher's "ready" line show it; the speed / auto option text and `--budget`'s
+  cost name the RAM.
+
 ## 2026-12-02 (unreleased): no command lists on Iris Xe / UHD
 
 - **The contributor kit no longer tries `ARC_BATCH=64` on Iris Xe and UHD iGPUs (Xe-LP), and the launchers no longer

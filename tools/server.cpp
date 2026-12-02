@@ -386,7 +386,15 @@ class Server {
   }
   void handle(const HttpRequest& rq, HttpResponse& rs) {
     if (rq.method == "GET" && (rq.path == "/" || rq.path == "/index.html")) return serve_ui(rs);
-    if (rq.path == "/health") return rs.send(200, "application/json", "{\"status\":\"ok\"}");
+    if (rq.path == "/health") {
+      // (with the memory the decoded W8 copies keep, so a monitor sees it as the start line says it: a speed choice,
+      //  system RAM on an iGPU; follow-up of item 3 C, 2026-12-03)
+      Json h = Json::object();
+      h.set("status", "ok");
+      h.set("w8_resident_bytes", eng_.w8_resident_bytes() + eng_.w8_partial_bytes());
+      h.set("w8_in", zrt::integrated() ? "system-ram" : "gpu-memory");
+      return rs.send(200, "application/json", h.dump());
+    }
     if (rq.path == "/v1/models" || rq.path == "/models") {
       Json m = Json::object();
       m.set("id", model_id_);
@@ -464,6 +472,10 @@ class Server {
         mem.set("buffers", mp.buffers);
         mem.set("context", mp.context);
         mem.set("encoders", (double)(eng_.gpu_bytes - eng_.loaded_bytes()));
+        // (the decoded W8 copies, part of "weights": every layer matrix's, or the partial ones of a just-in-time model;
+        //  system RAM on an iGPU. The launchers and the web UI can say it, as the start line does)
+        mem.set("w8_resident", eng_.w8_resident_bytes() + eng_.w8_partial_bytes());
+        mem.set("integrated", zrt::integrated());
         r.set("memory", mem);
       }
       {

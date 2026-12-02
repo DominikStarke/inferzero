@@ -1116,6 +1116,10 @@ switch ($Action) {
     if ($run) {
       $pr = $null; try { $pr = Invoke-RestMethod "$base/props" -TimeoutSec 3 } catch {}
       $mt = if ($pr -and $pr.memory) { ", GPU memory {0:N1} of {1:N1} GiB" -f ($pr.memory.total / 1GB), ($pr.memory.device / 1GB) } else { "" }
+      # (the decoded W8 copies kept for faster prompts, /props memory.w8_resident: on an iGPU that is system RAM)
+      if ($pr -and $pr.memory -and $pr.memory.w8_resident -and [double]$pr.memory.w8_resident -gt 0) {
+        $mt += "; {0:N1} GiB of it decoded weights kept in {1} for faster prompts, not a leak (serverz --budget 0 frees it)" -f ([double]$pr.memory.w8_resident / 1GB), $(if ($pr.memory.integrated) { "system RAM" } else { "GPU memory" })
+      }
       Add-Check "server" "ok" "running on $base, model $run$(if ($pr) { ", context $($pr.n_ctx)" })$mt"
       if ($pr -and $pr.driver_warning) { Add-Check "driver" "FAIL" $pr.driver_warning }  # (the server's own check, 2026-11-20)
     } else {

@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, runz's resident W8 without the fixed 9 GB budget; no 16 GiB partial-W8 ceiling** (follow-up of item 3
+  C; `zero/runz.cpp`: without `--budget`, a dry probe with every layer's decoded copy resident at the run's own context,
+  taken where it fits the GPU less the driver's part, else the engine's default as before; `zero/engine_load.h`
+  `w8_part_auto`: the 16 GiB cap on 16-lane iGPUs with a 64+ GiB share removed). Laptop (Core Ultra 5 125H, 20.4 GiB
+  share), Qwen3.5 9B UD-Q4_K_XL, runz `--bench-pp N --n 0`, A = `--budget 9` (the old default: 5.71 GiB file + 6.61
+  GiB copy over 9 GB, so just in time), B = the new default (resident), A B B A, each through gpu_guard:
+  - pp512: 290.8 / 491.2 / 498.5 / 299.2 tok/s: **295 -> 495 (+68 %)**;
+  - pp4096: 445.1 / 467.0 / 466.3 / 489.0: 467 -> 467 (the same within noise);
+  - GPU buffers 6.63 -> 12.72 GiB: **+6.1 GiB of the share, system RAM on this iGPU** (said at start: "W8 resident for
+    faster prompts: 6.61 GiB of system RAM (the GPU's share) ... (a speed choice, not a leak; --budget 0 ...)").
+
+  Logits bit for bit: the 9B's `--dump-logits` over a 12,000-character prompt and 16 steps, just in time and resident,
+  the same SHA-256 (8E21341E88A94A3C). serverz unchanged in what it loads (its plan already had no ceiling since item 3
+  C); `/health` now `{"status":"ok","w8_resident_bytes":7092273032,"w8_in":"system-ram"}` for the 9B. The 16 GiB
+  partial-W8 ceiling only applied to iGPUs with 16-lane XMX and a 64+ GiB share (B390 class): not measurable here; such
+  a machine now keeps as much as the room after the context (more prompt speed, more RAM, said at start).
+
 - **2026-12-02, `attn_fa` at 2 q heads a sub-group on Xe-LPG iGPUs** (`zero/xe2/engine_xe2.h` `xe2_fa_gq_cap`: 2 where
   `zrt::xe_lpg()` without XMX, else 4; `zero/engine_setup.h` `fa_gq()` for `k_attn_`, its launch and the QSA forms;
   `ARC_ATTN_FA_GQ=n` the cap on any GPU). Flash Next's precise mode (QSA) takes `attn_fa`.

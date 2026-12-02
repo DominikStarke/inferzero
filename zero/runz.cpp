@@ -638,12 +638,14 @@ static int run_main(int argc, char** argv) {
             "engine:\n"
             "  --ctx N               context (default: what the prompt needs)     --chunk N   prompt tokens per step\n"
             "  --feed-step N         feed the prompt in calls of N tokens (tests resuming mid-prompt)\n"
-            "  --budget GB           keep decoded weights resident when the model and them fit in GB (default 9; Alchemist\n"
-            "                        cards (A770, A750, A580) without --budget: decoded just in time, for the Arc 140T\n"
-            "                        preset); above it they are decoded just in time, and on discrete cards the layers\n"
-            "                        loaded first keep a resident copy in the room the context leaves (iGPUs with 16-lane\n"
-            "                        XMX and a GPU share of 64 GiB or more: up to 16 GiB; ARC_W8_PARTIAL_GB=0: off, a\n"
-            "                        number: that many GB; on other iGPUs only a number works)\n"
+            "  --budget GB           keep decoded weights resident when the model and them fit in GB. Default: as the\n"
+            "                        server, resident when they fit the GPU with the context (system RAM on an iGPU: the\n"
+            "                        start line says how much), else within 9 GB; Alchemist cards (A770, A750, A580)\n"
+            "                        without --budget: decoded just in time, for the Arc 140T preset. Above it they are\n"
+            "                        decoded just in time, and on discrete cards (and iGPUs with 16-lane XMX and a GPU\n"
+            "                        share of 64 GiB or more) the layers loaded first keep a resident copy in the room the\n"
+            "                        context leaves (ARC_W8_PARTIAL_GB=0: off, a number: that many GB; on other iGPUs only\n"
+            "                        a number works). --budget 0: just in time\n"
             "  --gpus N              the model split over N GPUs (Qwen3.5 / 3.6 / 3.8, the 35B-A3B, Flash Next,\n"
             "                        DeepSeek-V4.1): the prompt or --bench-pp, then greedy generation (ARC_TP_SIM=1: N\n"
             "                        shards on GPU 0, to test the split)\n"
@@ -937,7 +939,24 @@ static int run_main(int argc, char** argv) {
   // (--bench-batch on one GPU: the engine sized for its slots at load, as the split model's above, so forward_batch's
   //  rows are not capped at 1 + drafts; add_slots below then finds them made. hibagus, #48, 2026-11-22)
   if (bench_batch > 1) eo.slots = std::min(bench_batch, Engine::kMaxSlots);
+  // (no --budget: the server's first form, every layer matrix's decoded copy resident, where it fits the GPU with this
+  //  run's context and buffers (a dry probe, as --ctx auto's); else the engine's default budget as before. The fixed
+  //  9 GB budget left the 9B (5.71 GiB file + 6.61 GiB copy) just in time in runz while serverz kept it resident:
+  //  jac2424's runz numbers were not the server's. Follow-up of item 3 C, the user, 2026-12-02: "the resident can be
+  //  set as big as memory allow". The copy is decode_w8's, the same as just in time: logits bit for bit)
+  if (!eo.w8_budget_set && !eo.dry) {
+    EngineOptions e2 = eo;
+    e2.dry = true;
+    e2.w8_budget_gb = 1e9;
+    Engine probe(model, e2);
+    const double room = (double)probe.device_mem() - Engine::driver_slack();
+    if (probe.w8_resident_bytes() > 0 && probe.device_mem() > 0 && (double)probe.gpu_bytes <= room) eo.w8_budget_gb = 1e9;
+  }
   Engine eng(model, eo);
+  if (const double w8b = eng.w8_resident_bytes(); w8b > 0)
+    zlog::eprintf("inferzero: W8 resident for faster prompts: %.2f GiB of %s hold the decoded weights (a speed choice, not "
+                  "a leak; --budget 0 decodes them just in time)\n",
+                  w8b / 1073741824.0, zrt::integrated() ? "system RAM (the GPU's share)" : "GPU memory");
   // (the logits that are tokens: Inkling 2's head has rows past its vocabulary, -inf; ref_forward writes the vocabulary)
   const size_t VK = eng.hp.inkling ? (size_t)eng.ink_vocab() : (size_t)eng.hp.n_vocab;
   // (every position's logits are read after the prompt: no 8-token passes, see Engine::keep_rows; a reference of

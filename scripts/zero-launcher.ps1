@@ -1292,6 +1292,11 @@ function Update-Status {
       $L.Add(("  context (KV)           {0,12}" -f (GiB $mem.context)))
       $L.Add(("  MTP / drafter          {0,12}" -f (GiB $mem.mtp)))
       $L.Add(("  working buffers        {0,12}" -f (GiB $mem.buffers)))
+      # (/props memory.w8_resident, part of the weights: the decoded copies kept for faster prompts, said plainly so
+      #  the RAM they take on an iGPU is never read as a leak; the user, 2026-12-02)
+      if ($mem.w8_resident -and [double]$mem.w8_resident -gt 0) {
+        $L.Add(("  (of the weights: {0} decoded copies in {1}, kept to make prompts faster, not a leak)" -f (GiB $mem.w8_resident), $(if ($mem.integrated) { "system RAM" } else { "GPU memory" })))
+      }
       $L.Add(("  encoders (loaded)      {0,12}" -f (GiB $mem.encoders)))
     }
     $L.Add("")

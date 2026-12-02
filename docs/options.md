@@ -76,14 +76,14 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **What it does:** Keep the decoded weights on the card up to this many GiB, instead of decoding them for every prompt chunk.
 - **Default:** the card's free memory, by the model.
 - **Best for:** b-series, alchemist, dense.
-- **Cost:** the given GiB of VRAM.
+- **Cost:** the given GiB of VRAM (system RAM on an iGPU).
 - **Output:** the same, bit for bit.
 - **Measured:** a split 27B: the 512-token prompt 1,028 -> 1,481 tok/s, but the 4K prompt slower (manoreken2, #4).
 - **More:** [docs/multi-gpu.md](multi-gpu.md), stable.
 
 ## Speed (on) or context (off) (`--fit speed`)
 
-- **What it does:** What --ctx auto puts first when the GPU's memory is short. Auto (the default): the faster form (the decoded weights resident, every weight on the GPU) when it leaves at least 75 % of the most context any form gives. Speed: the faster form whenever it fits. Context: the most context, the faster form only where it gives as much; on an integrated GPU part of the weights in host memory for more context (serverz --fit weights: on a discrete card too, over PCIe).
+- **What it does:** What --ctx auto puts first when the GPU's memory is short. Auto (the default): the faster form (the decoded weights resident, every weight on the GPU) when it leaves at least 75 % of the most context any form gives. Speed: the faster form whenever it fits. Context: the most context, the faster form only where it gives as much; on an integrated GPU part of the weights in host memory for more context (serverz --fit weights: on a discrete card too, over PCIe). Speed and Auto keep the decoded weights resident where they fit: about 0.7 GiB per billion parameters beside the model, in system RAM on an integrated GPU (the start line and the launchers say how much).
 - **Default:** auto: the faster form when it leaves at least 75 % of the most context.
 - **Best for:** igpu-xe-lpg, igpu-xe2, igpu-140t, b-series, alchemist, dense.
 - **Cost:** speed: less context where memory is short; context: short prompts slower there.

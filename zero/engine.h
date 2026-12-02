@@ -872,9 +872,13 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     plat::trim_working_set();
     clFinish(cl_.queue);
     load_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // (said with where it lives and why, as the server's line for a fully resident copy: a large copy on an iGPU is
+    //  the system's RAM, never silent, the user, 2026-12-02: "user must be aware of this")
     if (w8_part_n_ > 0)
-      zlog::eprintf("inferzero: %d layer matrices keep their decoded W8 copy resident (%.2f GiB, ARC_W8_PARTIAL_GB); the "
-                    "rest are decoded just in time\n", w8_part_n_, w8_part_bytes_ / 1073741824.0);
+      zlog::eprintf("inferzero: W8 resident for faster prompts: %d layer matrices keep their decoded copy, %.2f GiB of %s "
+                    "(a speed choice, not a leak; ARC_W8_PARTIAL_GB=0 frees it); the rest are decoded just in time\n",
+                    w8_part_n_, w8_part_bytes_ / 1073741824.0,
+                    zrt::integrated() ? "system RAM (the GPU's share)" : "GPU memory");
     reset();
   }
 

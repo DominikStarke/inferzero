@@ -256,9 +256,9 @@
     //  2026-11-16)
     if (!w8_part_auto_env() || opt.dry || opt.no_weights || w8_resident || tp_on() || hp.moe || p140_ || opt.w8_budget_gb <= 0) return;
     const double GiB = 1073741824.0;
-    // (an iGPU with 16-lane XMX and a GPU share of 64 GiB or more, 2026-11-17: at most 16 GiB resident. Panther Lake's
-    //  B390 with 128 GB of RAM (a 114.5 GiB share), the 27B's 4K prompt 540-552 -> 583-592 tok/s with 16 GB (gee456,
-    //  issue #1). The 140T's 64 GB machine (a ~32 GiB share) stays out, as do iGPUs without XMX)
+    // (an iGPU with 16-lane XMX and a GPU share of 64 GiB or more, 2026-11-17. Panther Lake's B390 with 128 GB of RAM
+    //  (a 114.5 GiB share), the 27B's 4K prompt 540-552 -> 583-592 tok/s with 16 GB resident (gee456, issue #1). The
+    //  140T's 64 GB machine (a ~32 GiB share) stays out, as do iGPUs without XMX)
     const bool big_igpu = zrt::integrated() && cl_.xmx && !cl_.sg8 && xmx_ && (double)device_mem() >= 64.0 * GiB;
     if (zrt::integrated() && !big_igpu) {
       if (getenv("ARC_W8_PARTIAL_GB"))  // (asked for: say why not; the default is quiet)
@@ -280,7 +280,9 @@
                     "is taken from the first\n", mine / GiB, (double)gpu_bytes / GiB);
     double room = (double)device_mem() - driver_slack() - used - 0.5 * GiB -
                   (double)snapshot_bytes() * 1.5 * std::max(opt.slots, 1) - (double)opt.stream_reserve;
-    if (big_igpu) room = std::min(room, 16.0 * GiB);  // (what was measured; the rest stays the system's RAM)
+    // (no ceiling of its own on a big iGPU since 2026-12-03: it was 16 GiB, the one size measured (gee456's B390, issue
+    //  #1), not a limit found; the room left after the context is the limit as on a discrete card, the user: "the
+    //  resident can be set as big as memory allow", and the start line says how much it took (engine.h))
     const double room0 = room;
     for (Layer& L : layers_)
       for (GpuWeight* w : {&L.qkv, &L.z, &L.ssm_out, &L.ab, &L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down}) {
