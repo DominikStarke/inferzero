@@ -54,6 +54,8 @@
   };
   cl_mem ink_conv_arena_ = nullptr;   // (every slot's conv states, sub-buffers: ink_conv_off_ bytes into it)
   std::vector<size_t> ink_conv_off_;
+  cl_mem moe_yb_ = nullptr;  // (alloc_buffers' buffer of my_ and Qwen's attention rows; Inkling's attention rows too)
+  size_t moe_yb_bytes_ = 0;
   cl_mem ink_sub(cl_mem parent, size_t off, size_t bytes) {
     if (opt.dry) return nullptr;
     cl_int err;
@@ -481,9 +483,19 @@
     auto f = [&](size_t per_row) { return buf(M * per_row * 4); };
     ink_cur_ = f(E);
     for (int j = 0; j < 3; ++j) ink_in_[j] = f(E);
-    ink_q_ = f(HD); ink_g_ = f(HD); ink_att_ = f(HD);
-    ink_k0_ = f(KG); ink_v0_ = f(KG); ink_kc_ = f(KG); ink_vc_ = f(KG);
-    ink_r_ = f((size_t)k.nrel * hp.n_head);
+    // (2026-12-02: the attention's rows (q, gate, the output, k / v as projected and convolved, the relative weights)
+    //  live only from the projections to the o projection, ink_layer; the experts' outputs my_ only from the expert
+    //  GEMMs to their combine (layer_moe's moe_combine or ink_moe_out, later in the same ink_layer). Never at the same
+    //  time, so the attention's rows sit in my_'s buffer (moe_yb_, alloc_buffers; Qwen's conv_out_ / o_ / qrope_ there
+    //  are not Inkling's): ~55 KB a chunk token less, the same values. Separate buffers where it is too small)
+    const size_t a_rows[8] = {(size_t)HD, (size_t)HD, (size_t)HD, (size_t)KG, (size_t)KG, (size_t)KG, (size_t)KG,
+                              (size_t)k.nrel * hp.n_head};
+    size_t a_off[8], a_end = 0;
+    for (int i = 0; i < 8; ++i) a_off[i] = a_end, a_end += (M * a_rows[i] * 4 + 255) / 256 * 256;
+    cl_mem* a_dst[8] = {&ink_q_, &ink_g_, &ink_att_, &ink_k0_, &ink_v0_, &ink_kc_, &ink_vc_, &ink_r_};
+    static const bool no_share = getenv("ARC_INK_ATTN_OWN") && atoi(getenv("ARC_INK_ATTN_OWN")) != 0;  // (A/B)
+    const bool shared = moe_yb_ && a_end <= moe_yb_bytes_ && !no_share;
+    for (int i = 0; i < 8; ++i) *a_dst[i] = shared ? ink_sub(moe_yb_, a_off[i], M * a_rows[i] * 4) : f(a_rows[i]);
     ink_s_ = f(hp.n_head);
     {  // (the stacked projections' one-token output and each layer's views of it, ink_stack_load)
       size_t nmax = 0;
