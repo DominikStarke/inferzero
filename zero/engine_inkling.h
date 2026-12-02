@@ -919,6 +919,13 @@
     static const bool on = getenv("ARC_INK_ATTN_DEC_PP") && atoi(getenv("ARC_INK_ATTN_DEC_PP")) != 0;
     return on;
   }
+  // (ARC_INK_ATTN_DEC_SG=16 / 32, 2026-12-02: ink_attn_dec's sub-group lanes. 32 by default on Panther Lake's Xe3 iGPUs
+  //  (the user: "make sure to use simd32 for xe3 igpu"; their owners measure the speed), 16 elsewhere. 32 sums the dot's
+  //  lanes in another order: KL-checked against 16 on the laptop's 125H, which takes 32-lane sub-groups too)
+  static int ink_attn_dec_sg() {
+    static const int e = getenv("ARC_INK_ATTN_DEC_SG") ? atoi(getenv("ARC_INK_ATTN_DEC_SG")) : 0;
+    return e == 32 || e == 16 ? e : zrt::panther_lake() ? 32 : 16;
+  }
   cl_mem ink_apart_h_[2] = {nullptr, nullptr};
   int ink_apart_turn_ = 0;
   void ink_attn_dec(const InkLayer& L, const InkSlot& S, int T, int p0, int win, int cap) {
@@ -940,16 +947,19 @@
     //  Mini UD-IQ4_XS, ink_attn_dec a token 1 -> 4: after 512 11.5 -> 8.5-8.9 ms, 4,096 29.2 -> 19.7, 16,384 45.0 -> 32.1;
     //  8 spills (2,656 bytes) and is slower. =1 a key at a time as before)
     static const int kb_env = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 4;
+    const int sg = ink_attn_dec_sg();
     if (!ink_adk_)
       ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
-                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env), "ink_attn_dec");
+                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env) + " -DIAD_SG=" + std::to_string(sg),
+                         "ink_attn_dec");
     int EX = ext, NR = nrel, HH = H, HK = HKV, P0 = p0, W = win, CP = cap, CK = ck, NCH = nch;
     cl_kernel kk = ink_adk_;
     cl_mem parts = ink_apart_;
     if (ink_apart_h_[0]) parts = ink_apart_h_[ink_apart_turn_], ink_apart_turn_ ^= 1;  // (ARC_INK_ATTN_DEC_PP=1)
     set_args(kk, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, EX, NR, ink_att_, HH, HK, P0, W, CP, CK, NCH,
              parts, ink_acnt_);
-    size_t g[2] = {(size_t)16 * G * nch, (size_t)T * HKV}, l[2] = {(size_t)16 * G, 1};
+    // (an explicit local size: the kernel's sub-groups are laid out per query head, AGENTS.md's rule)
+    size_t g[2] = {(size_t)sg * G * nch, (size_t)T * HKV}, l[2] = {(size_t)sg * G, 1};
     {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
        //  rows' q / r / sink / gate floats read, the output written) and the chunks' parts, written once and read once
        //  by the merge: T x H x nch x (D + 2) floats each way)

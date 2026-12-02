@@ -698,11 +698,17 @@ __kernel void ink_attn_qb(__global const float* q, __global const float* r, __gl
 #ifndef IAD_G
 #define IAD_G 3  // (query heads a KV head: H / HKV, -DIAD_G from engine_inkling.h; Inkling 2 Mini's 24 / 8)
 #endif
-#define IAD_V 8  // (values of D a lane: 128 / 16)
+// (IAD_SG: the sub-group's lanes, 16, or 32 on Panther Lake's Xe3 (2026-12-02, the user: "make sure to use simd32 for
+//  xe3 igpu"; engine_inkling.h ink_attn_dec_sg): 4 values of D a lane, the dot's lanes summed in another order than
+//  16's: KL-checked against the 16-lane form)
+#ifndef IAD_SG
+#define IAD_SG 16
+#endif
+#define IAD_V (INK_D / IAD_SG)  // (values of D a lane: 8 at 16 lanes, 4 at 32)
 // part[((t H + h) nch + c) (INK_D + 2) + ...]: chunk c's m, z, then acc[INK_D] (unnormalized), for its keys lo + c ck ..
 // min(pos, lo + (c + 1) ck - 1); an empty chunk m -inf, z 0. cnt[t HKV + kvh]: the chunks done, 0 between launches.
-// grid (16 IAD_G nch, T HKV), local (16 IAD_G, 1): sub-group g the KV head's query head g
-__attribute__((intel_reqd_sub_group_size(16)))
+// grid (IAD_SG IAD_G nch, T HKV), local (IAD_SG IAD_G, 1): sub-group g the KV head's query head g
+__attribute__((intel_reqd_sub_group_size(IAD_SG)))
 __kernel void ink_attn_dec(__global const float* q, __global const float* r, __global const float* sink,
                            __global const float* gate, __global const half* kc, __global const half* vc,
                            __global const float* bias, int ext, int NREL, __global float* out, int H, int HKV, int pos0,
@@ -726,11 +732,45 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
   barrier(CLK_LOCAL_MEM_FENCE);
   const float inv = rsqrt((float)INK_D), sk = sink[(size_t)t * H + h];
   float qv[IAD_V], acc[IAD_V], m = -INFINITY, z = 0.0f;
+#if IAD_SG == 32
+  const float4 q4 = vload4(lane, q + ((size_t)t * H + h) * INK_D);
+  qv[0] = q4.s0, qv[1] = q4.s1, qv[2] = q4.s2, qv[3] = q4.s3;
+#else
   const float8 q8 = vload8(lane, q + ((size_t)t * H + h) * INK_D);
   qv[0] = q8.s0, qv[1] = q8.s1, qv[2] = q8.s2, qv[3] = q8.s3, qv[4] = q8.s4, qv[5] = q8.s5, qv[6] = q8.s6, qv[7] = q8.s7;
+#endif
 #pragma unroll
   for (int i = 0; i < IAD_V; ++i) acc[i] = 0.0f;
+#if IAD_SG == 32
+  // one key u of the chunk, in order (K row kv, V row vv: this lane's 4 values of D)
+#define IAD_STEP(u, kv, vv)                                                                           \
+  {                                                                                                   \
+    float pd = qv[0] * kv.s0;                                                                         \
+    pd += qv[1] * kv.s1;                                                                              \
+    pd += qv[2] * kv.s2;                                                                              \
+    pd += qv[3] * kv.s3;                                                                              \
+    const int dist = pos - (u);                                                                       \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
+    z = z * corr + e;                                                                                 \
+    acc[0] = acc[0] * corr + e * vv.s0;                                                               \
+    acc[1] = acc[1] * corr + e * vv.s1;                                                               \
+    acc[2] = acc[2] * corr + e * vv.s2;                                                               \
+    acc[3] = acc[3] * corr + e * vv.s3;                                                               \
+    m = mn;                                                                                           \
+  }
+#define IAD_RAW uint2
+#define IAD_LOADRAW(p) vload2(lane, (__global const uint*)(p))
+#define IAD_CVT(r) vload_half4(0, (__private const half*)&(r))
+#define IAD_LOADH(p) vload_half4(lane, (p))
+#define IAD_FV float4
+#else
   // one key u of the chunk, in order (K row kv, V row vv: this lane's 8 values of D)
+#define IAD_RAW uint4
+#define IAD_LOADRAW(p) vload4(lane, (__global const uint*)(p))
+#define IAD_CVT(r) vload_half8(0, (__private const half*)&(r))
+#define IAD_LOADH(p) vload_half8(lane, (p))
+#define IAD_FV float8
 #define IAD_STEP(u, kv, vv)                                                                           \
   {                                                                                                   \
     float pd = qv[0] * kv.s0;                                                                         \
@@ -756,6 +796,7 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
     acc[7] = acc[7] * corr + e * vv.s7;                                                               \
     m = mn;                                                                                           \
   }
+#endif  // IAD_SG
 #ifndef IAD_KB
 #define IAD_KB 1
 #endif
@@ -764,17 +805,17 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
   //  the steps then in the same order with the same sums: bit for bit. The rows kept as raw words, 16 bytes a lane
   //  each, converted at their step. A group's tail past u1 loads u1's row again (a valid address) and skips its step)
   for (int ub = u0; ub <= u1; ub += IAD_KB) {
-    uint4 kr[IAD_KB], vr[IAD_KB];
+    IAD_RAW kr[IAD_KB], vr[IAD_KB];
 #pragma unroll
     for (int j = 0; j < IAD_KB; ++j) {
       const size_t row = ((size_t)kvh * cap + min(ub + j, u1) % cap) * INK_D;
-      kr[j] = vload4(lane, (__global const uint*)(kc + row));
-      vr[j] = vload4(lane, (__global const uint*)(vc + row));
+      kr[j] = IAD_LOADRAW(kc + row);
+      vr[j] = IAD_LOADRAW(vc + row);
     }
 #pragma unroll
     for (int j = 0; j < IAD_KB; ++j) {
       if (ub + j <= u1) {  // (uniform)
-        const float8 kv = vload_half8(0, (__private const half*)&kr[j]), vv = vload_half8(0, (__private const half*)&vr[j]);
+        const IAD_FV kv = IAD_CVT(kr[j]), vv = IAD_CVT(vr[j]);
         IAD_STEP(ub + j, kv, vv)
       }
     }
@@ -782,11 +823,16 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
 #else
   for (int u = u0; u <= u1; ++u) {  // (every key of the chunk in order, the same for a sub-group's lanes: uniform)
     const size_t row = ((size_t)kvh * cap + u % cap) * INK_D;
-    const float8 kv = vload_half8(lane, kc + row), vv = vload_half8(lane, vc + row);
+    const IAD_FV kv = IAD_LOADH(kc + row), vv = IAD_LOADH(vc + row);
     IAD_STEP(u, kv, vv)
   }
 #endif
 #undef IAD_STEP
+#undef IAD_RAW
+#undef IAD_LOADRAW
+#undef IAD_CVT
+#undef IAD_LOADH
+#undef IAD_FV
   {  // (this sub-group's head: the chunk's partial straight to part)
     __global float* pp = part + (((size_t)t * H + h) * nch + c) * (INK_D + 2);
     if (lane == 0) pp[0] = m, pp[1] = z;
