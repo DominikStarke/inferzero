@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-02 (unreleased): gemm_check with two-pass H8
+
+- **`gemm_check` checks H8's prompt GEMMs right with `ARC_H8_Q2=1`** (two int8 planes, the value and its residual):
+  its reference took the first plane only, so every H8 row reported a failure about the residual's size while the
+  answers were closer to the exact ones. The reference takes both planes now: the 4B's 780 H8 rows pass with it, as
+  without it.
+
 ## 2026-12-02 (unreleased): replay of generation steps
 
 - **`ARC_REPLAY=1` (opt-in): every model's generated tokens replayed from recorded command lists.** The first token's
