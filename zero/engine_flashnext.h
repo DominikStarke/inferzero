@@ -175,12 +175,19 @@
       return;
     }
     ple_rows(tokens, T, ple_prev_[0], ple_prev_[1], 0);
-    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0, nullptr, nullptr));
+    // (a one-token step: both writes from staging of their own, no round trip; design-step-waits.md step 2)
+    if (T == 1)
+      write_nowait(nw_ple_emb_, ple_emb_, 0, ple_host_.data(), (size_t)T * hp.n_embd * 4);
+    else
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0, nullptr, nullptr));
     ple_prev_[1] = T >= 2 ? tokens[T - 2] : ple_prev_[0];
     ple_prev_[0] = tokens[T - 1];
     const int32_t v[2] = {ple_prev_[0] + 1, ple_prev_[1] + 1};
-    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
-                                  nullptr));
+    if (T == 1)
+      write_nowait(nw_ple_st_, layers_[hp.ple_layer].conv_state, ple_tok_off(), v, 8);
+    else
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
+                                    nullptr));
   }
   // the n-gram rows of tokens[0 .. T) after the token ids p0 (just before) and p1 into ple_host_ rows r0 ..
   void ple_rows(const int* tokens, int T, int p0, int p1, int r0) {

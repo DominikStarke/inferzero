@@ -98,6 +98,18 @@ the last read, so the gain is host round trips per token, not segments.
 - The prompt path keeps its blocking write (the comment at `engine.h` ~2191).
 - Flash Next's `ple_sync()` read: the history kept on the host as it is set, with no read back.
 
+**Done 2026-12-03, in part:** the embedding row, `ple_tok_`, and Flash Next's `ple_emb_` / `conv_state` writes of a
+one-token step go through `Engine::write_nowait`: pinned staging of each call site's own and an appended copy. The
+exception path needs no sync of its own: the staging is used again only once a host sync of the GPU's list has
+finished since its copy (`zrt::Dev::sync_gen`, counted in `zrt::sync()`). Until then the write is the blocking one, so
+a step cut short by an exception costs one blocking write later, never a staging overwritten under a queued copy.
+
+Left:
+- DeepSeek-V4.1's `ds_prepare` writes: not on the laptop to check bit for bit.
+- Flash Next's `ple_sync()` read: kept, since the rollback paths (drafts, a session's restore) change the GPU's PLE
+  history without the host seeing it.
+- Flash Next's last write per token (2 waits).
+
 ## Step 3: replay's segments
 
 With steps 1-2 done, measure replay with a segment appended every N launches (N = 64, 128, 256, the whole step) against

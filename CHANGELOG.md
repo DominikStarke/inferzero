@@ -12,6 +12,9 @@
   other MoE models when the expert cache misses). The table is copied in order with the GPU's work, without waiting:
   Flash Next with misses went from 65.5 host waits a token for writes to 6. Bit for bit the same. `ARC_XLIST_SYNC=1`
   gives the old waiting copy.
+- **A generated token's first writes without a round trip.** The token's embedding (and Flash Next's per-layer token
+  inputs) go to the GPU without the host waiting twice for each: 2 host waits a token fewer on every model, 4 on Flash
+  Next. Bit for bit the same.
 - **`ARC_XCPU_KCOPY=1` (opt-in): the CPU's expert results copied into the GPU's sum by a kernel.** With `ARC_XCPU`,
   the rows the CPU computed reach the GPU without breaking the token's work into separate pieces. It reads host
   memory directly, so it checks that the memory is the kind the GPU can read and otherwise copies as before. It can't

@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 2 of the step-waits design: a one-token step's first writes without a round trip**
+  (`zero/engine_load.h` `write_nowait`: pinned staging per call site and an appended copy, reused only once
+  `zrt::sync()` has finished since its copy (`Dev::sync_gen`, `zero/clrt.h`), else the blocking write; `zero/engine.h`:
+  the embedding row `x_` and `ple_tok_`; `zero/engine_flashnext.h`: `ple_emb_` and the `conv_state` token pair. The
+  prompt keeps its blocking writes).
+  - Answers: the 12 golden hashes = the baselines; Flash Next with a cold small cache = the baselines.
+  - `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, host waits per token:
+    - Qwen3.5 4B: 3 -> 1. tg 21.14 -> 21.07 tok/s, a 47.3 ms step either way: the GPU was busy through the writes'
+      round trips.
+    - Qwen3.8 27B: 3 -> 1. tg 5.14 -> 4.97 tok/s: within the laptop's drift; the step's GPU time moved by as much
+      (194.4 -> 199.6 ms).
+    - Flash Next (after the expert-table commit): 56 -> 52, the writes' 6 waits -> 2. tg 6.37 -> 6.26 tok/s, within
+      the misses' spread.
+  - Memory: host only, each call site's staging at its size (the embedding row: n_embd x 4 bytes).
+
 - **2026-12-03, step 1 of the step-waits design: `ARC_XCPU`'s rows by the copy kernel, opt-in as
   `ARC_XCPU_KCOPY=1`** (`zero/xe2/engine_xcpu.h`; `zero/engine_load.h` `copy_from_host_k`: `wcopy_w` reading the CPU's
   rows in host USM where they are, instead of an appended copy a miss; off: the appended copies as before).
