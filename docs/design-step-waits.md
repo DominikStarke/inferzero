@@ -1,0 +1,103 @@
+# Design: the host waits inside a generation step, and removing them (2026-12-03)
+
+Checked twice by the Researcher, then by an independent review whose findings are folded in below. Its place in the
+work: [plan-2026-11-30.md](plan-2026-11-30.md), Inkling's speed plan, point 6.
+
+## What the review changed
+
+- **The B60's `routing reads 13030 ms` is almost all its 4K prompt.** 128 tokens at 35.3 tok/s take ~3.6 s. On a B60
+  every Inkling expert is cached, and `ARC_XALL` (on by default on discrete cards) skips the routing read in
+  generation, so its one-token steps likely have no routing waits at all. The `host, one-token steps:` line, printed
+  only when there were such waits, will tell.
+- **Replay gave nothing even where a step has no mid-token wait** (the dense 27B: 23.65 -> 23.44). On the B60 a launch
+  costs ~2.5 us of host time, overlapped with the GPU ([inkling2.md](inkling2.md): fewer launches gave +0.7 % at
+  most). The step's time is GPU time in slow kernels: Inkling's decode attention, `ink_mix` with one work-group a
+  token, the small GEMVs. That is the Inkling speed plan's work, not this design's.
+- **One segment a token can be slower:** replay appends a segment only after the host has compared all its launches,
+  so one segment serializes the host's pass with the GPU's. The goal becomes **no host wait mid-token**, with
+  segments appended every N launches.
+- **The real mid-token waits are elsewhere:**
+  - `fill()` (a `clEnqueueFillBuffer` that does a full `zrt::sync()`) in every MoE layer's combine for Flash Next,
+    DeepSeek-V4.1 and Gemma 4;
+  - Inkling's `ink_copy` buffer copies, which cut a segment at every block's first layer and every loop pass.
+
+## Step 0: measure first (no change to results)
+
+For one-token steps alone, the exit line and `ARC_LAUNCH_STATS` give:
+- host waits per token, by cause (`wait_guarded` / `event_wait` counted too, which `ARC_LAUNCH_STATS` misses today);
+- segments per token;
+- **GPU idle per token:** the step's wall time minus the sum of its kernels' times (`--prof`).
+
+Run every model on the laptop. Ask the B60 / B70 owners for the `host, one-token steps:` line and a `--prof`
+generation run. Each step below is built only where these numbers show its cost.
+
+## Step 1: the mid-token waits that cost a sync, bit for bit
+
+- **`fill()` in the MoE combine** (`engine_moe.h` ~603-604: Flash Next, DeepSeek-V4.1 and Gemma 4; Inkling when
+  unfused) and DeepSeek-V4.1's `fill(ds_cand_)` (`engine_ds41.h` ~749): a zero-fill kernel instead, or `moe_combine`
+  writing instead of adding.
+- **Inkling's `ink_copy`** (`engine_inkling.h` ~1214-1216, ~1312, ~1317-1319): a copy kernel instead of
+  `clEnqueueCopyBuffer`, so no cut and no change to replay.
+- **`ARC_XCPU`'s result copy into `my_`** (`xe2/engine_xcpu.h` ~236) and the expert cache's `fill()` /
+  `commit_front()` barriers (`xcache.h` ~705, ~733): appended on the copy engine or as kernels, so they don't cut.
+- **Gemma 4** is out of scope: it waits for its rebuild on the shared layer.
+
+Each change is a commit of its own: `--dump-logits` bit for bit, then the waits and segments per token before and
+after.
+
+## Step 2: the step's first writes without a round trip
+
+The blocking writes before the first kernel: the embedding row (`engine.h` ~2192), `ple_tok_` (~2195), Flash Next's
+`ple_emb_` / `conv_state` and its `ple_sync()` read (`engine_flashnext.h` ~144-182), and DeepSeek-V4.1's `ds_prepare`
+writes (`engine_ds41.h` ~406, ~436). Each costs ~2 syncs through the bounce buffer. The GPU is idle there anyway after
+the last read, so the gain is host round trips per token, not segments.
+
+- Copy from pinned host staging without a wait, as `write_lists` does. The staging is up to ~1 MB for Flash Next's
+  `x_` (Mp x hce floats).
+- Keep `zrt::gpu_writes` counted.
+- Sync on the exception path, since an exception can skip the logits read that makes reusing the staging safe.
+- The prompt path keeps its blocking write (the comment at `engine.h` ~2191).
+- Flash Next's `ple_sync()` read: the history kept on the host as it is set, with no read back.
+
+## Step 3: replay's segments
+
+With steps 1-2 done, measure replay with a segment appended every N launches (N = 64, 128, 256, the whole step) against
+today's cuts, on the B60 / B70. Keep the fastest form as the B-series default.
+
+## Step 4: experts outside VRAM without a per-layer wait (models larger than the card)
+
+This matters only where not every expert fits: Flash Next on the B60 / B70, the 35B on 12-16 GB cards. Inkling on a
+24 GB card is all cached. Conditions from the review:
+- **`ARC_XCPU` comes first:** it is the B-series default for RAM-tier misses and measured +17-22 %. Kernels reading
+  the RAM tier over PCIe are a form to measure against it, decided per kind, not a replacement. Against `ARC_XCPU=0`
+  they are bit for bit; against XCPU they are KL-checked.
+- **The tier must hold VRAM's complement:** today's warm fill keeps cached experts out of the tier, and eviction makes
+  victims SSD-only. That needs a background fill of the complement, and promotion that evicts only experts with a
+  tier copy.
+- **Tier pieces need the +64 KB padding** the VRAM pieces have: the block reads overrun the last record.
+- **No GPU table kernel and no residency map in VRAM:** the host writes each layer's full `xaddr` row between tokens,
+  as `all_in()` does. `shrink()` already handles a rewrite mid-token.
+- **Learning what is hot:** a ring of chosen ids in host memory that the host reads between tokens, and promotion
+  between tokens.
+
+## Step 5: the token read
+
+- **Exact for every sampler:** the GPU compacts, in index order, the candidates the host's filter would keep
+  (`logit >= best - 40 * T`, `tools/sampler.h` ~55-57). The host reads only those, or the whole vocabulary past a
+  cap, and runs its sampler unchanged.
+- **GPU argmax** only when nothing needs the logits: no penalties, logit bias, bans, constrained output, logprobs,
+  `--dump-logits` or KL. It must take the first maximum, as `std::max_element` does, NaN cases included.
+- GPU sampling with identical tokens isn't realistic: the host uses `mt19937_64`, `double` and an unstable
+  `partial_sort`.
+- A new reduction kernel needs an explicit local size, no spills, and a gpu_guard test.
+
+## Order, checks, record
+
+- **Order:** 0, then 1 and 2, then 3, then 4 and 5. One branch per step, one commit per wait.
+- **Every commit:** bit for bit (`--dump-logits`, every model on the laptop, Flash Next with a cold small cache
+  included), the switch registry test, waits / segments / GPU idle per token in the before-after, then tg A B B A on
+  the owners' B60 / B70.
+- **Costs:** VRAM none. Pinned host staging up to ~1 MB.
+- **Done:** no host wait mid-token on any model whose experts are all in VRAM, and the measured idle per token reported.
+  The Inkling speed plan's kernel work (decode attention, `ink_mix`, GEMVs) is where the B60's Inkling speed is, and
+  this design does not replace it.
