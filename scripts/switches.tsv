@@ -276,6 +276,7 @@ ARC_NPU_QKV	the NPU	yes	docs	registry row
 ARC_NPU_SHARE	the NPU	yes	kind	registry row
 ARC_NVFP4_FOLD	the experts	yes	docs	retire
 ARC_PACK_CHECK	tests	no	docs	stays: the failsafe
+ARC_PLE_CHECK	tests	no	docs	stays hidden: test / log / profile
 ARC_PROF	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
 ARC_PROF_GVTYPE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_PROF_LAYERS	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile

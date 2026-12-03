@@ -542,6 +542,7 @@
   // slot s's host state and device addresses into the engine
   void unpark(int s) {
     slot_ = s;
+    ple_known_ = false;  // (another slot's PLE state bound: its pair read back at the next forward)
     SlotHost& g = slot_host_[s];
     pos = g.pos;
     rope_shift = g.rope_shift;

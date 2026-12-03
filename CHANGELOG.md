@@ -20,6 +20,10 @@
 - **A generated token's first writes without a round trip.** The token's embedding (and Flash Next's per-layer token
   inputs) go to the GPU without the host waiting twice for each: 2 host waits a token fewer on every model, 4 on Flash
   Next. Bit for bit the same.
+- **Flash Next doesn't read its per-layer token history back each token.** The host keeps the two token ids it last
+  wrote and reads them back only after something else may have changed them (a reset, a prompt, a cancelled reply, a
+  switch of conversation): 1 host wait a token fewer, bit for bit the same, drafts' rollbacks included.
+  `ARC_PLE_CHECK=1` (a test switch) reads and compares them every token.
 - **`ARC_XCPU_KCOPY=1` (opt-in): the CPU's expert results copied into the GPU's sum by a kernel.** With `ARC_XCPU`,
   the rows the CPU computed reach the GPU without breaking the token's work into separate pieces. It reads host
   memory directly, so it checks that the memory is the kind the GPU can read and otherwise copies as before. It can't

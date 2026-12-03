@@ -891,6 +891,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   void reset() {
     TP_MIRROR(reset(), TpMirror::kNone, 0);
     pos = 0;
+    ple_known_ = false;  // (the PLE state zeroed below: read back at the next forward)
     ds_hist_.clear();
     if (hp.inkling) ink_reset();  // (the slots' conv states)
     written_hi_ = 0;
@@ -977,7 +978,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     if (!pp_last()) pp_out_->assign((size_t)n * hp.hce(), 0.0f);  // (a stage before the last: its rows, not logits)
     if (pos + n > ctx) throw std::runtime_error("context overflow");
     if (has_mtp) flush_mtp_pending();
-    if (hp.ple_layer >= 0) ple_sync();
+    if (hp.ple_layer >= 0) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
     struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n);
     if (lm_prompts() && n > max_chunk && !hp.n_ple && !hp.inkling && (!hp.ds41 || ds_lm_on())) {

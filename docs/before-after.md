@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
+  `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
+  one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.
+  `ARC_PLE_CHECK=1`, a test switch: read and compare every step, exit 9 on a difference).
+  - Answers: the 12 golden hashes = the baselines, with the check off and on; Flash Next with a cold small cache = the
+    baselines. With the check on, main's build against the branch, logits hashed: `--mtp` and `--mtp --copy-draft`
+    equal (the file has no MTP block: plain decoding); `--dflash` and `--dflash --copy-draft` equal (B16522B9..., 13
+    drafts, 8 accepted, the rejected ones rolled back); `--slots-check` passed (interleaved and batched bit-identical);
+    `--snap-test` device and host snapshots bit-identical; the saved conversation in fast mode (`ARC_FN_PRECISE=0`,
+    precise mode can't save one): half the file refused, load ok, the next 334 tokens bit-identical, its snapshot
+    restored after 332 other tokens bit-identical, as on main. No check failure in any run.
+  - Flash Next, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token: host waits 50 -> 49 (reads 2
+    -> 1: only the logits); tg 6.56 = 6.56 tok/s.
+  - Memory: none.
+
 - **2026-12-03, `ARC_XALL` on by default on iGPUs too** (`zero/xe2/engine_xe2.h` `xe2_xall`: every GPU; before it,
   discrete cards only, since 2026-11-09). It was off on iGPUs because they never cached every expert: on 2026-11-08 the
   laptop held 83-87 % of the 35B's, and `ARC_XALL=1` changed nothing. Not a measured slowdown. The laptop (125H,
