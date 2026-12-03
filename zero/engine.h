@@ -561,9 +561,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     // (weights in host memory, plan_tight; the expert lists' and the CPU experts' host buffers: in this GPU's context)
     for (void* p : host_ptrs_) zrt::mem_free(zrt::C(), p);
     host_ptrs_.clear();
-    xt_lists_h_ = nullptr;
+    xt_lists_h_ = xt_tab_h_ = nullptr;
     xcpu_in_ = nullptr;
     xcpu_y_ = nullptr;
+    k_zfill_ = k_wcopy_ = nullptr;  // (released with kcache_ above)
     if (mtp_xbuf_) {  // (the MTP head's pinned experts; the expert cache's table row went with xc_ or goes after)
       zrt::mem_free(zrt::C(), mtp_xbuf_);
       zrt::D().device_bytes -= mtp_xbytes_;

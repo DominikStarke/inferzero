@@ -542,8 +542,31 @@
       if (xs_tab == 1) {
         const size_t nb = (size_t)hp.n_expert * 8;
         if (!xt_tab_) xt_tab_ = buf(nb);
-        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, xt_tab_, CL_TRUE, 0, nb, xc_->xaddr + (size_t)L.il * hp.n_expert, 0,
-                                      nullptr, nullptr));
+        // (design-step-waits step 1, 2026-12-03: the row copied into pinned host staging, a slot per layer, and an
+        //  appended copy from it, as write_lists does, instead of the blocking write's two waits. A slot is written
+        //  again only at its layer's next split, after that layer's routing read has waited for the queue, so the
+        //  copy has run by then; zrt::imm() keeps it in order with the kernels around it. The same bytes: bit for bit.
+        //  ARC_XLIST_SYNC=1: the blocking write as before)
+        static const bool tab_sync = getenv("ARC_XLIST_SYNC") && atoi(getenv("ARC_XLIST_SYNC")) != 0;
+        const uint64_t* row = xc_->xaddr + (size_t)L.il * hp.n_expert;
+        if (tab_sync || L.il < 0 || L.il >= xc_->NL) {
+          CL_CHECK(clEnqueueWriteBuffer(cl_.queue, xt_tab_, CL_TRUE, 0, nb, row, 0, nullptr, nullptr));
+        } else {
+          if (!xt_tab_h_) {
+            xt_tab_h_ = (uint8_t*)zrt::host_alloc((size_t)xc_->NL * nb);
+            host_ptrs_.push_back(xt_tab_h_);
+          }
+          uint8_t* const h = xt_tab_h_ + (size_t)L.il * nb;
+          memcpy(h, row, nb);
+          zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (as clEnqueueWriteBuffer counts it)
+          const zrt::WhyDefault why_("write");
+          try {
+            ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), xt_tab_->ptr, h, nb, nullptr, 0, nullptr));
+          } catch (...) {  // (the queue drained before the error goes on: no copy left reading the slot)
+            try { zrt::sync(); } catch (...) {}
+            throw;
+          }
+        }
         xtab_l = xt_tab_;
       } else if (xs_tab == 2) {
         zrt::sync();

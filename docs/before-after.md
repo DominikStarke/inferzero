@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 1 of the step-waits design: the split layer's expert table without a host wait**
+  (`zero/engine_moe.h`, `ARC_XSPLIT_TAB=1`, the default: the `xaddr` row the missed experts' kernels read, copied into
+  `xt_tab_` from pinned host staging with a slot per layer and an appended copy, as `write_lists` does, instead of a
+  blocking write's two waits; `ARC_XLIST_SYNC=1` the blocking write as before). Also: `k_zfill_` / `k_wcopy_` set back
+  to null when the engine's kernels are released, so a reload builds them again.
+  - Answers: the 12 golden hashes = the baselines; Flash Next with a cold small cache (`ARC_XCACHE_GB=2 ARC_XWARM=0
+    ARC_XRAM_GB=0`, golden base and short) the same hashes on main and the branch.
+  - Flash Next, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token: host waits 115.5 -> 56.0, the
+    writes' 65.5 waits (4.9 ms) -> 6.0 (0.06 ms); segments 78.8 -> 78.7 (the copies sit where the expert cache already
+    cuts). tg 6.52 -> 6.37 tok/s, GPU idle 45.1 -> 47.3 ms a token: within the misses' run to run spread (steps
+    117-280 ms); the B60 / B70 owners' numbers decide the speed.
+  - Memory: host only, one table row a MoE layer (8 bytes an expert).
+
 - **2026-12-03, step 1 of the step-waits design: Inkling's `ink_copy` by a kernel, no cut** (`zero/kernels/ops.cl`
   `wcopy_w`, `zero/engine_load.h` `copy_k`: the same words as `clEnqueueCopyBuffer`; whole words in bounds and no
   overlap, else the copy as before, which no call takes today). `wcopy_w`: local size 256, spill 0 / private 0.
