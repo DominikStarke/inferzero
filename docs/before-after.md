@@ -95,13 +95,25 @@ That property is what every speed change is held to:
     - the 12 golden hashes = the baselines; Flash Next with a cold small cache = the baselines;
     - `--sample-check`: the GPU's compaction equals the CPU's bit for bit on every row (six compactions a row, NaN
       rows, the penalty mask), and 72 sampler settings (T 0 / 0.6 / 1, top-k 20 / none / 0, four penalty and bias
-      sets, two seeds) draw the same tokens as from the full row:
+      sets, two seeds) draw the same tokens as from the full row; after the review, 90 settings (a fifth set:
+      `repeat_penalty` 1.1 alone, `repeat_last_n` 64):
 
       | run | rows | draws | from the compacted row | differ |
       |---|---|---|---|---|
       | the 4B `--mtp` | 93 | 6,696 | 5,208 | 0 |
       | the 27B `--mtp` | 42 | 3,024 | 2,336 | 0 |
       | Flash Next `--dflash` | 25 | 1,800 | 1,400 | 0 |
+      | the 4B `--mtp`, 90 settings (after the review) | 93 | 8,370 | 6,510 | 0 |
+
+      The 1,860 full-row draws are all T 1 with top-k 0 ("a NaN or more candidates than read", the reason now printed).
+    - The review's fixes (2026-12-03): with a penalty or a draft chain, the tokens gathered are the union of every
+      row's window (the generated tokens' last n and the drafts), `repeat_penalty` alone included; `forward()`,
+      `verify()` and `dsp_verify()` clear the deferred flag first, so a call that does not compact cannot leave the
+      last one's set; a deferred call returns an empty row (`host_rows`), never the stale host buffer;
+      `tests/test_sampler` adds the masked-R case (R the maximum over untouched tokens, touched tokens above the cut
+      among the candidates): ALL OK, 1,310 / 1,265 drawn from the compacted row, 0 differ. After the fixes: the 12
+      golden hashes = the baselines again, and the server (the 4B `--mtp`, nine requests, a `repeat_penalty`-only one
+      added) the same text full and compacted, every step sparse but `top_k: 0` at T 1 (95 / 95 on the repeat-only one);
 
     - `tests/test_sampler` (CPU compactions at six cuts, 2,400 cases with and without penalties): every sparse draw
       equals the full one; dropping the tie check makes it fail (599 differ);

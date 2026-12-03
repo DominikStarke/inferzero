@@ -387,14 +387,26 @@ int main() {
         const float delta = deltas[g() % 6];
         Sampler::SparseRow s;
         s.V = V;
-        float R = l[0];
+        // (masked, as the GPU's lg_max: R from the tokens the sampler leaves alone, the touched ones out of it, so a
+        //  penalized or biased token at the top moves neither R nor the cut; every token >= the cut is still a
+        //  candidate, touched or not. Else R over the whole row)
+        const std::vector<int> tch = sp.touched(rec, V);
+        const bool masked = (c + step) % 2 == 1;
+        std::vector<uint8_t> in_p(V, 0);
+        if (masked)
+          for (int t : tch) in_p[t] = 1;
+        float R = -INFINITY;
         bool nan = false;
-        for (float v : l) { nan = nan || std::isnan(v); R = std::max(R, v); }
+        for (int i = 0; i < V; ++i) {
+          nan = nan || std::isnan(l[i]);
+          if (!in_p[i]) R = std::max(R, l[i]);
+        }
+        if (R == -INFINITY) R = l[0];  // (every token touched: any cut; the rules decide)
         s.cut = R - delta;
         s.complete = !nan;
         for (int i = 0; i < V; ++i)
           if (l[i] >= s.cut) s.cand.push_back({i, l[i]});
-        for (int t : sp.touched(rec, V)) s.extra.push_back({t, l[t]});
+        for (int t : tch) s.extra.push_back({t, l[t]});
         if (over >= 0) { l[over] = -1e30f; s.set(over, -1e30f); }
         int a = -1;
         const int b = full.sample(l, rec);

@@ -193,6 +193,8 @@ class Sampler {
     return true;
   }
   float temperature() const { return p_.temperature; }
+  // a penalty may change some recent token's logit (touched() then names recent tokens, not the bias's alone)
+  bool penalizes() const { return p_.frequency_penalty != 0.0f || p_.presence_penalty != 0.0f || rp_on(); }
   const char* sparse_why() const { return sp_why_; }  // (why the last sample_sparse() needed the full row)
 
  private:

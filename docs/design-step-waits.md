@@ -171,7 +171,11 @@ This matters only where not every expert fits: Flash Next on the B60 / B70, the 
   Otherwise nothing is drawn (the random generator is left untouched) and the whole row is read.
 - **Penalties never force the whole row.** The tokens that a logit bias or a penalty touches are left out of the GPU's
   maximum and histogram (a bit mask). Their raw logits are gathered separately, and the host adjusts them with the
-  same float operations as `adjusted()`.
+  same float operations as `adjusted()`. With a penalty (`repeat_penalty` alone included) or a draft chain, the set
+  gathered is the union of every row's window: the generated tokens' last n and the drafts.
+- **No stale rows.** `forward()`, `verify()` and `dsp_verify()` clear the deferred flag first, so a call that does
+  not compact cannot leave the previous call's; a deferred call returns an empty row (`host_rows`), never the host
+  buffer's old contents.
 - **The whole row is kept:**
   - for logprobs / `n_probs` (and the web UI's alternatives);
   - for the tool and JSON constraints;

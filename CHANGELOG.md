@@ -27,7 +27,8 @@
 - **The server reads only the logits its sampler can use.** Each step, the GPU keeps only the tokens the sampler
   could pick (top-k, greedy, logit bias and penalties included), and the host reads those instead of all 248K logits.
   The host proves the draw is the same as from the whole row, or else reads the whole row. The answers are the same
-  text with every sampler setting checked, drafts (`--mtp`, `--dflash`) included. On the laptop, a 4B token with
+  text with every sampler setting checked (90 of them, `repeat_penalty` alone among them), drafts (`--mtp`,
+  `--dflash`) included. On the laptop, a 4B token with
   penalties or tools takes 54.5 ms instead of 56.5-64 ms; without them, speed is unchanged.
   - The whole row is still read for logprobs, tool / JSON constraints, several slots and split models.
   - `ARC_LOGITS_FULL=1` reads every row whole.

@@ -783,15 +783,18 @@ class Server {
         if (!eng_.compact_pending()) g.rows = lv;
       }
       if (eng_.compact_pending()) {  // (the rows stayed on the GPU: compacted, docs/design-step-waits.md step 5)
-        std::vector<int> rr = *g.recent;
-        rr.insert(rr.end(), g.drafts.begin(), g.drafts.end());
-        std::vector<int> extra = g.sampler->touched(rr, V);
-        if (g.pp_any) {
-          for (int t : rr)
+        // (row i draws with recent + drafts[0, i): its penalty window, the last repeat_last_n of those, lies within the
+        //  window of recent alone (row 0's) and the drafts. So their union is gathered: touched(recent) and every draft.
+        //  touched(recent + drafts) took the window of the whole chain, which leaves out row 0's oldest tokens)
+        std::vector<int> extra = g.sampler->touched(*g.recent, V);
+        if (g.sampler->penalizes() || g.pp_any)
+          for (int t : g.drafts)
             if (t >= 0 && t < V) extra.push_back(t);
-          std::sort(extra.begin(), extra.end());
-          extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
-        }
+        if (g.pp_any)
+          for (int t : *g.recent)
+            if (t >= 0 && t < V) extra.push_back(t);
+        std::sort(extra.begin(), extra.end());
+        extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
         eng_.compact_logits(1 + (int)g.drafts.size(), g.dmax, g.need, extra, g.crows);
         g.rows.clear();
       }

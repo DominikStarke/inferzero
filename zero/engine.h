@@ -974,6 +974,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     return !why;
   }
   const std::vector<float>& forward(const int* tokens, int n) {
+    deferred_ = false;  // (engine_compact.h: this call's head, if deferred, sets it again)
     TP_MIRROR(forward(tokens, n), TpMirror::kLogits, 0);
     if (!pp_last()) pp_out_->assign((size_t)n * hp.hce(), 0.0f);  // (a stage before the last: its rows, not logits)
     if (pos + n > ctx) throw std::runtime_error("context overflow");
@@ -1040,13 +1041,14 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
                                    nullptr, nullptr));
     collect_profile();
-    return logits_host_;
+    return host_rows(logits_host_);
   }
 
   // Prompt processing with just-in-time weights: every chunk goes through a layer before the next layer starts,
   // so each matrix is decoded once per prompt instead of once per chunk. The residual stream of all chunks lives
   // in x_all_ (x_ points at the current chunk's view).
   const std::vector<float>& forward_layer_major(const int* tokens, int n) {
+    deferred_ = false;
     ring_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
     struct SegN { int& v; ~SegN() { v = 0; } } seg_n{seg_n_};  // (the experts' deep prefetch, see stream_layer)
@@ -1146,7 +1148,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
                                    nullptr, nullptr));
     collect_profile();
-    return logits_host_;
+    return host_rows(logits_host_);
   }
 
   // Image rows inside a token prompt (causal Qwen M-RoPE images): while set, forward() over tokens in
@@ -1171,6 +1173,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   // With rpos (3 ints per row: t, h, w) the rows get those rotary positions (Qwen M-RoPE image tokens).
   const std::vector<float>& forward_embd(const float* embd, int n, bool non_causal, bool logits,
                                          const int* rpos = nullptr) {
+    deferred_ = false;
     TP_MIRROR(forward_embd(embd, n, non_causal, logits, rpos), logits ? TpMirror::kLogits : TpMirror::kNone, 0);
     if (n <= 0 || n > max_chunk) throw std::runtime_error("forward_embd: 1..max_chunk rows");
     if (hp.ds41) throw std::runtime_error("DeepSeek-V4.1: image / audio rows are not supported yet");
@@ -1231,7 +1234,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                                      nullptr, nullptr));
     }
     collect_profile();
-    return logits_host_;
+    return host_rows(logits_host_);
   }
 
   // Optional progress callback for long prompts: (tokens-equivalent done, total).

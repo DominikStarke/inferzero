@@ -1516,7 +1516,7 @@ static int run_main(int argc, char** argv) {
       int c = 0;
       for (float t : temps)
         for (int k : ks)
-          for (int pen = 0; pen < 4; ++pen) {
+          for (int pen = 0; pen < 5; ++pen) {
             SamplingParams p;
             p.temperature = t;
             p.top_k = k;
@@ -1525,6 +1525,7 @@ static int run_main(int argc, char** argv) {
             if (pen == 1) p.presence_penalty = 1.5f;
             if (pen == 2) p.frequency_penalty = 0.5f, p.repeat_penalty = 1.1f;
             if (pen == 3) p.logit_bias = {{13, 5.0f}, {198, -100.0f}, {(int)(c * 7919 % V), 3.0f}}, p.presence_penalty = -0.5f;
+            if (pen == 4) p.repeat_penalty = 1.1f, p.repeat_last_n = 64;  // (a window shorter than the recent tokens)
             for (uint64_t seed : {1ull, 2ull}) {
               p.seed = seed;
               p.has_seed = true;
@@ -1546,18 +1547,24 @@ static int run_main(int argc, char** argv) {
     const uint32_t needs[NC] = {0, 0, 0, 21, 257, 2};
     long rows = 0, gpu_bad = 0, draws = 0, exact = 0, bad = 0, fallback_rows = 0;
     std::vector<long> win06, win10;  // (per row: the logits within 24 / 40 of the max)
+    std::map<std::string, long> why_full;  // (the draws that took the full row, by sample_sparse's reason)
     std::vector<Engine::CompactRow> cr[NC];
     struct Undefer { Engine& e; ~Undefer() { e.defer_logits = false; } } undefer{eng};
     // one deferred pass's rows: the four compactions checked against the full rows, then the grid sampled per row
     auto check_rows = [&](int R, const std::vector<int>& row_rec_extra) {
       std::vector<int> extra;
       {
-        std::vector<int> rr = rec;
-        rr.insert(rr.end(), row_rec_extra.begin(), row_rec_extra.end());
+        // (as the server gathers them: row r's recent tokens are rec + the chain's first r, so its penalty window lies
+        //  within rec's window and the chain: touched(rec), and the chain where a penalty is on)
+        bool pen = false;
         for (auto& s : ss) {
-          const auto t = s.touched(rr, V);
+          const auto t = s.touched(rec, V);
           extra.insert(extra.end(), t.begin(), t.end());
+          pen = pen || s.penalizes();
         }
+        if (pen)
+          for (int t : row_rec_extra)
+            if (t >= 0 && t < V) extra.push_back(t);
         std::sort(extra.begin(), extra.end());
         extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
       }
@@ -1635,7 +1642,7 @@ static int run_main(int argc, char** argv) {
             if ((got = ss[g].sample_sparse(s, rr, a))) break;
           }
           if (got) ++exact;
-          else a = ss[g].sample(l, rr);
+          else ++why_full[ss[g].sparse_why()], a = ss[g].sample(l, rr);
           if (a != b && bad++ < 5) printf("sample check: row %ld, setting %zu: %d from the compacted row, %d from the full one\n", rows, g, a, b);
         }
       }
@@ -1685,6 +1692,7 @@ static int run_main(int argc, char** argv) {
     printf("sample check: %ld rows, 6 compactions each: the GPU's equal to the CPU's: %s (%ld rows past the cap)\n", rows,
            gpu_bad ? "NO" : "yes", fallback_rows);
     printf("sample check: %zu settings, %ld draws: %ld from the compacted row, %ld differ\n", grid.size(), draws, exact, bad);
+    for (const auto& [why, n] : why_full) printf("sample check: the full row, %ld draws: %s\n", n, why.c_str());
     for (auto* w : {&win06, &win10})
       if (!w->empty()) {
         std::sort(w->begin(), w->end());

@@ -122,6 +122,12 @@
   std::vector<uint32_t> lg_mask_host_;
   std::vector<uint32_t> lg_host_;
   uint32_t lg_last_count_ = 0;
+  // what forward() / verify() return: nothing when their head was deferred (the host's rows are an older step's: a
+  // caller that reads them instead of compact_logits() fails on an empty vector rather than sampling a stale row)
+  const std::vector<float>& host_rows(const std::vector<float>& v) const {
+    static const std::vector<float> none;
+    return compact_pending() ? none : v;
+  }
   // a head's read site: false (no read) when the caller deferred it; the rows are then compact_logits()'s
   bool skip_logits_read() {
     if (!defer_logits) return false;
