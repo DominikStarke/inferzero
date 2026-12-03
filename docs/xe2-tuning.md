@@ -1263,6 +1263,13 @@ segment. Replay works, bit for bit and with no fallback, so it becomes the defau
 the work: the per-layer routing reads removed so that a token replays as one segment ([plan](plan-2026-11-30.md)
 item 7, point 6).
 
+**On by default on the B-series since 2026-12-03** (`zero/xe2/engine_xe2.h`, `xe2_replay_default`): every Xe2-HPG card
+by PCI id (B580 / B570, Pro B50 / B60 / B65 / B70) replays its generation steps unless `ARC_REPLAY=0`. Alchemist,
+the iGPUs and Xe-LP stay off (`ARC_REPLAY=1` turns it on where the driver allows). The default is per GPU, so in a
+process with engines on two kinds only the B-series card's replays. Its lines say `replay (the default here)` where
+the switch was not set. The host waits that cut a step into segments are next
+([design-step-waits.md](design-step-waits.md)).
+
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
 | Model | Prompt / generation, 11.25.01 | Prompt / generation, 12.02.03 |

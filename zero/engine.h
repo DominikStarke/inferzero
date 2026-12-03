@@ -661,6 +661,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       zlog::eprintf("inferzero: Arc 140T preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
                     "--budget 0 decodes them just in time and turns it on\n", opt.w8_budget_gb);
     h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/xe2/engine_xe2.h)
+    if (xe2_replay_default()) zrt::rp_default_on(zrt::D().index);  // (replay by default on the B-series: engine_xe2.h)
     h8_dp4a_ = !p140_ && !h8_auto_ && h8_dp4a_wanted();  // (every prompt chunk on iGPUs without XMX: engine_xe2.h)
     h8_init();  // (H8 prompt GEMMs, ARC_H8=1: zero/engine_h8.h; after q2_init, before alloc_buffers)
     p140_ = p140_ && h8_;
@@ -957,7 +958,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   //  (set but not covered: one line why, the switch-line rule; the Researcher's review of ede9772, 6)
   mutable bool rp_said_ = false;
   bool replay_family() const {
-    if (!zrt::rp_env()) return false;
+    if (!zrt::rp_env(zrt::D().index)) return false;
     // (every model's one-token steps since 2026-12-02: the laptop's 125H, golden base and 128 generated tokens against
     //  ARC_REPLAY=0 bit for bit with 0 steps falling back on the 4B, the 27B, the 35B-A3B and both Inkling 2 Mini files;
     //  drafting's verification passes, 2-8 rows, run as without it)
@@ -966,7 +967,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                       : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
                       : nullptr;
     if (why && !rp_said_ && (rp_said_ = true) && first_for_device("replay_not_used"))  // (the flag first: no lock a token)
-      zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used: %s\n", why);
+      zlog::eprintf("inferzero: %s: %s\n", zrt::rp_unused(), why);
     return !why;
   }
   const std::vector<float>& forward(const int* tokens, int n) {
