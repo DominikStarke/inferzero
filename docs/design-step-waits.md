@@ -6,7 +6,7 @@ work: [plan-2026-11-30.md](plan-2026-11-30.md), Inkling's speed plan, point 6.
 ## What the review changed
 
 - **The B60's `routing reads 13030 ms` is almost all its 4K prompt.** 128 tokens at 35.3 tok/s take ~3.6 s. On a B60
-  every Inkling expert is cached, and `ARC_XALL` (on by default on discrete cards) skips the routing read in
+  every Inkling expert is cached, and `ARC_XALL` (on by default on discrete cards; on every GPU since 2026-12-03) skips the routing read in
   generation, so its one-token steps likely have no routing waits at all. The `host, one-token steps:` line, printed
   only when there were such waits, will tell.
 - **Replay gave nothing even where a step has no mid-token wait** (the dense 27B: 23.65 -> 23.44). On the B60 a launch
@@ -64,7 +64,12 @@ laptop while that line said 1 ms over the run. Read the routing waits from the n
   - `copy_from_host_k` checks the source with `zeMemGetAllocProperties` / `zeMemGetAddressRange`: host USM whose
     allocation covers the range. Anything else gets the appended copy and one warning. `runz --host-usm-check`
     checks it on a driver without `ARC_XCPU`: passed on the laptop (driver 32.0.101.9175), 6 of 6 cases (host USM, whole
-    and in part: true; malloc, device memory, two ranges past the end: false). The owners run it first.
+    and in part: true; malloc, device memory, two ranges past the end: false). The owners run it first. Reading its
+    result:
+    - WRONG on the malloc or device-memory case: a real failure. Report it; `ARC_XCPU_KCOPY` must stay off there.
+    - WRONG on only the two "past the end" cases: not a failure. A driver that reports the allocation's size rounded
+      up (to a page or 64 KB) through `zeMemGetAddressRange` gives this, and the copy kernel still stays inside the real
+      allocation, whose rows lie well inside it.
   - It becomes the default in a commit of its own, once a B60 / B70 owner's `--dump-logits` with
     `ARC_XCPU_KCOPY=0` and `=1` hash equal on Flash Next, with the `ARC_LAUNCH_STATS` lines.
 - The split layer's expert table: as above.
