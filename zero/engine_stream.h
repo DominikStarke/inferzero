@@ -533,9 +533,9 @@
       snprintf(m, sizeof m, " | RAM tier %.2f GB, %llu records from it", x.st.ram_bytes() / 1e9, (unsigned long long)x.st.ram_hits.load());
       r += m;
       if (x.st.complement()) {  // (ARC_XTIER_COMP: experts the cache dropped copied in, records reused, none left)
-        snprintf(m, sizeof m, " (complement: %llu demoted, %llu reused, %llu not kept: tier full)",
+        snprintf(m, sizeof m, " (complement: %llu demoted, %llu reused, %llu evicted, %llu not kept: tier full)",
                  (unsigned long long)x.st.comp_demoted.load(), (unsigned long long)x.st.comp_reused.load(),
-                 (unsigned long long)x.st.comp_lost.load());
+                 (unsigned long long)x.st.comp_evicted.load(), (unsigned long long)x.st.comp_lost.load());
         r += m;
       }
     }

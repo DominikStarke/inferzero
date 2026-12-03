@@ -85,15 +85,28 @@ That property is what every speed change is held to:
   `bench/xtrace_sim.cpp --tier`).
   - Before: the tier kept what the SSD read while it had room, most of it experts the GPU's cache held too. After:
     an expert the cache drops is copied into the tier on the GPU's list that overwrites its slot, one the cache takes
-    from the tier leaves it (its record reused), and the SSD's reads stay out.
-  - Simulated on a laptop trace (the 35B-A3B UD-IQ4_XS, a 3 GiB cache of 2,093 slots, 9,000 bytes of
-    `docs/architecture.md` and 196 generated tokens), SSD reads of the generation for a tier of 10 / 20 / 30 / 50 % of
-    the 10,496 experts: old 23,287 / 21,109 / 19,098 / 14,379, complement 23,003 / 20,451 / 17,788 / 11,696 (-1.2 /
-    -3.1 / -6.9 / -18.7 %). Once full the tier keeps what it has (no eviction in either policy).
-  - The tier exists on discrete cards only, so the laptop measures nothing of the real path: the owner's B580 run
-    decides the default. On the laptop, the same run with the 3 GiB cache: the logits of main, the branch and the
-    branch with `ARC_XTIER_COMP=1` equal bit for bit; expert counts equal (80.5 % hit, 22.34 GB read). Memory: no
-    more than before (the tier's cap unchanged; records reused, not added).
+    from the tier leaves it (its record reused), and the SSD's reads stay out. A full tier evicts the expert it took
+    in longest ago for the new one (an exclusive two-level LRU); `ARC_XRAM_FILL=1` is ignored with the switch.
+  - Simulated (`bench/xtrace_sim --tier`, `--cache` to size the cache) on a laptop trace: the 35B-A3B UD-IQ4_XS,
+    9,000 bytes of `docs/architecture.md` and 196 generated tokens, 10,496 experts. SSD reads in all / in the second
+    half of the generation / re-reads (experts read or cached before; the rest are first touches):
+
+    | Cache + tier (of the experts) | Old | Complement, no eviction | Complement + eviction (this change) |
+    |---|---|---|---|
+    | 50 % + 50 % (the owner's case) | 8,146 / 676 / 972 | 7,174 / 177 / 0 | 7,174 / 177 / 0 |
+    | 20 % (the trace's 3 GiB) + 80 % | 8,691 / 645 / 1,517 | 7,174 / 177 / 0 | 7,174 / 177 / 0 |
+    | 50 % + 30 % | 9,399 / 947 / 2,225 | 7,623 / 390 / 449 | 7,727 / 354 / 553 |
+    | 20 % + 50 % | 14,379 / 4,680 / 7,205 | 11,696 / 3,287 / 4,522 | 8,727 / 418 / 1,553 |
+
+    With cache and tier holding every expert, the complement re-reads nothing: its 177 late reads are experts the
+    trace touches for the first time. Without eviction, a tier short of the rest filled once and kept it.
+  - The engine on the laptop, with the tier forced on the iGPU for this test only (a temporary build, not committed:
+    an iGPU never takes a tier): the 35B, a 3 GiB cache and a 2 GiB tier, the same 64-token run. Old tier: 597 records
+    from it, 21.45 GB from the SSD; complement: 2,028 from it, 19.34 GB (-9.8 %; 12,035 demoted, 8,555 evicted, 743 not
+    kept), the same counts in two runs. Logits of no tier, the old tier and the complement equal bit for bit.
+  - Without the switch nothing changes: main, the branch and the branch with `ARC_XTIER_COMP=1` on the iGPU (no
+    tier) give equal logits and expert counts (80.5 % hit, 22.34 GB read). Memory: no more than before (the tier's
+    cap unchanged; records reused, not added). The owner's B580 run decides the default.
 
 - **2026-12-03, step 5 of the step-waits design: the server's logits compacted on the GPU for its sampler**
   (`zero/kernels/ops.cl` `lg_max` / `lg_hist` / `lg_compact`, `zero/engine_compact.h`, `tools/sampler.h`

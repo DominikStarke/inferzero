@@ -569,7 +569,7 @@ struct ExpertStore {
     give_back(layers[l].rec, p);
     return false;
   }
-  std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0};
+  std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0}, comp_evicted{0};
 
   // ---- reads: up to kQD unbuffered reads in flight. dst must be 4 KB aligned (host USM is). set: which of the two
   // sets of read slots (0: the caller's thread, 1: the expert cache's prefetch thread; two threads may read at once).

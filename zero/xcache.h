@@ -14,6 +14,8 @@
 // read its previous expert.
 #pragma once
 #include <algorithm>
+#include <list>
+#include <map>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -604,7 +606,12 @@ struct XCache {
         // (and only where the tier alone holds the share, 2026-11-22: tier + cache >= share copied the cache's experts
         //  into the tier too, which then had no room for the ones the cache lacks: StealthDrifter's B580, #80, the
         //  35B's 14.09 GB of experts, a 6.31 GiB cache and an 8 GiB tier, 4-5 GB of SSD reads a reply on)
-        const bool fill_tier = fill_env >= 0 ? fill_env == 1 : st.ram_capacity() >= share;
+        // (ARC_XTIER_COMP: never, ARC_XRAM_FILL=1 included: the tier holds only what the cache drops; the load prints
+        //  that the switch overrides it)
+        const bool fill_tier = comp() ? false : fill_env >= 0 ? fill_env == 1 : st.ram_capacity() >= share;
+        if (comp() && fill_env == 1 && b0 == 0)
+          zlog::eprintf("inferzero: ARC_XRAM_FILL=1 ignored with ARC_XTIER_COMP=1: the RAM tier holds only the experts "
+                        "the GPU's cache drops\n");
         st.read(reqs, 0, false, fill_tier);
         for (size_t j = b0; j < std::min(order.size(), b0 + S); ++j) {
           // (2026-12-02, issue #118: catduckgnaf's 3 x Pro B50, Flash Next --gpus 3, GPU 2 out of memory at this copy at
@@ -764,6 +771,7 @@ struct XCache {
   // layer comes again: the wait is for copies that have nearly always finished
   void fill_commit_at(int l, uint64_t tok) {
     const zrt::WhyDefault why_("expert cache: fill commit");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
+    ens_l_ = l;  // (ARC_XCPU: the layer that starts; its CPU experts read their tier records, which tier_evict leaves)
     while (!fills_.empty() && fills_.front().tok < tok && fills_.front().layer <= l) {
       zrt::event_wait(fills_.front().done);  // (guarded: a split model's abort ends it, the Researcher's review)
       commit_front();
@@ -776,7 +784,7 @@ struct XCache {
       ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &F.done));
       // (complement mode, the batch's copies done: its demotions enter the tier, and the experts it copied leave it,
       //  their records free: the cache holds them now, whether through this batch or ensure)
-      for (const Demo& d : F.dem) st.publish(d.l, d.e, d.rec);
+      for (const Demo& d : F.dem) tier_publish(d.l, d.e, d.rec);
       // (not while a prefetch may still copy out of the record: a running deep prefetch's thread, or a plain
       //  prefetch's sources kept for its layer's ensure(); a record given back there could take a demotion first)
       if (comp())
@@ -828,7 +836,7 @@ struct XCache {
     if (!tc_live_) return;
     zrt::event_wait(tc_ev_);  // (guarded, as fill_commit_at)
     tc_live_ = false;
-    for (const Demo& d : tc_dem_) st.publish(d.l, d.e, d.rec);
+    for (const Demo& d : tc_dem_) tier_publish(d.l, d.e, d.rec);
     for (auto& [rec, p] : tc_free_) st.give_back(rec, p);
     tc_dem_.clear(), tc_free_.clear();
   }
@@ -836,7 +844,7 @@ struct XCache {
   // copied from the tier leave it, their records free
   void settle_pf(bool ok) {
     if (ok) {
-      for (const Demo& d : pf_dem_) st.publish(d.l, d.e, d.rec);
+      for (const Demo& d : pf_dem_) tier_publish(d.l, d.e, d.rec);
       for (auto& [key, src] : pf_hits_) {
         const int l = key / NE, e = key % NE;
         if (fill_busy((size_t)key) || st.ram_src(l, e) != src) continue;
@@ -845,6 +853,40 @@ struct XCache {
     }
     // (a failed prefetch: its copies may not have run; the records are left unused rather than risk a late write)
     pf_dem_.clear(), pf_hits_.clear();
+  }
+  // (complement mode: the tier full, a demotion takes the record of the expert demoted longest ago: an exclusive
+  //  two-level LRU. Without it a full tier kept what it had, and with the cache and the tier short of every expert the
+  //  SSD read the rest again and again (bench/xtrace_sim --tier: the 35B, a 22 % cache and a 50 % tier, 3,287 SSD
+  //  reads in the trace's second half, 418 with it). tq_: the published records, oldest first; an entry whose key no
+  //  longer has that record (taken by the cache, or evicted) is dropped when met. Never taken: a record something may
+  //  still read: a pending fill's source (fill_busy), a plain prefetch's staged expert, a running deep prefetch's layer
+  //  (its thread reads the tier), the layer ensure() serves now (ARC_XCPU's CPU reads its records) and the one before)
+  std::list<std::pair<int, char*>> tq_;
+  int ens_l_ = -1;  // (the layer of the latest ensure())
+  void tier_publish(int l, int e, char* rec) {
+    if (!st.publish(l, e, rec)) return;
+    tq_.push_back({l * NE + e, rec});
+    if (tq_.size() > 2 * (size_t)NL * NE)  // (stale entries swept now and then: the list stays near the tier's size)
+      for (auto it = tq_.begin(); it != tq_.end();)
+        it = st.ram_src(it->first / NE, it->first % NE) == it->second ? std::next(it) : tq_.erase(it);
+  }
+  char* tier_evict(uint64_t rec) {
+    int scanned = 0;
+    for (auto it = tq_.begin(); it != tq_.end() && scanned < 4096;) {
+      const int key = it->first, l = key / NE, e = key % NE;
+      if (st.ram_src(l, e) != it->second) { it = tq_.erase(it); continue; }
+      ++scanned;
+      const int h = l % 2;
+      const bool staged = stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end();
+      if (st.layers[l].rec != rec || l == ens_l_ || l == last_l || (pf_.joinable() && l == pf_layer_) ||
+          fill_busy((size_t)key) || staged) {
+        ++it;
+        continue;
+      }
+      it = tq_.erase(it);
+      if (char* r = st.unhook(l, e)) { ++st.comp_evicted; return r; }
+    }
+    return nullptr;
   }
   // a record for a demotion of expert key off slot address src, copied on list `cl`: pushed to `out`; false: none
   bool demote(int key, const void* src, ze_command_list_handle_t cl, std::vector<Demo>& out,
@@ -858,6 +900,7 @@ struct XCache {
       if (it != chain->end() && !it->second.empty()) d = it->second.back(), it->second.pop_back();
     }
     if (!d) d = st.comp_new(rec);
+    if (!d) d = tier_evict(rec);
     if (!d) { ++st.comp_lost; return false; }
     ZE_CHECK(zeCommandListAppendMemoryCopy(cl, d, src, rec, nullptr, 0, nullptr));
     out.push_back({l, e, d});
@@ -1160,6 +1203,7 @@ struct XCache {
   void ensure(int l, const int* ids, size_t n, bool prompt, bool dummy_rest) {
     const zrt::WhyDefault why_("expert cache: ensure");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     trace_ensure(l, ids, n, prompt);
+    ens_l_ = l;  // (complement mode: tier_evict leaves this layer's records alone)
     // (a deep prefetch of another layer keeps running, unless it uses this layer's staging half)
     if (pf_layer_ < 0 || pf_layer_ == l || pf_layer_ % 2 == l % 2) join();
     const int busy = pf_.joinable() ? pf_layer_ : -1;

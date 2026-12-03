@@ -160,7 +160,10 @@ void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int 
       S.kd = X.kg[2].blk < 256 ? F : Fp;
       ++xcpu_ram_;
     } else {
-      if (!X.gguf)  // (cannot happen: a miss comes here only with its record in the tier, and records stay)
+      // (cannot happen: a miss comes here only with its record in the tier, and its record stays there for the layer:
+      //  without ARC_XTIER_COMP records never leave; with it, they leave only when the cache takes the expert or
+      //  tier_evict takes the record, which leaves the layer ensure() serves alone, xcache.h)
+      if (!X.gguf)
         throw std::runtime_error("ARC_XCPU: layer " + std::to_string(L.il) + " expert " + std::to_string(e) +
                                  " is in neither the RAM tier nor the GGUF");
       for (int i = 0; i < 3; ++i) S.w[i] = X.w[i] + (size_t)e * X.eb[i], S.rb[i] = X.rb[i], S.k[i] = &X.k[i];

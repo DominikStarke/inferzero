@@ -164,16 +164,21 @@ struct Slru : Lru {
 // The RAM tier beside the engine's LRU (--tier, issue #133), one tier of `cap` records for every pool. A miss the
 // tier holds is no SSD read. old: what the SSD reads goes into the tier while it has room, and stays (the engine before
 // ARC_XTIER_COMP). comp: ARC_XTIER_COMP's complement: the SSD's reads stay out; an expert the cache drops goes in if it
-// is not there and there is room; one the cache takes from the tier leaves it
+// is not there and there is room; one the cache takes from the tier leaves it. evict: the complement whose full tier
+// drops its least recently demoted expert for the new one (an exclusive two-level LRU)
 struct Tier {
-  bool comp = false;
+  bool comp = false, evict = false;
   size_t cap = 0;
-  KeySet in;
-  int64_t ssd = 0, hits = 0, lost = 0;
+  Od in;  // (front: the least recently demoted)
+  int64_t ssd = 0, hits = 0, lost = 0, ssd_late = 0, reread = 0;
+  KeySet seen;  // (experts read or held before: an SSD read of one is a re-read, not a first touch)
+  const bool* late = nullptr;  // (the second half of the trace's generation calls)
 };
 struct LruT : Lru {
   Tier* t;
-  LruT(int n_, const std::vector<int>& keys, Tier* t_) : Lru(n_, keys), t(t_) {}
+  LruT(int n_, const std::vector<int>& keys, Tier* t_) : Lru(n_, keys), t(t_) {
+    for (int k : od.order) t->seen.insert(k);  // (the cache's experts at the trace's start were read at load)
+  }
   int access(const std::vector<int>& keys, bool prompt, const KeySet& cur) override {
     int miss = 0;
     for (int k : keys)
@@ -181,18 +186,21 @@ struct LruT : Lru {
     for (int k : keys) {
       if (od.has(k)) continue;
       ++miss;
-      if (t->in.count(k)) {
+      if (t->in.has(k)) {
         ++t->hits;
-        if (t->comp) t->in.erase(k);
+        if (t->comp) t->in.del(k);
       } else {
         ++t->ssd;
-        if (!t->comp && t->in.size() < t->cap) t->in.insert(k);
+        if (t->late && *t->late) ++t->ssd_late;
+        if (!t->seen.insert(k).second) ++t->reread;
+        if (!t->comp && t->in.size() < t->cap) t->in.add(k);
       }
       if ((int)od.size() >= n) {
         const int v = victim(cur);
         od.del(v);
-        if (t->comp && !t->in.count(v)) {
-          if (t->in.size() < t->cap) t->in.insert(v); else ++t->lost;
+        if (t->comp && !t->in.has(v)) {
+          if (t->in.size() >= t->cap && t->evict && t->cap > 0) t->in.pop_front(), ++t->lost;
+          if (t->in.size() < t->cap) t->in.add(v); else ++t->lost;
         }
       }
       od.add(k);
@@ -233,14 +241,18 @@ static size_t pool_index(const Hdr& h, int l) {
   return g >= 0 ? (size_t)g : h.pools.size() - (size_t)(-g);
 }
 
+static bool g_late = false;  // (set by run(): in the second half of the generation calls; --tier counts SSD reads there)
 static void run(const Hdr& h, const std::vector<Call>& calls, const Make& make, Cnt* counts, int64_t& gen_miss,
                 int64_t& prompt_read) {
   std::vector<std::unique_ptr<Policy>> P;
   for (auto& p : h.pools) P.emplace_back(make(p.n, p.keys));
   gen_miss = prompt_read = 0;
-  int64_t gen_calls = 0;
+  int64_t gen_calls = 0, gen_all = 0, gen_seen = 0;
+  for (auto& c : calls) gen_all += !c.run_start && !c.prompt;
+  g_late = false;
   for (auto& c : calls) {
     if (c.run_start) continue;
+    if (!c.prompt) g_late = ++gen_seen > gen_all / 2;
     std::vector<int> keys;
     for (int e : c.ids) keys.push_back(c.l * h.NE + e);
     const KeySet cur(keys.begin(), keys.end());
@@ -328,13 +340,17 @@ int main(int argc, char** argv) {
   if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
     printf("usage: xtrace_sim trace [--tier f1,f2,...] (recorded with ARC_XTRACE=trace)\n"
            "  --tier: a RAM tier of f x every expert beside the trace's cache, its SSD reads under the old policy and\n"
-           "          ARC_XTIER_COMP's complement (issue #133)\n");
+           "          ARC_XTIER_COMP's complement (issue #133)\n"
+           "  --cache f: each pool's slots set to f x its layers' experts instead of the trace's (the trace's keys\n"
+           "          first, the rest empty)\n");
     return argc < 2 ? 2 : 0;
   }
   const char* path = argv[1];
   std::vector<double> tiers;
+  double cache_f = 0;
   for (int a = 2; a + 1 < argc; ++a)
-    if (!strcmp(argv[a], "--tier")) {
+    if (!strcmp(argv[a], "--cache")) cache_f = atof(argv[a + 1]);
+    else if (!strcmp(argv[a], "--tier")) {
       std::string s = argv[a + 1];
       for (size_t p = 0; p <= s.size();) {
         const size_t q = s.find(',', p);
@@ -350,6 +366,11 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     fprintf(stderr, "xtrace_sim: %s: %s\n", path, e.what());
     return 1;
+  }
+  if (cache_f > 0) {
+    std::vector<int> nl(h.pools.size(), 0);
+    for (int l = 0; l < h.NL; ++l) ++nl[pool_index(h, l)];
+    for (size_t g = 0; g < h.pools.size(); ++g) h.pools[g].n = std::max(h.NE, (int)(cache_f * nl[g] * h.NE));
   }
   int64_t ng = 0, gen_routes = 0, runs = 0;
   for (auto& c : calls) {
@@ -388,20 +409,23 @@ int main(int argc, char** argv) {
     for (auto& p : h.pools) cached += p.n;
     printf("  RAM tier beside the cache (%lld slots of %lld experts), records read from the SSD:\n", (long long)cached,
            (long long)h.NL * h.NE);
+    printf("  SSD reads in all / in the second half of the generation (after warm-up) / of experts read or cached before "
+           "(re-reads); tier: records served from it\n");
     for (double f : tiers) {
-      int64_t ssd[2] = {}, hits[2] = {}, lost = 0;
-      for (int m = 0; m < 2; ++m) {
+      printf("  tier %.2f (%lld records), cache + tier %.0f %% of the experts:\n", f, (long long)(f * h.NL * h.NE),
+             100.0 * (cached + f * h.NL * h.NE) / ((double)h.NL * h.NE));
+      const char* names[3] = {"old", "complement", "complement+evict"};
+      for (int m = 0; m < 3; ++m) {
         Tier t;
-        t.comp = m == 1;
+        t.comp = m >= 1, t.evict = m == 2;
         t.cap = (size_t)(f * h.NL * h.NE);
+        t.late = &g_late;
         int64_t gm, pr;
         run(h, calls, [&t](int n, const std::vector<int>& k) -> Policy* { return new LruT(n, k, &t); }, nullptr, gm, pr);
-        ssd[m] = t.ssd, hits[m] = t.hits;
-        if (m == 1) lost = t.lost;
+        printf("    %-17s SSD %8lld, second half %7lld, re-reads %7lld | tier %8lld | %s %lld\n", names[m],
+               (long long)t.ssd, (long long)t.ssd_late, (long long)t.reread, (long long)t.hits,
+               m == 2 ? "evicted" : "dropped (full)", (long long)t.lost);
       }
-      printf("  tier %.2f (%lld records): old %8lld SSD, %8lld from the tier | complement %8lld SSD, %8lld from the "
-             "tier, %lld dropped (full)\n", f, (long long)(f * h.NL * h.NE), (long long)ssd[0], (long long)hits[0],
-             (long long)ssd[1], (long long)hits[1], (long long)lost);
     }
     return 0;
   }
