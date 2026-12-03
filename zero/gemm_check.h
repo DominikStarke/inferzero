@@ -561,6 +561,7 @@
     gc_props_.clear();
     std::vector<float> got;
     std::string det = "equal";
+    const uint64_t hcpu0 = hcpu_n_;  // (the one-token GEMV done by the CPU: a matrix in host memory, engine_hostcpu.h)
     for (int rep = 0; rep < std::max(1, reps); ++rep) {
       try {
         rmsnorm_quant(x, 0, nw, Kp, Mp, T, a32);
@@ -625,7 +626,25 @@
         const std::vector<float> s2 = gc_read<float>(asc_, q2_sc_ / 4 + (size_t)(Kp / B) * Mp);
         tok2.assign(s2.begin() + q2_sc_ / 4, s2.end());  // (the second plane's block scales, as asc)
       }
-      if (T <= 8) {
+      // (the CPU's GEMV (T 1, a matrix the load put in host memory on a discrete card, host_cpu_gemv): its own int8
+      //  copy of the rows, one scale per 32, against the same int8 activations. Before 2026-12-03 these rows took the
+      //  raw rows and FAILed by the copy's rounding, with no kernel in the log: 12 rows of 2e-3 - 9e-3 on a B580 with
+      //  the 27B, #123. The IQ3_S rows kept as their own blocks (ARC_HOST_CPU_NATIVE) are the raw rows)
+      const bool cpu = hcpu_n_ > hcpu0;
+      const auto hm = cpu ? host_mat_.find(w.raw) : host_mat_.end();
+      if (cpu) {
+        r.form = "host CPU";
+        r.kernels += std::string(r.kernels.empty() ? "" : "; ") + "host_cpu_gemv (CPU)";
+      }
+      if (T <= 8 && hm != host_mat_.end() && hm->second.q.size() == (size_t)N * K) {
+        wref.assign(cols.size() * (size_t)K, 0.0);
+        for (size_t ci = 0; ci < cols.size(); ++ci)
+          for (int k = 0; k < K; ++k) {
+            const size_t i = (size_t)cols[ci] * K + k;
+            wref[ci * K + k] = (double)hm->second.q[i] * hm->second.d[i / 32];
+          }
+        r.ref = "the CPU's int8 copy x int8";
+      } else if (T <= 8) {
         wref = deq;
         r.ref = "raw rows x int8";
         int b2 = 0, by2 = 0;

@@ -264,6 +264,40 @@ __kernel void ink_conv1(__global const float* cur, __global const float* w, __gl
   //  the conv's last multiply and this add into one fma, another rounding than ink_conv1 + ink_add)
   if (has_add) add[c] = add[c] + ((volatile __global float*)out)[c];
 }
+// (2026-12-03, a block's first layer without copies: ink_conv1 / ink_conv that also push the stream to the blocks.
+//  Per element, in this order: mode 2 moves the block's old value to chain (the loop's bank); mode >= 1 writes the
+//  stream as the layer started (s0) to keep (the block); then the conv's output to out, the stream from here on (no
+//  add: a block's first layer starts the stream anew). Each work-item reads and writes only its own element of s0,
+//  keep, chain and out, so they may share buffers. The same words as the copies with ink_conv1 / ink_conv)
+__kernel void ink_conv1k(__global const float* cur, __global const float* w, __global const float* dyn, int has_dyn,
+                         int nh, __global float* state, __global float* out, int C, int NC, float scale,
+                         __global const float* s0, __global float* keep, __global float* chain, int mode) {
+  const int c = get_global_id(0);
+  if (c >= C) return;
+  const float o = ink_conv1_c(cur[c], w, dyn, has_dyn, nh, state, c, C, NC, scale);
+  if (mode >= 2) chain[c] = keep[c];
+  if (mode >= 1) keep[c] = s0[c];
+  out[c] = o;
+}
+__kernel void ink_convk(__global const float* cur, __global const float* w, __global const float* dyn, int has_dyn,
+                        int nh, __global const float* state, __global float* out, int C, int T, int NC, float scale,
+                        __global const float* s0, __global float* keep, __global float* chain, int mode) {
+  const int i = get_global_id(0);
+  if (i >= C * T) return;
+  const int t = i / C, c = i % C;
+#define INK_X(tt) ((tt) >= 0 ? cur[(size_t)(tt) * C + c] : state[(size_t)c * (NC - 1) + (NC - 1) + (tt)])
+  float acc = 0.0f;
+  for (int k = 0; k < NC; ++k) acc += w[(size_t)c * NC + k] * INK_X(t - (NC - 1) + k);
+  if (has_dyn) {
+    __global const float* dt = dyn + (size_t)t * nh * NC + (size_t)(c / (C / nh)) * NC;
+    for (int lag = 0; lag < NC; ++lag) acc += INK_X(t - lag) * dt[lag];
+  }
+  const float o = (cur[i] + acc) * scale;
+#undef INK_X
+  if (mode >= 2) chain[i] = keep[i];
+  if (mode >= 1) keep[i] = s0[i];
+  out[i] = o;
+}
 // (I2 step 1) one token's MoE output, its FFN conv and the residual in one launch, one work-item per channel: the
 // experts' sum as moe_combine forms it for Inkling (x zeroed, x += v + sgate sh with the zero gate and sh = x = 0),
 // written to mo; then ink_conv1's conv into out; then cur[c] = cur[c] + out[c] (ink_add). The same values

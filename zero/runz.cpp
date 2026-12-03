@@ -1019,6 +1019,29 @@ static int run_main(int argc, char** argv) {
     const double room = (double)probe.device_mem() - Engine::driver_slack();
     if (probe.w8_resident_bytes() > 0 && probe.device_mem() > 0 && (double)probe.gpu_bytes <= room) eo.w8_budget_gb = 1e9;
   }
+  // (a discrete card the model nearly fills, plan_tight with weights in host memory: the plan's room is an estimate,
+  //  and where the load it gives does not fit the share, more of the weights go to host memory: a dry load, as
+  //  serverz's --ctx auto sizes its load, then the share in host memory raised by the overflow and 0.25 GiB. A B580's
+  //  27B: runz planned 0.52 GiB there and needed 11.43 GiB of an 11.33 GiB card ("does not fit", paging) where serverz
+  //  fitted with its encoders' reserve; #123, 2026-12-03. Not past the RAM free less 4 GiB at ~4 bytes of RAM a byte
+  //  (the raw bytes and the CPU's int8 copy, ARC_HOST_CPU); ARC_HOST_WEIGHTS_GB=N decides it instead)
+  if (!eo.dry && eo.host_weights_gb < 0 && !getenv("ARC_HOST_WEIGHTS_GB")) {
+    EngineOptions e2 = eo;
+    e2.dry = true;
+    Engine probe(model, e2);
+    if (!zrt::integrated() && probe.tight() && probe.host_weight_bytes() > 0 && !probe.fits_share()) {
+      const double GiB = 1073741824.0, over = (double)probe.gpu_bytes - (double)probe.device_mem();
+      const double host = (double)probe.host_weight_bytes() + std::max(0.0, over) + 0.25 * GiB;
+      const double ram = (double)plat::ram_available() - 4.0 * GiB;
+      if (host * 4.0 <= ram) {
+        eo.host_weights_gb = host / GiB;
+        zlog::eprintf("inferzero: the tight plan needs %.2f GiB of GPU memory, over the %.2f GiB card: %.2f GiB of the "
+                      "weights in host memory instead of %.2f (a dry load, as serverz's --ctx auto; ARC_HOST_WEIGHTS_GB=N "
+                      "sets it)\n", probe.gpu_bytes / GiB, probe.device_mem() / GiB, host / GiB,
+                      probe.host_weight_bytes() / GiB);
+      }
+    }
+  }
   Engine eng(model, eo);
   if (const double w8b = eng.w8_resident_bytes(); w8b > 0)
     zlog::eprintf("inferzero: W8 resident for faster prompts: %.2f GiB of %s hold the decoded weights (a speed choice, not "
@@ -1091,9 +1114,14 @@ static int run_main(int argc, char** argv) {
     // (--spill-dry: from here on kernels are made, not run. The load above ran as always: its self-checks read their
     //  results. A MoE model's passes run: the host reads the routing (the expert cache's hits, Inkling's per-layer
     //  routing, the prompt's expert lists), and dry it would read what no kernel wrote; resident or streamed alike)
-    const bool moe = eng.hp.moe || eng.hp.n_expert > 0;
-    const bool dry = spill_dry && !moe && !eng.expert_cache();
-    if (spill_dry && !dry) printf("spill-scan: passes run (--spill-dry: not with a MoE model, the host reads its routing)\n");
+    // (and a model with weights in host memory (a card too small for it, plan_tight): the CPU's one-token GEMVs of
+    //  those read the activations back from the GPU, and pieces of the GPU's own GEMVs follow them; passes run, as the
+    //  B580's 27B needed (#123, 2026-12-03))
+    const bool moe = eng.hp.moe || eng.hp.n_expert > 0, hostw = eng.host_weight_bytes() > 0;
+    const bool dry = spill_dry && !moe && !eng.expert_cache() && !hostw;
+    if (spill_dry && !dry)
+      printf("spill-scan: passes run (--spill-dry: not with %s)\n",
+             moe ? "a MoE model, the host reads its routing" : "weights in host memory, the CPU reads the activations");
     if (dry) {
       zrt::sync();  // (the load's last work done first)
       zrt::launch_dry = true;
@@ -1726,6 +1754,10 @@ static int run_main(int argc, char** argv) {
     // logits row read is compared.
     if (toks.size() < 8) { zlog::eprintf("--slots-check needs a prompt of at least 8 tokens\n"); return 1; }
     eng.add_slots(2);
+    if (eng.slot_count() < 2) {  // (Inkling 2: one slot, as the server keeps it; engine_slots.h add_slots)
+      printf("slots check: skipped, this model holds one conversation slot (the server's too)\n");
+      return 0;
+    }
     {  // (--ctx auto counts with slot_bytes(): it must not count less than a slot takes)
       const bool ok = eng.slot_real_bytes_ <= eng.slot_est_bytes_ + eng.slot_est_bytes_ / 100;
       printf("slot bytes: %zu real, %zu counted: %s\n", eng.slot_real_bytes_, eng.slot_est_bytes_, ok ? "OK" : "MISMATCH");
@@ -2014,6 +2046,10 @@ static int run_main(int argc, char** argv) {
       double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       printf("pp%d run %d: %.1f ms  ->  %.1f tokens/s\n", bench_pp, r, ms, bench_pp / ms * 1000.0);
     }
+    // (--prof: the table is the last prompt pass alone. Profiling stayed on before 2026-12-03, so the plain tokens
+    //  below joined the table (a 512 chunk's launches counted with the generated tokens', test_launch_budget's chunk
+    //  column) and were timed with an event and a wait a kernel)
+    eng.profile = false;
     int tok = 1000;
     // (--prof-gen: the per-kernel profile below is of generation instead. Its steps carry an event a kernel and a wait
     //  each, so the tokens are generated twice: first profiled, for the table and the kernels' sum, then plain, timed

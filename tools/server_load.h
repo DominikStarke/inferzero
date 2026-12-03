@@ -290,6 +290,33 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     if (!so.budget_given) eo.w8_budget_gb = a.budget_gb >= 0 ? a.budget_gb : a.resident ? 1e9 : eo.w8_budget_gb;
     // (the weights the probe put in host memory: the load puts the same, not fewer when RAM got scarcer since, so the
     //  context chosen still fits on the GPU)
+    // (the image / audio encoders' reserve pushing weights to host memory: said with the amount, and that --mmproj -
+    //  frees the room. The reserve itself is kept (the user, 2026-12-03: images always work; text is slower where the
+    //  model barely fits). The amount: the chosen form's probe again without the encoders' part, one more dry load,
+    //  only where the probe put weights in host memory. One GPU only: a split's stages are sized each on its own)
+    const size_t img = enc - so.whisper_bytes;
+    if (a.host_gb > 0 && img > 0 && eo.host_weights_gb < 0 && so.gpus <= 1) {
+      try {
+        int trained = 32768;
+        {
+          const GgufFile g(model);
+          trained = (int)g.get_int(g.get_str("general.architecture") + ".context_length", 32768);
+        }
+        EngineOptions e2 = eo;
+        e2.tight = eo.tight || a.tight;
+        e2.ctx = std::min(16384, trained);  // (as auto_ctx's probe)
+        e2.dry = true;
+        e2.stream_reserve = std::max(e2.stream_reserve, (size_t)so.whisper_bytes);
+        Engine p(model, e2);
+        const double without = (double)p.host_weight_bytes() / 1073741824.0, more = a.host_gb - without;
+        if (more > 0.005)
+          zlog::eprintf("--ctx auto: the encoders' %.2f GiB put %.2f GiB more of the weights in host memory (%.2f GiB in "
+                        "all; text is slower for it). --mmproj - (no images or audio) leaves them on the GPU\n",
+                        img / 1073741824.0, more, a.host_gb);
+      } catch (const std::exception& e) {
+        LOG_DBG("--ctx auto: the weights without the encoders' reserve not sized (%s)\n", e.what());
+      }
+    }
     if (a.host_gb > 0 && eo.host_weights_gb < 0) eo.host_weights_gb = a.host_gb;
     if (a.tight) eo.tight = true;  // (the tight plan the probe forced: its chunks and rings, item 3 C)
   } else if (so.gpus <= 1 && !so.budget_given && eo.ctx > 0) {

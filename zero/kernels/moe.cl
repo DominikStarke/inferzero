@@ -368,12 +368,17 @@ __kernel void moe_down(__global const uint* wd, __global const ushort* sd, __glo
 }
 
 // x[t] += sigmoid-gated shared expert + the token's NU expert outputs. grid (N, T)
+// z (2026-12-03): bit 1 reads x as 0, bit 2 reads sh as 0, in place of the zeroing launch the caller made before
+// (Flash Next / DeepSeek-V4.1's block output: z 1; Inkling's ink_mo_, x and sh at once: z 3). The same sum as on a
+// zeroed buffer, bit for bit: 0 + (v + g * 0) as before, whatever the buffer held
 __kernel void moe_combine(__global float* x, __global const float* sh, __global const float* sgate,
-                          __global const float* y, __global const int* inv, int N) {
+                          __global const float* y, __global const int* inv, int N, int z) {
   const int c = get_global_id(0), t = get_global_id(1);
   if (c >= N) return;
   float v = 0.0f;
 #pragma unroll
   for (int k = 0; k < NU; ++k) v += y[(size_t)inv[t * NU + k] * N + c];
-  x[(size_t)t * N + c] += v + sgate[t] * sh[(size_t)t * N + c];
+  const size_t i = (size_t)t * N + c;
+  const float x0 = (z & 1) ? 0.0f : x[i], s0 = (z & 2) ? 0.0f : sh[i];
+  x[i] = x0 + (v + sgate[t] * s0);
 }

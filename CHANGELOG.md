@@ -2,6 +2,32 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **`runz --slots-check` on Inkling 2 says it is skipped instead of failing.** Inkling 2 holds one conversation at a
+  time (the server has kept it at one slot since 2026-11-24): its caches are not yet in a slot's state, so the check
+  had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
+  are unchanged.
+
+- **`gemm_check` on a card too small for the model checks the CPU's one-token products against the CPU's own form.**
+  On such a card (an Arc B580 with the 27B), part of the weights live in host memory and the CPU computes their
+  one-token products from an 8-bit copy. gemm_check's own test matrices could land there too, and their rows were
+  checked against the original weights, so 12 rows failed by the copy's rounding. They now say "host CPU" and are
+  checked against that copy. `--chunk N` sets the prompt chunk.
+- **Fixed: a new matrix could be computed with an old one's weights on a card too small for the model.** When a
+  matrix kept in host memory was freed, the CPU's copy of it stayed behind, and a buffer made later at the same
+  address could take that copy for its own, so the CPU computed with the wrong weights. Any run that frees matrices
+  and makes new ones could hit it (unloading a model and loading another, gemm_check's test matrices); gemm_check
+  showed it, one row 99 % off. The copy now goes with its matrix.
+- **runz on a card the model nearly fills sizes its load as serverz does.** Where its plan would overflow the card's
+  memory (an Arc B580's 27B: 11.43 GiB on an 11.33 GiB card, "does not fit"), a trial load without the GPU finds by
+  how much, and that much more of the weights (plus a 0.25 GiB margin) goes to host memory, said in one line.
+  `ARC_HOST_WEIGHTS_GB=N` still decides it by hand. iGPUs are unchanged.
+- **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
+  models (the CPU reads the activations there), and says so.
+- **serverz `--ctx auto` says when the room kept for the image / audio encoders moves weights to host memory.** On a
+  card the model nearly fills, that room (1.39 GiB for the 27B's encoders) leaves less of the GPU for the weights, so
+  more of them are read from host memory and text is slower. A line now gives how much more and that `--mmproj -`
+  (no images or audio) keeps them on the GPU. The room itself is kept as it was, so images always work.
+
 - **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
   only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
   holds every expert of the Qwen3.6 35B-A3B and of Inkling 2 Mini: the host stops waiting once a layer (41 and 49
@@ -11,8 +37,20 @@
   are summed into is zeroed by a small kernel instead of a fill that waited for the GPU, 48 waits a Flash Next token
   fewer. The answers are bit for bit the same on the models checked; DeepSeek-V4.1 was not run on the laptop (its
   change is the same swap of the fill for the kernel).
+- **No zeroing launch at all before the MoE combine** (Flash Next, DeepSeek-V4.1, and Inkling 2's prompt). The
+  combine kernel reads its output buffer as zero itself, so the small zeroing kernel above is gone: one launch a MoE
+  layer fewer (48 a 512-token Inkling prompt chunk). Bit for bit the same.
+- **`runz --bench-pp --prof` profiles the prompt pass alone.** The profile stayed on for the generated token after
+  it, so its table counted that token's launches too, and the token ran with a timing event on every kernel.
 - **Inkling 2's buffer copies inside a token by a kernel.** They no longer break the token's work into separate
   pieces (11 a token fewer), which replay on the B-series records and runs as one; bit for bit the same.
+- **Inkling 2's buffer copies removed.** The copy kernels above cost a B60 2.8 % of its generation speed (23 more
+  launches a token, each waiting for the one before). The copies are gone instead:
+  - a block's first layer pushes the stream to its block in the launch that computes the new stream;
+  - the loop's later passes read the earlier pass's values where they already are.
+
+  Launches a token are 1,387 again (1,410 with the copy kernels), still in one piece for replay, bit for bit the same.
+  `tests/test_launch_budget.ps1` now runs the checkout's own kernels whatever folder it starts in.
 - **No host wait to copy the expert table of a layer whose experts are part cached, part not** (Flash Next and the
   other MoE models when the expert cache misses). The table is copied in order with the GPU's work, without waiting:
   Flash Next with misses went from 65.5 host waits a token for writes to 6. Bit for bit the same. `ARC_XLIST_SYNC=1`

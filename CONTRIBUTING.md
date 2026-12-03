@@ -120,7 +120,11 @@ saves a round trip; most items take a minute on a small change.
     size-agnostic loops;
   - no barriers in divergent control flow;
   - local memory sized for an explicit work-group size;
-  - no register spills on the compiler users have (ocloc 26.40, `tools/kernel_isa.sh`) for DG2 and BMG.
+  - no register spills on the compiler users have (ocloc 26.40, `tools/kernel_isa.sh`) for DG2 and BMG;
+  - **no more kernel launches than the budget:** `tests/test_launch_budget.ps1` passes on your card's rows
+    (`tests/launch_budget.txt`: a generated token's launches and a 512-row prompt chunk's, per model). A count above its
+    row fails (OVER): a launch was added, and a generated token's launches cost time on the B-series even when its
+    kernels are tiny. A count below its row is a gain: lower the row in the same commit.
 - **Platforms and text:**
   - Linux and Windows build and behave alike;
   - every PowerShell script works in Windows PowerShell 5.1 and PowerShell 7 (`tests/test_ps_compat.ps1`), and every

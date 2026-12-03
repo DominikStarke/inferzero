@@ -157,6 +157,85 @@ That property is what every speed change is held to:
     - Memory: 16 bytes of VRAM. Kernels: no scratch with ocloc 26.40 on tgllp, mtl-h, dg2-g10 and bmg (`gemv` /
       `gemv_v` +40-64 instructions; `amax_probe`).
 
+- **2026-12-03, the prompt chunk's launch count measured alone, and the MoE combine's zeroing folded into it**
+  (`zero/runz.cpp` `--bench-pp --prof`; `zero/kernels/moe.cl` `moe_combine`'s `z`, `zero/engine_moe.h`).
+  - The measurement: `--bench-pp 512 --n 1 --prof` left the profile on after the prompt, so its table counted the
+    generated token's launches too (and timed that token with an event a kernel). Every chunk count read was the row
+    plus the model's token count: 4B / 9B 964 = 538 + 426, the 27B 2,359 = 1,522 + 837, the 35B 1,864 = 1,232 + 632.
+    The profile now stops after the prompt runs; the rows were right.
+  - Inkling's 48 real extra a chunk: the unfused `ink_mo_` combine of the prompt was zeroed by `zero_k` before
+    `moe_combine` in each of its 48 MoE layer visits. `moe_combine` now takes `z` (bit 1: x read as 0, bit 2: the
+    shared expert's input read as 0) and the zeroing launch is gone: Inkling z 3, Flash Next / DeepSeek-V4.1's block
+    output z 1 (their `zero_k(hco_)` of 2026-12-03 gone too: 48 launches a Flash Next token fewer, outside the budget's
+    models). The sum is the same, 0 + (v + g * 0), whatever the buffer held.
+  - `test_launch_budget` (the laptop): every token and chunk count = its row, 0 over, 0 under; Inkling's chunk 3,776
+    -> **2,341** (the row; 3,776 was 2,341 + 48 + 1,387).
+  - Answers: the 12 golden hashes = the baselines (Flash Next and Inkling included). `moe_combine`: no scratch on
+    ocloc 26.40 mtl-h / dg2-g10 / bmg.
+  - Memory: none.
+
+- **2026-12-03, Inkling's copies gone (step 1's follow-up)** (`zero/kernels/ops_inkling.cl` `ink_conv1k` / `ink_convk`,
+  `zero/engine_inkling.h` `ink_conv_push`, `ink_forward`'s loop). Step 1's `wcopy` launches cost the B60 2.8 %: same
+  owner, Inkling IQ3_S, tg 38.88 / 38.88 -> 37.78 / 37.82 tok/s, 1,475 -> 1,498 launches a token, the same GPU time.
+  - What changed: 23 copies a token gone.
+    - A block's first layer: the conv's launch also writes the stream to its block and its output into the stream
+      (two copies each, 8 a token).
+    - The loop's later passes:
+      - the prelude's stream is read in its block (block 1, pushed by the core's first layer in every pass);
+      - the previous pass's output stays in its buffer (the stream and the bank's output swap, twice a token);
+      - the bank's one block is read in the blocks until the pass overwrites it; the overwriting launch moves it to
+        the bank first.
+
+      That is 7 copies a token: one before the loop and three in each later pass.
+    - DSpark, or another loop shape, keeps the copies (`ink_copy`): DSpark's taps read the stream.
+  - Answers: the 12 golden hashes = the baselines; Inkling with `ARC_INK_FUSE=0` = the baselines. Inkling `--snap-test`: device and host snapshots bit-identical. Inkling
+    `--slots-check` fails on main 4bdf3a5f the same way (rows from the first generated one differ), so not this change:
+    a row of its own. DSpark not run (no drafter on the laptop).
+  - Inkling 2 Mini UD-IQ4_XS, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token, main 4bdf3a5f ->
+    the branch, A B B A: launches 1,410 -> **1,387** (`tests/launch_budget.txt`'s row again), segments 1 = 1, host waits
+    1 = 1; a 512-row prompt chunk 3,822 -> 3,776 launches (`--bench-pp 512 --n 1 --prof`). `test_launch_budget`: every
+    model's token count = its row. tg 11.07 / 10.83 (main) against 10.77 / 11.02 (the branch): the laptop's run to run spread. The B60 owner's
+    A B B A against 2026.12.03.01 is to come.
+  - Kernels: `ink_conv1k` / `ink_convk` are `ink_conv1` / `ink_conv` with the pushes added, no spills on the laptop; no
+    scratch messages with ocloc 26.40 on mtl-h, dg2-g10 and bmg.
+  - Memory: none (views of the blocks).
+  - `tests/test_launch_budget.ps1` ran runz in the folder it was started from, so runz read that folder's kernels. From
+    the main checkout, the branch's runz failed (`zeKernelCreate(ink_convk)`). It now starts its runs in its own root.
+    Its 512-chunk rows are behind main on every model (main 4bdf3a5f: the 4B 964 against 538, the 27B 2,359 against
+    1,522, the 35B 1,864 against 1,232, Inkling 3,822 against 2,341; the prompt's H8R path since the rows were
+    measured): not changed here.
+
+- **2026-12-03, gemm_check's 12 FAIL rows on a B580 (#123): the CPU's one-token GEMV, checked against its own form**
+  (`zero/gemm_check.h`, `zero/engine_load.h` `free_buf`, `tools/gemm_check.cpp` `--chunk`, `zero/runz.cpp`
+  `--spill-dry`).
+  - The cause: gemm_check loads the model without its matrices, so plan_tight's share of the weights in host memory
+    (0.52 GiB on the B580's 27B) was left over, and gemm_check's own case matrices took it. With `ARC_HOST_CPU` (on by
+    default on discrete cards) a one-token GEMV of such a matrix runs on the CPU from its int8 copy (one scale per 32):
+    no kernel, so the kernels column showed only `rmsnorm_quant`, and the reference took the raw rows: 2e-3 - 9e-3, the
+    copy's rounding.
+  - A second bug, found with it: a freed matrix's CPU copy (`host_mat_` / `host_raw_`) stayed keyed by its buffer, and
+    a later buffer at the same address used it: on the laptop one Q3_K row read another matrix's copy (error 0.989).
+    `free_buf` now drops them.
+  - Now: those rows say form "host CPU", kernel "host_cpu_gemv (CPU)", reference "the CPU's int8 copy x int8".
+  - The laptop as the B580 (the 27B, `ARC_GPU_MEM_GB=11.5 ARC_HOST_CPU=1 ARC_H8=1`, `gemm_check --quick --seed 1`):
+
+    | build | ok | not ok | host CPU rows |
+    |---|---|---|---|
+    | main 4bdf3a5f | 1,242 | 41 (one-token rows of Q8_0 / Q4_0 / Q4_1 / Q5_0 / Q5_1, 1e-3 - 1e-2; Q3_K 0.989) | - |
+    | the branch | 1,284 | **0** | 46, errors ~1e-7 |
+    | the branch, no cap (no host memory) | 1,272 | 0 | 0 (as before) |
+
+  - `runz --spill-scan --spill-dry` with weights in host memory runs its passes (the CPU reads the activations), as
+    with MoE models, and says so. `gemm_check --chunk N` sets the prompt chunk (the B580 ran at 1,024).
+  - Speed and the model's answers: unchanged (gemm_check and runz's scan only; `free_buf`'s erase touches no live
+    matrix).
+  - runz's tight plan sized by a dry load (`zero/runz.cpp`, before the load): on a discrete card where plan_tight puts
+    weights in host memory and the load it plans is over the card (`fits_share`), the host share is raised by the
+    overflow and 0.25 GiB (not past the RAM free less 4 GiB at 4 bytes a byte). The B580's 27B (#123): 0.52 GiB in
+    host memory, 11.43 GiB on an 11.33 GiB card, "does not fit"; serverz fitted only with its 1.39 GiB encoder reserve
+    (its room grows by it). Not run on a discrete card yet (the laptop's iGPU skips it): the B580 owner's run, with
+    `ARC_FIT_PARTS=1` asked on #123 to calibrate plan_tight's room itself.
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
   one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.

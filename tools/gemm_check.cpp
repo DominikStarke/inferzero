@@ -116,6 +116,7 @@ static int run(int argc, char** argv) {
   std::string model, out;
   std::vector<std::string> weights;
   Engine::GcOptions o;
+  int chunk = 0;  // (--chunk N: the engine's prompt chunk, as a card with less memory gets it: a 12 GB B580's 27B runs at 1024, #123)
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -135,12 +136,14 @@ static int run(int argc, char** argv) {
     else if (a == "--seed") o.seed = std::stoull(next());
     else if (a == "--types") o.types = next();
     else if (a == "--reps") o.reps = std::max(1, std::stoi(next()));
-    else throw std::runtime_error("unknown option " + a + " (--model M --out F --quick --seed N --types A,B --reps N --offsets)");
+    else if (a == "--chunk") chunk = std::max(0, std::stoi(next()));
+    else throw std::runtime_error("unknown option " + a + " (--model M --out F --quick --seed N --types A,B --reps N --offsets --chunk N)");
   }
   if (!weights.empty()) return weights_stats(weights, out);
   if (model.empty()) {
     fprintf(stderr, "usage: gemm_check --model M.gguf [--out results.tsv] [--quick] [--seed N] [--types Q4_K,IQ3_S] [--reps N] [--offsets]\n"
                     "                  [--stage all|dense|fused|experts]   (experts: a MoE model's, the 35B-A3B's)\n"
+                    "                  [--chunk N]   (the engine's prompt chunk, as a card with less memory gets it)\n"
                     "       gemm_check --weights M.gguf [--weights N.gguf ...] [--out stats.tsv]   (no GPU: the rows' means)\n");
     return 1;
   }
@@ -151,6 +154,7 @@ static int run(int argc, char** argv) {
   if (!getenv("ARC_W8_PARTIAL_GB")) plat::set_env("ARC_W8_PARTIAL_GB", "0");
   EngineOptions eo;
   eo.ctx = 4096;  // (the checks need no context: the smallest a model takes leaves the most room for their weights)
+  eo.chunk = chunk;  // (0: the engine's own choice)
   // (a MoE model's expert cache at 1 GiB unless ARC_XCACHE_GB is set: the automatic size fills what the model leaves, so
   //  a 16 GB card's cases were "no room on the GPU", the A770's 35B-A3B 832 of 1,005 (#117). The expert checks run the
   //  model's own expert layers through the cache, a miss streamed in as in any run: the same values in a smaller cache)
