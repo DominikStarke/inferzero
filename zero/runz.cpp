@@ -1545,7 +1545,7 @@ static int run_main(int argc, char** argv) {
     constexpr int NC = 6;
     const float dmaxs[NC] = {0.0f, 40.0f * 0.6f, 40.0f + 2.0f, 64.0f, 64.0f, 64.0f};
     const uint32_t needs[NC] = {0, 0, 0, 21, 257, 2};
-    long rows = 0, gpu_bad = 0, draws = 0, exact = 0, bad = 0, fallback_rows = 0;
+    long rows = 0, gpu_bad = 0, draws = 0, exact = 0, bad = 0, fallback_rows = 0, am_eq = 0, am_bad = 0, am_none = 0;
     std::vector<long> win06, win10;  // (per row: the logits within 24 / 40 of the max)
     std::map<std::string, long> why_full;  // (the draws that took the full row, by sample_sparse's reason)
     std::vector<Engine::CompactRow> cr[NC];
@@ -1656,6 +1656,22 @@ static int run_main(int argc, char** argv) {
       eng.full_row(0, l);
       rec.push_back(tok);
       tok = argmax(l);
+      // (the head's own argmax, decode.cl -DHEAD_AMAX: max_element's token, or none where the head has no such form)
+      if (int ht = -1; !eng.head_argmax(ht)) {
+        ++am_none;
+      } else if (ht == tok) {
+        ++am_eq;
+      } else if (am_bad++ < 5) {
+        printf("sample check: row %d: the head's argmax %d, max_element %d\n", i, ht, tok);
+      }
+    }
+    printf("sample check: the head's own argmax: %ld equal to max_element, %ld differ, %ld rows without it\n", am_eq, am_bad,
+           am_none);
+    gpu_bad += am_bad;
+    if (am_eq + am_bad > 0) {  // (the same key on synthetic rows: ties across work-groups, negatives, -0 / +0, -inf)
+      const std::string why = eng.amax_selfcheck();
+      printf("sample check: the head's argmax on synthetic rows: %s\n", why.empty() ? "equal to max_element" : why.c_str());
+      if (!why.empty()) ++gpu_bad;
     }
     {  // a full row is refused once another head has written the logits
       const std::vector<float> nl = eng.forward(&tok, 1);
@@ -2019,6 +2035,8 @@ static int run_main(int argc, char** argv) {
       const auto& lg = eng.forward(&t, 1);
       eng.defer_logits = false;
       if (!eng.compact_pending()) return (int)(std::max_element(lg.begin(), lg.end()) - lg.begin());
+      // (the head's own argmax first: no launch of its own; else, as before, lg_max / lg_compact)
+      if (int ht = -1; eng.head_argmax(ht)) return ht;
       eng.compact_logits(1, 0.0f, 0, {}, amax);
       if (amax[0].complete && !amax[0].cand.empty()) return amax[0].cand[0].first;
       eng.full_row(0, amax_row);

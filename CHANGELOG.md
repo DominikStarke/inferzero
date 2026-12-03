@@ -31,6 +31,9 @@
   `--dflash`) included. On the laptop, a 4B token with
   penalties or tools takes 54.5 ms instead of 56.5-64 ms; without them, speed is unchanged.
   - The whole row is still read for logprobs, tool / JSON constraints, several slots and split models.
+  - runz's `--bench-pp` takes its greedy token from the output head's own launch, without a launch of its own: the
+    host reads 8 bytes. It needs 64-bit atomics on the GPU (checked at start; otherwise a kernel of its own finds
+    it, as before) and checks itself against the CPU's choice at first use. Flash Next's head reads as before.
   - `ARC_LOGITS_FULL=1` reads every row whole.
   - `ARC_LAUNCH_STATS=1` logs per request how many steps were read sparse.
   - `runz --sample-check` tests it.

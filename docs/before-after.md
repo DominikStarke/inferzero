@@ -132,6 +132,30 @@ That property is what every speed change is held to:
     histogram, the mask and the extra tokens, allocated at the first compaction. Host none beyond the read rows.
   - Kernels: explicit local size 256; no private memory and no spills on the laptop (`ARC_ZE_KPROPS=1`); no scratch
     messages with the users' ocloc 26.40 (`tools/kernel_isa.sh`) on mtl-h, dg2-g10 and bmg.
+  - **The review's second round (2026-12-03): the greedy token from the output head's own launch** (way 7 of the
+    design: `zero/kernels/decode.cl` `-DHEAD_AMAX` in `gemv` / `gemv_v`, `zero/engine_compact.h` `head_argmax`).
+    runz's `--bench-pp` read its greedy token through `lg_max`, a launch of its own. Now each sub-group of the
+    one-token head folds its rows into a 64-bit key (the value's bits ordered as floats, a NaN on top, -0 as +0, the
+    row inverted below them) and `atom_max`es it into one of two 8-byte slots, zeroing the other. The host reads 8 bytes.
+    - Not with the fused two-pass head (Q2F: Flash Next), a split-K head or a split model: those read as before.
+    - Needs `cl_khr_int64_base_atomics` and `cl_khr_int64_extended_atomics` from the device at run time (else
+      `lg_max`, one line).
+    - A self-check at first use compares the row with `max_element`, then seven synthetic rows (all -inf; negative
+      ties in different work-groups; +0 before -0 and the reverse; -inf around one finite value; all equal; positive
+      ties 1,024 apart). A mismatch turns it off for the run, with a warning. `--sample-check` prints both.
+    - Answers:
+      - the 12 golden hashes = the baselines;
+      - `--sample-check --n 24`: the head's token equal to `max_element` on 24 of 24 rows on the 4B (plain and
+        `--mtp`), the 27B and Inkling 2; Flash Next 24 rows without it (Q2F); the synthetic rows equal;
+      - replay forced on the iGPU (`ARC_REPLAY=1 ARC_REPLAY_FORCE=1`): the 4B, the 4B `--mtp` and the 27B `--mtp`
+        24 of 24 each, 22 steps replayed and 0 fallen back each. The slot is a plain argument that replay compares and
+        updates.
+    - Launches a token (test_launch_budget): the 4B / 9B 426, the 27B 837, the 35B 632, each equal to its row.
+    - Speed, runz `--bench-pp 512 --n 128`, tg tok/s, three runs each, before -> after (the laptop slows as it warms):
+      the 4B 20.08 / 19.11 / 18.08 -> 19.64 / 19.47 / 19.80; the 27B 5.18 / 4.73 / 4.56 -> 5.13 / 4.85 / 4.67.
+      Neutral on the iGPU, where a launch is cheap. The B-series to measure.
+    - Memory: 16 bytes of VRAM. Kernels: no scratch with ocloc 26.40 on tgllp, mtl-h, dg2-g10 and bmg (`gemv` /
+      `gemv_v` +40-64 instructions; `amax_probe`).
 
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the

@@ -100,6 +100,90 @@
     }
     compact_gen_ = logits_gen_;
   }
+  // The last one-token head's greedy token, from its own launch (decode.cl -DHEAD_AMAX, docs/design-step-waits.md
+  // step 5, way 7: no launch of its own, an 8-byte read instead of the row): the first row holding the row's maximum,
+  // as max_element over the vocabulary. false: no such head since (another head, the CPU's head in host memory, a
+  // two-pass or split head) or a NaN in the row; the caller then reads the row
+  bool head_argmax(int& tok) {
+    if (!am_head_ || am_off_ || !am_buf_ || am_gen_ != logits_gen_) return false;
+    uint64_t key = 0;
+    CL_CHECK(clEnqueueReadBuffer(cl_.queue, am_buf_, CL_TRUE, (size_t)am_last_ * 8, 8, &key, 0, nullptr, nullptr));
+    if (key == 0 || (key >> 32) == 0xFFFFFFFFull) return false;
+    tok = (int)(0xFFFFFFFFu - (uint32_t)key);
+    if (tok < 0 || tok >= amax_vocab()) return false;
+    if (!am_checked_) {  // (once, at first use: this row against max_element, then the synthetic rows)
+      am_checked_ = true;
+      std::vector<float> row((size_t)amax_vocab());
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, row.size() * 4, row.data(), 0, nullptr, nullptr));
+      const int want = (int)(std::max_element(row.begin(), row.end()) - row.begin());
+      std::string why;
+      if (want != tok) why = "row 0: token " + std::to_string(tok) + ", max_element " + std::to_string(want);
+      else why = amax_selfcheck();
+      if (!why.empty()) {
+        am_off_ = true;
+        LOG_WRN("the output head's own argmax differs from max_element (%s): the logits are read instead\n", why.c_str());
+        return false;
+      }
+      LOG_DBG("the output head's own argmax: its self-check passed\n");
+    }
+    return true;
+  }
+  // (the head's key on synthetic rows: ties in different work-groups, negatives, -0 / +0, -inf, a row of -inf only;
+  //  each against max_element. "" when all equal, else the first that differs. runz --sample-check runs it too)
+  std::string amax_selfcheck() {
+    const float ni = -std::numeric_limits<float>::infinity();
+    const int n = 4096;
+    std::vector<std::vector<float>> rows;
+    rows.push_back(std::vector<float>(n, ni));  // (all -inf: the first row)
+    {
+      std::vector<float> r(n, -3.0f);  // (negatives, the maximum tied across work-groups)
+      r[17] = r[3000] = r[4095] = -1.25f;
+      rows.push_back(r);
+    }
+    {
+      std::vector<float> r(n, -2.0f);  // (+0 before -0: max_element keeps the first)
+      r[50] = 0.0f, r[1100] = -0.0f;
+      rows.push_back(r);
+    }
+    {
+      std::vector<float> r(n, -2.0f);  // (-0 before +0)
+      r[60] = -0.0f, r[2100] = 0.0f;
+      rows.push_back(r);
+    }
+    {
+      std::vector<float> r(n, ni);  // (-inf around one finite negative, at the end)
+      r[n - 1] = -1e30f;
+      rows.push_back(r);
+    }
+    {
+      std::vector<float> r(n, 1.0f);  // (every value equal: the first row)
+      rows.push_back(r);
+    }
+    {
+      std::vector<float> r(n);  // (positives, ties past 1024 apart: the same work-item's grid stride)
+      for (int i = 0; i < n; ++i) r[i] = (float)(i % 97) * 0.5f - 20.0f;
+      r[5] = r[5 + 1024] = r[5 + 2048] = 99.0f;
+      rows.push_back(r);
+    }
+    cl_kernel k = kernel("decode", "-DQT=14 -DGROWS=2 -DHEAD_AMAX=1", "amax_probe");
+    for (size_t c = 0; c < rows.size(); ++c) {
+      cl_mem v = buf((size_t)n * 4, rows[c].data());
+      const uint64_t z = 0;
+      cl_mem o = buf(8, &z);
+      set_args(k, 0, v, n, o);
+      const size_t gws = 1024, lws = 256;  // (4 work-groups, 4 values each: ties land in different ones)
+      run("amax_probe", k, 1, &gws, &lws);
+      uint64_t key = 0;
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, o, CL_TRUE, 0, 8, &key, 0, nullptr, nullptr));
+      free_buf(v);
+      free_buf(o);
+      const int got = key ? (int)(0xFFFFFFFFu - (uint32_t)key) : -1;
+      const int want = (int)(std::max_element(rows[c].begin(), rows[c].end()) - rows[c].begin());
+      if (got != want)
+        return "synthetic row " + std::to_string(c) + ": token " + std::to_string(got) + ", max_element " + std::to_string(want);
+    }
+    return std::string();
+  }
   // the last forward / verify left its rows deferred (defer_logits was set and its path has a deferred read)
   bool compact_pending() const { return deferred_ && logits_gen_ == deferred_gen_; }
   // row r of the head compact_logits() read, in full: false when a head has written logits_ since
@@ -122,6 +206,41 @@
   std::vector<uint32_t> lg_mask_host_;
   std::vector<uint32_t> lg_host_;
   uint32_t lg_last_count_ = 0;
+  // (the head's argmax, head_argmax: two 8-byte slots, a token's head maximizing into one and zeroing the other; the
+  //  slot of the last such head and its head count)
+  cl_mem am_buf_ = nullptr;
+  int am_slot_ = 0, am_last_ = 0;
+  uint64_t am_gen_ = ~0ull;
+  bool am_head_ = false;  // (lm_head's one-token kernel built with -DHEAD_AMAX: matmul1)
+  bool am_checked_ = false, am_off_ = false;  // (head_argmax's self-check done; failed: the row read instead)
+  // (the device's 64-bit atomics at run time (CL_DEVICE_EXTENSIONS, zero/clrt.h i64max), not the compiler's: without
+  //  them the head is built without -DHEAD_AMAX and greedy reads go through lg_max as before, with one line)
+  bool amax_wanted() const {
+    if (!compact_ok() || q2mm_) return false;
+    if (!cl_.i64max) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_INF("the output head's own argmax: no 64-bit atomics on this GPU (cl_khr_int64_extended_atomics), the "
+                "greedy token is found by a kernel of its own\n");
+      return false;
+    }
+    return true;
+  }
+  int amax_vocab() const { return hp.inkling ? ink_vocab() : hp.n_vocab; }
+  void amax_args(cl_kernel k) {
+    if (!am_head_) return;
+    if (!am_buf_) {
+      const uint64_t z[2] = {0, 0};
+      am_buf_ = buf(16, z);
+    }
+    set_args(k, 11, am_buf_, am_slot_);  // (after gemv / gemv_v's 11 arguments: HEAD_AMAX_ARG)
+  }
+  void amax_done() {
+    if (!am_head_) return;
+    am_last_ = am_slot_;
+    am_slot_ ^= 1;
+    am_gen_ = logits_gen_;
+  }
   // what forward() / verify() return: nothing when their head was deferred (the host's rows are an older step's: a
   // caller that reads them instead of compact_logits() fails on an empty vector rather than sampling a stale row)
   const std::vector<float>& host_rows(const std::vector<float>& v) const {

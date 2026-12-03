@@ -184,7 +184,16 @@ This matters only where not every expert fits: Flash Next on the B60 / B70, the 
   - for `--dump-logits`, KL and perplexity, which don't use this path.
 
   Draft acceptance compares tokens only, so the `--mtp` / `--dflash` rows are compacted.
-- **GPU argmax:** runz's `--bench-pp` generation loop (no sampler) reads one (token, logit) pair a token.
+- **GPU argmax:** runz's `--bench-pp` generation loop (no sampler) reads its greedy token from the output head's own
+  launch (way 7, the review's second round):
+  - each sub-group `atom_max`es a 64-bit key (ordered float bits, the row inverted) into one of two slots and zeroes
+    the other; the host reads 8 bytes;
+  - the slot flips with each such head launch, not each token, and a read is valid only if no head has written the
+    logits since (`logits_gen_`), so draft and verify heads make the host read the row;
+  - replay compares and updates the slot like any argument;
+  - it needs the device's 64-bit atomics (else `lg_max`) and passes a self-check at first use (the row and seven
+    synthetic rows against `max_element`);
+  - not with Q2F, split-K or split models.
 - **Switches and checks:**
   - `ARC_LOGITS_FULL=1` reads every row whole;
   - `ARC_LAUNCH_STATS=1` prints a line per request: `logits: sparse N / full M (reasons)`;

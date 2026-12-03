@@ -1924,8 +1924,11 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
           grows = w.g1rows, split = 1;
         if (!fz) w.g1srows = grows, w.g1split = split;
         const std::string split_def = split > 1 ? " -DSPLITK=" + std::to_string(split) : std::string();
+        // (the output head's argmax in its own launch, -DHEAD_AMAX: engine_compact.h head_argmax)
+        if (&w == &lm_head_ && !fz) am_head_ = split == 1 && amax_wanted();
+        const std::string am_def = &w == &lm_head_ && !fz && am_head_ ? " -DHEAD_AMAX=" + std::to_string(amax_vocab()) : std::string();
         w.g1k[fz] = kernel("decode", xe2_gemv_grf() + "-DQT=" + std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) +
-                                         head_defs(w) + probe_def + split_def + (q2_fuse_ ? " -DQ2F" + q2_defs_ : std::string()) +
+                                         head_defs(w) + am_def + probe_def + split_def + (q2_fuse_ ? " -DQ2F" + q2_defs_ : std::string()) +
                                          (vk ? std::string() : xe2_gemv_pf()) + iq3t_def(w) + xe2_gv_sgn(),
                            vk ? "gemv_v" : "gemv");
       }
@@ -1954,14 +1957,17 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         for (int r0 = 0; r0 < N; r0 += rp) {
           int n = std::min(rp, N - r0), co = c_off + r0;
           set_args(k, 0, from(w.raw, (size_t)r0 * row_bytes), n, K, tabs_, aq_, asc_, absum_, M, C, co, a);
+          if (&w == &lm_head_ && !fz) amax_args(k);  // (the pieces' rows by c_off: one slot over all of them)
           const size_t sgp = (size_t)(n + grows - 1) / grows, lp = vk ? 256 : xe2_gemv_wg(sgp);
           size_t gp = (sgp * 16 + lp - 1) / lp * lp;
           launch_bytes(gemv_bytes((uint64_t)row_bytes * n, K, n, 1, a));
           run(name, k, 1, &gp, &lp);
         }
+        if (&w == &lm_head_ && !fz) amax_done();
         return;
       }
       set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a);
+      if (&w == &lm_head_ && !fz) amax_args(k);
       // (gemv_v stages its tables with the first 64 items of a work-group: it keeps 256)
       const size_t sgs = (size_t)(N + grows - 1) / grows * split, l1 = vk || split > 1 ? 256 : xe2_gemv_wg(sgs);  // (S sub-groups of a row group in one work-group)
       size_t g1 = (sgs * 16 + l1 - 1) / l1 * l1;
@@ -1975,6 +1981,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       } else {
         run(name, k, 1, &g1, &l1);
       }
+      if (&w == &lm_head_ && !fz) amax_done();
       return;
     }
     if (cur_T_ > 1 && cur_T_ <= 8) {
