@@ -80,6 +80,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, Phase 1 of the shared GEMM layer: every GEMM call through `linear()` / `linear_gu()` / `experts()`
+  behind `ARC_GEMM_SHARED`** (off by default; branches 1-5: `zero/gemm/`, the model files, the encoders, the split
+  model's shards, the spill record). Meant to change nothing: the logits bit for bit with the switch off and on (the
+  golden prompts on the 4B, 9B, 27B, 35B, Inkling 2 Mini and Flash Next, equal to the baselines; `ARC_TP_SIM=1` on the
+  4B and 27B at 2 and 3 GPUs, off vs on equal; the speech encoders' output and text equal, f16 and int8),
+  gemm_check --quick 1,399 rows equal, the launch counts equal. Speed, laptop (Core Ultra 5 125H), Qwen3.8 27B GSQ-RCO
+  IQ3_S, A B B A, `runz --bench-pp 4096 --n 1` and `--bench-pp 512 --n 128`: off pp4096 127.8 tok/s (125.6-130.0),
+  tg128 5.33 (5.18-5.48); on **130.4** (127.2-133.5), tg128 **5.39** (5.26-5.51): within the runs' spread, no cost.
+  VRAM / RAM: none.
+
 - **2026-12-03, runz's resident W8 without the fixed 9 GB budget; no 16 GiB partial-W8 ceiling** (follow-up of item 3
   C; `zero/runz.cpp`: without `--budget`, a dry probe with every layer's decoded copy resident at the run's own context,
   taken where it fits the GPU less the driver's part, else the engine's default as before; `zero/engine_load.h`

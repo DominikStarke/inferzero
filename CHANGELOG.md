@@ -14,11 +14,16 @@
   runs at depth keep their own limits.
 - **A stopped kit picks up where it stopped.** Run it again on the same release: the newest unfinished kit file in the
   folder keeps its finished steps and only the others run (a step that failed runs again). `-NoResume` /
-  `--no-resume` starts a new file. The file is saved after every step.
+  `--no-resume` starts a new file. The file is saved after every step. A file from another card (`-Device`) or from
+  a `-Shared` run is not taken up by a run without them.
 - **Progress and `-Only`.** A line per step shows where the kit is, the time so far and an estimate of what is left.
   `-Only S,E` / `--only S,E` runs just those steps (A, P, S, E, G, F, D).
 - **No more spill-scan rows cut by other output.** `gpu_guard.ps1` copies only whole lines while a program runs, and
   runz writes each scan row at once; a load message could land inside a row and the kit lost that kernel form.
+- **Plain help, and where to post.** The kit's help (its head comment, printed when it starts without a model, and
+  `--help` on Linux) begins with the one command to run, where the file lands and `-Device` for a second card, then
+  one line per option, as in CONTRIBUTING.md section 1. At the end the kit names the card's thread to post the file in
+  (#121-#131), picked from the card it ran on.
 
 ## 2026-12-03 (unreleased): the shared GEMM layer, Phase 1 begins
 
@@ -47,6 +52,11 @@
   part) and the DeltaNet a / b projection of a split model (`gdn_ab`) call `linear`: every GPU product of one model,
   on one GPU or several, now goes through the layer. Bit for bit with the switch off and on (`ARC_TP_SIM=1`, 2 and 3
   shards).
+- **The layer's spill record.** With the switch on, every kernel a route builds is recorded once with the GPU kind,
+  the route (`matmul`'s own branches now name theirs: `gemv`, `gemv_mt`, `h8`, `x16`, `tile`; `xw_gu` / `gemv_gu`
+  for gate and up) and the driver's spill and private bytes; `ARC_GEMM_PLAN=1` prints each as a `gemm-layer: form`
+  line. The contributor kit's new `-Shared` (`--shared` in `contrib_kit.sh`) runs every step with the layer on, keeps
+  those lines in step A and counts the forms and the spilling ones. Check-only: nothing is chosen by the record yet.
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 

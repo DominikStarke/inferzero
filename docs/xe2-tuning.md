@@ -1225,6 +1225,51 @@ BMG-G21, also makes the B580 and the B50; the engine tells it apart by its PCI d
 Each switch set by hand still wins: `ARC_GEMM_XW_TM=32 ARC_GEMM_XW_NC=4 ARC_GEMM_XW_WGX=4 ARC_GEMM_XW_PF=3
 ARC_GEMM_XW_PFD=2 ARC_GEMV_WAVE=1` is the B70's form on a B60.
 
+## 20. A Pro B60 on release 2026.12.02.03: Inkling 2 Mini and `ARC_REPLAY` (a Reddit user, 2026-12-03)
+
+A Pro B60 (24 GB) on Windows 11, driver 32.0.101.8976, with an i5-13500T, 64 GB RAM and the display on the iGPU, so
+nothing else ran on the B60. Command: `runz <model> --bench-pp N --n 128`. The 4K runs were each repeated in a
+separate process and agreed within ~1 %.
+
+**Inkling 2 Mini (unsloth UD-IQ4_XS):**
+
+| Prompt | Prompt tok/s | Generation tok/s | GPU buffers |
+|---|---|---|---|
+| 4,096 | 661-693 | 35.3 | 17.89 GiB |
+| 4,096, `ARC_REPLAY=1` | 686-691 | 35.3 | |
+| 32,768 | 279-281 | 30.2 | 19.01 GiB |
+| 32,768, `ARC_REPLAY=1` | 280-285 | 30.3 | |
+
+At 4K, a generation step takes 28.3 ms (median) and reads 3,430 MB of weights, which is 121 GB/s, or 27 % of the
+452 GB/s the card measured. The host line reads `routing reads 13030 ms (waiting for the GPU)`.
+
+The B70 generates at 39.4 tok/s with the four Inkling switches (#122). Its bandwidth is 1.3 times the B60's, but its
+generation speed is only 1.1 times as high, and both cards stay far below their bandwidth. So Inkling's generation
+is bound by the per-layer waits for the router's result and by kernel launches, not by memory. That is the work
+planned for Phase 2's expert route ([plan](plan-2026-11-30.md) item 7).
+
+**`ARC_REPLAY=1`:** it replays cleanly on every model (`127 steps replayed, 2 recorded, 0 fell back`), and the speed
+change is within noise:
+
+| Model, 4K prompt | Generation, off -> on |
+|---|---|
+| Inkling 2 Mini UD-IQ4_XS | 35.37 -> 35.32 |
+| Qwen3.6-35B-A3B Q4_K_M | 95.71 -> 94.16 |
+| Qwen3.8-27B Q4_0 | 23.65 -> 23.44 |
+
+The launch saving that `replay_probe` measured (49 %) doesn't show as speed on this card, as on a B70 under Linux
+(#122). The step still waits on the host for each layer's routing, and each wait cuts the replay into another
+segment. Replay works, bit for bit and with no fallback, so it becomes the default on the B-series, and the waits are
+the work: the per-layer routing reads removed so that a token replays as one segment ([plan](plan-2026-11-30.md)
+item 7, point 6).
+
+**This release against 2026.11.25.01 (4K prompt, the same card):**
+
+| Model | Prompt / generation, 11.25.01 | Prompt / generation, 12.02.03 |
+|---|---|---|
+| Qwen3.8-27B Q4_0 | 1,794 / 20.7 | 1,855 / 23.6 (+3 % / +14 %) |
+| Qwen3.6-35B-A3B Q4_K_M | 3,081 / 95.0 | 3,130 / 95.7 |
+
 ## 19. Switches for tests, debugging and tuning (not user options)
 
 These are read by the engine but are not in the options catalog (`scripts/options.tsv`, [options.md](options.md)).

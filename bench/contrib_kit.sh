@@ -1,6 +1,26 @@
 #!/usr/bin/env bash
-# The contributor kit (docs/gemm-inventory.md table J; the user, 2026-11-27): one command on a contributor's card that
-# writes one file to attach to the GitHub issue, with what the shared GEMM layer's inventory needs from that card:
+# The contributor kit: measures your card and writes one file to post (CONTRIBUTING.md section 1).
+# Close the server and anything else using the GPU, then from the release folder in a terminal:
+#   bash bench/contrib_kit.sh --model ~/models/your-model.gguf
+# (Windows: powershell -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model C:\models\your-model.gguf)
+# It writes inferzero-kit-<date>.txt in the folder you run it from, with user and computer names and paths taken out,
+# and at the end names the card thread to post it in (#121-#131). With more than one card: --device 0, --device 1 and
+# so on, one run per card. Split models (one model over several cards) are not run by the kit: see #131, step 2 (the
+# runz --gpus N runs).
+# Options:
+#   --model a.gguf[,b.gguf]  the models to measure (one after another)
+#   --device N               which card (ZE_AFFINITY_MASK); one run per card
+#   --out FILE               the file to write (default inferzero-kit-<date>.txt)
+#   --quick                  one speed run each instead of two
+#   --depth                  also the speed after long prompts (~10-30 more minutes a model)
+#   --full                   the spill scan over the tuner's forms too (an hour or more a model)
+#   --shared                 every run with ARC_GEMM_SHARED=1: only when a test ask says so
+#   --only A,P,S,E,G,F,D     those steps only (A or F runs too when a step needs its lines)
+#   --no-resume              a new file, even when an unfinished one is there
+#   --step-limit S           a run still going after S seconds is stopped as a hang (default 600)
+#   --self-test              checks the name hiding on sample lines, no GPU run
+#
+# What the steps are (for maintainers; docs/gemm-inventory.md table J; the user, 2026-11-27):
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
 #   P  the proof: the hashes of the golden prompts' logits (tests/gemm_golden.ps1's base and short) and gemm_check
 #      --quick (the matrix products against a CPU reference on this card);
@@ -9,12 +29,9 @@
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
-#   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
-#   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
-#       [--step-limit S] [--only A,P,S,E,G,F,D] [--no-resume] [--self-test]
-# --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. Measured on a Core Ultra 5
-# 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models
-# (one load a set).
+#   D  (--depth) generation after long prompts, the prompt's speed at their length.
+# Measured on a Core Ultra 5 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18
+# sets); more for larger models (one load a set).
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
 # the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model. Streamed
@@ -24,18 +41,18 @@
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
 # and commit: the newest unfinished inferzero-kit-*.txt in this folder (or --out's file) keeps its finished steps, and
 # only the others run, below them. A step that failed (an exit code, a scan that failed, a server that never listened)
-# runs again. --no-resume: a new file whatever is there.
-# --only A,P,S,E,G,F,D: those steps only (D: the depth runs, as --depth). S needs step A's lines and D needs F's
-# context: when no earlier run of this file has them, A or F runs too (said).
-# --full: step S also over the tuner's forms (bench/gpu_sweep.sh's lists, one value a run): for fitting kernels, many
-# more runs (an hour or more a model).
+# runs again.
+# --only: S needs step A's lines and D needs F's context: when no earlier run of this file has them, A or F runs too
+# (said). D is the depth runs, as --depth.
+# --full: bench/gpu_sweep.sh's lists, one value a run: for fitting kernels, not a merge gate.
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
 # F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
-# per-step times show the slope over depth); ~10-30 more minutes a model. Off with --quick.
-# --step-limit S: a run that has not ended after S seconds is a hang, stopped by gpu_guard (default 600; it was 1,800,
-# and one hung set of an Iris Xe's spill scan waited it out twice, #130). The depth runs keep their own limits (by
-# length), the memory step's server its 900 s.
-# --self-test: the name hiding over fixed sample lines, no GPU run; exit 1 on any line not as expected.
+# per-step times show the slope over depth). Off with --quick.
+# --step-limit: stopped by gpu_guard (it was 1,800 s, and one hung set of an Iris Xe's spill scan waited it out twice,
+# #130). The depth runs keep their own limits (by length), the memory step's server its 900 s.
+# --shared: ARC_GEMM_SHARED=1, docs/plan-2026-11-30.md item 4; the file's name says "shared". Its hashes and speed are
+# to equal a run without it. Step A then also keeps the layer's record of the kernel forms each route built on this GPU
+# kind with the driver's spill bytes ("gemm-layer: form"), and counts them.
 # bench/contrib_kit.ps1 is the same for Windows; the two must stay the same (change both together). Every GPU run goes
 # through bench/gpu_guard.sh. It starts only when no other GPU job runs (a server of yours included: close it first),
 # and stops only the server it started. The runs use the defaults: the shell's ARC_* / INFERZERO_* switches are cleared
@@ -48,7 +65,9 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0 STEP_LIMIT=600 ONLY="" NO_RESUME=0
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SHARED=0 SELFTEST=0 STEP_LIMIT=600 ONLY="" NO_RESUME=0 KIT_THREAD=""
+# the usage, from this file's head comment (its lines up to the options' end)
+usage() { awk 'NR == 1 { next } !/^#/ || /^#$/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
@@ -57,11 +76,13 @@ while [ $# -gt 0 ]; do
     --quick) QUICK=1; shift;;
     --depth) DEPTH=1; shift;;
     --full) FULL=1; shift;;
+    --shared) SHARED=1; shift;;
     --step-limit) STEP_LIMIT=$2; shift 2;;
     --only) ONLY="$ONLY $(printf '%s' "$2" | tr 'a-z,' 'A-Z ')"; shift 2;;
     --no-resume) NO_RESUME=1; shift;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--step-limit S] [--only A,P,S,E,G,F,D] [--no-resume] [--self-test])" >&2; exit 1;;
+    -h|--help) usage; exit 0;;
+    *) usage >&2; echo "" >&2; echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 for x in $ONLY; do case "$x" in A|P|S|E|G|F|D) ;; *) echo "--only takes the steps A, P, S, E, G, F and D (not $x)" >&2; exit 1;; esac; done
@@ -193,6 +214,25 @@ kit_done() {  # DIR MODEL_FILE KEY: the kept section's file of that model whose 
   [ -f "$1/done.tsv" ] || return 0
   awk -F'\t' -v mf="$2" -v k="$3" '$1 == mf && index($2, k) == 1 { print $3; exit }' "$1/done.tsv"
 }
+# the card's thread to post the file in (CONTRIBUTING.md section 1), from the line runz printed in step A: the card's
+# name for the B-series (one thread a card), the PCI id for the rest; "" when neither is known
+kit_thread() {  # STEP_A_TEXT
+  local n h v=0
+  n=$(printf '%s\n' "$1" | sed -n 's/.*platform "[^"]*" (\([^,]*\), driver.*/\1/p' | head -1)
+  h=$(printf '%s\n' "$1" | grep -oE 'PCI id 0x[0-9a-fA-F]{4}' | head -1 | sed 's/PCI id 0x//')
+  [ -n "$h" ] && v=$((16#$h))
+  if [[ "$n" =~ (^|[^A-Za-z0-9])B70([^A-Za-z0-9]|$) ]]; then echo "#122 (Pro B70)"
+  elif [[ "$n" =~ (^|[^A-Za-z0-9])B60([^A-Za-z0-9]|$) ]]; then echo "#121 (Pro B60)"
+  elif [[ "$n" =~ (^|[^A-Za-z0-9])B5[78]0([^A-Za-z0-9]|$) ]]; then echo "#123 (B580 / B570)"
+  elif [[ "$n" =~ (^|[^A-Za-z0-9])B50([^A-Za-z0-9]|$) ]]; then echo "#124 (Pro B50)"
+  elif { [ $v -ge $((0xB080)) ] && [ $v -le $((0xB0BF)) ]; } || [[ "$n" =~ (^|[^A-Za-z0-9])B3[79]0([^A-Za-z0-9]|$) ]]; then echo "#126 (B390 / Panther Lake)"
+  elif [ $v -ge $((0x5690)) ] && [ $v -le $((0x56FF)) ]; then echo "#125 (Alchemist)"
+  elif [ $v -eq $((0x7D51)) ] || [ $v -eq $((0x7DD1)) ]; then echo "#127 (140T / Arrow Lake-H)"
+  elif [ $v -ge $((0x6400)) ] && [ $v -le $((0x64FF)) ]; then echo "#128 (140V / Lunar Lake)"
+  elif [ $v -ge $((0x7D00)) ] && [ $v -le $((0x7DFF)) ]; then echo "#129 (Meteor Lake and other Xe-LPG iGPUs)"
+  elif [[ "$1" == *'platform "Intel(R) OpenCL Graphics (integrated)"'* ]] && ! { [ $v -ge $((0xE200)) ] && [ $v -le $((0xE2FF)) ]; }; then echo "#130 (Iris Xe / UHD)"
+  fi
+}
 
 if [ $SELFTEST = 1 ]; then
   HIDE_SED="$TMP/self.sed"
@@ -256,11 +296,22 @@ if [ $SELFTEST = 1 ]; then
      [ "$(read_kit "$kf" "release: 2026.12.04.01" "$TMP/rk2")" = "another release" ] &&
      { cat "$kf"; echo "# end: the kit finished, x"; } > "$kf.2" && [ "$(read_kit "$kf.2" "release: 2026.12.03.01, commit abc1234" "$TMP/rk3")" = finished ]; then okr=1; fi
   if [ $okr = 1 ]; then echo "ok    resume: kept $(printf '%s' "${got%\~}" | sed 's/~/, /g')"; else bad=$((bad + 1)); echo "WRONG resume: $st, kept $got"; fi
+  # (the card's thread at the end: by the name for the B-series, by the PCI id for the rest)
+  while IFS='|' read -r ig nm id want; do
+    th=$(kit_thread "inferzero: kernels compiled by OpenCL platform \"Intel(R) OpenCL Graphics$ig\" ($nm, driver 1, PCI id 0x$id); platforms: x")
+    if { [ -n "$want" ] && [[ "$th" == "$want "* ]]; } || { [ -z "$want" ] && [ -z "$th" ]; }; then echo "ok    thread for $nm: ${th:-(none: the list)}"
+    else bad=$((bad + 1)); echo "WRONG thread for $nm: ${th:-(none)} (expected ${want:-none})"; fi
+  done < <(printf '%s\n' ' (integrated)|Intel(R) Arc(TM) Graphics|7d55|#129' '|Intel(R) Arc(TM) Pro B60 Graphics|e211|#121' \
+             '|Intel(R) Arc(TM) Pro B70 Graphics|e223|#122' '|Intel(R) Arc(TM) B580 Graphics|e20b|#123' \
+             '|Intel(R) Arc(TM) Pro B50 Graphics|e212|#124' '|Intel(R) Arc(TM) A770 Graphics|56a0|#125' \
+             ' (integrated)|Intel(R) Arc(TM) B390 GPU|b080|#126' ' (integrated)|Intel(R) Arc(TM) 140T GPU|7d51|#127' \
+             ' (integrated)|Intel(R) Arc(TM) 140V GPU|64a0|#128' ' (integrated)|Intel(R) Iris(R) Xe Graphics|9a49|#130' \
+             '|Intel(R) Graphics [0xe2ff]|e2ff|')
   if [ $bad = 0 ]; then echo "self-test: all ok"; else echo "self-test: $bad WRONG"; exit 1; fi
   exit 0
 fi
 
-[ -n "$MODELS" ] || { echo "give --model <a.gguf>[,<b.gguf>]: the models you run (the 27B, the 35B-A3B, Inkling 2 ...)" >&2; exit 1; }
+[ -n "$MODELS" ] || { usage >&2; echo "" >&2; echo "Give --model with your model's path." >&2; exit 1; }
 IFS=',' read -r -a MODEL_LIST <<< "$MODELS"
 for m in "${MODEL_LIST[@]}"; do [ -f "$m" ] || { echo "model not found: $m" >&2; exit 1; }; done
 # (each model's path made absolute: the runs start in the package folder, below)
@@ -270,7 +321,7 @@ for i in "${!MODEL_LIST[@]}"; do m="${MODEL_LIST[$i]}"; MODEL_LIST[$i]="$(cd "$(
 #  stop anything it did not start)
 BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward|gemm_check' 2>/dev/null | tr '\n' ' ')
 if [ -n "$BUSY" ]; then echo "Another GPU job runs: $BUSY. Close it (a server of yours too) and start the kit again." >&2; exit 2; fi
-[ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$(date '+%Y%m%d-%H%M').txt"
+[ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$([ "$SHARED" = 1 ] && printf 'shared-')$(date '+%Y%m%d-%H%M').txt"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac  # (where it was started, before the cd below)
 HIDE_SED="$TMP/hide.sed"
 MDIRS="" MFILES=""
@@ -289,6 +340,11 @@ if [ $NO_RESUME = 0 ]; then
   else cand=$(ls -t "$PWD"/inferzero-kit-*.txt 2>/dev/null | head -1); fi
   if [ -n "$cand" ]; then
     st=$(read_kit "$cand" "$REL_LINE" "$RK")
+    # (and the same card and layer: a --device 1 or --shared run's file is not this run's)
+    DEV_LINE="device: $([ -n "$DEVICE" ] && echo "ZE_AFFINITY_MASK=$DEVICE" || echo "the default")"
+    SH_LINE="shared GEMM layer: $([ "$SHARED" = 1 ] && echo on || echo off)"
+    if [ "$st" = ok ] && ! grep -qxF "$DEV_LINE" "$cand"; then st="another card's run (its device line is not '$DEV_LINE')"; fi
+    if [ "$st" = ok ] && ! grep -q "^$SH_LINE" "$cand"; then st="$([ "$SHARED" = 1 ] && echo "not ")a --shared run"; fi
     if [ "$st" = ok ]; then RESUME=1; OUT="$cand"
     elif [ -n "$OUT_GIVEN" ]; then echo "Not resumed from $(basename "$cand"): $st; a new file."; fi
   fi
@@ -317,6 +373,7 @@ done
 # (driver and runtime switches stay as the user set them: their names, not values, go into the file as a warning)
 RTVARS=$(env | sed -n 's/^\(ZE_[A-Za-z0-9_]*\|IGC_[A-Za-z0-9_]*\|NEO[A-Za-z0-9_]*\)=.*/\1/p' | grep -v '^ZE_AFFINITY_MASK$' | sort | tr '\n' ' ')
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
+[ "$SHARED" = 1 ] && export ARC_GEMM_SHARED=1  # (--shared: every run on the shared layer)
 
 # the processes started by one process, its children's children too
 descendants() {
@@ -618,6 +675,7 @@ if [ -n "$RT" ]; then while IFS= read -r l; do add "runtime: $l"; done <<< "$RT"
 if [ -n "$DEVICE" ]; then add "device: ZE_AFFINITY_MASK=$DEVICE"; else add "device: the default"; fi
 add "switches cleared for the runs: ${CLEARED:--}"
 add "step limit: $STEP_LIMIT s (a run longer is taken for a hang and stopped; the depth runs have their own)"
+if [ "$SHARED" = 1 ]; then add "shared GEMM layer: on (ARC_GEMM_SHARED=1, --shared)"; else add "shared GEMM layer: off (the default)"; fi
 [ -n "$RTVARS" ] && add "warning: driver / runtime variables set (kept for the runs): $RTVARS"
 [ -n "$ONLY" ] && add "steps: only$(printf '%s' "$ONLY" | sed 's/ *$//') (--only)"
 fi
@@ -641,10 +699,24 @@ for m in "${MODEL_LIST[@]}"; do
   if [ $RUN_A = 1 ] || [ $NEED_A = 1 ]; then
     [ $RUN_A = 0 ] && echo "  (step A runs too: step S reads its lines)"
     ta=$SECONDS
-    step "$A_KEY" '(gemm-plan|^inferzero:|^loaded:|^model words:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
+    step "$A_KEY" '(gemm-plan|gemm-layer|^inferzero:|^loaded:|^model words:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
     A_OUT="${STEP_OUT:-}"
     RUN_SEC[$m]=$((SECONDS - ta > 5 ? SECONDS - ta : 5))
+    # (--shared: the layer's record of step A, one line a kernel form with its route and spill bytes; counted here, the
+    #  spilling ones listed again. Check-only)
+    if [ "$SHARED" = 1 ]; then
+      LF=$(printf '%s\n' "$A_OUT" | grep -oE 'gemm-layer: form [^ ]+ \| [^ ]+ \| [^ ]+ \| spill [0-9]+ \| private [0-9]+ \|' || true)
+      NF=$(printf '%s' "$LF" | grep -c . || true)
+      SP=$(printf '%s\n' "$LF" | awk -F' [|] ' '$4 ~ /^spill [1-9]/')
+      NS=$(printf '%s' "$SP" | grep -c . || true)
+      KINDS=$(printf '%s\n' "$LF" | awk '{print $3}' | grep . | sort -u | paste -sd, - | sed 's/,/, /g')
+      add "shared layer: $NF kernel forms recorded${KINDS:+ (GPU kind $KINDS)}, $NS of them spilling"
+      while IFS= read -r l; do
+        [ -n "$l" ] && add "  spills: $(printf '%s' "$l" | awk -F' [|] ' '{sub(/^spill /, "", $4); print $2 " | " $3 " | " $4 " bytes"}')"
+      done <<< "$SP"
+    fi
   fi
+  [ -z "$KIT_THREAD" ] && KIT_THREAD=$(kit_thread "$A_OUT")  # (for the last line: where to post)
   # P: the proof (the logits' hashes, gemm_check --quick)
   kit_step "$m" P "P. proof" 3 && proof "$m"
   # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
@@ -729,4 +801,6 @@ add ""
 add "# end: the kit finished, $(date '+%Y-%m-%d %H:%M')"
 DONE=1
 echo
-echo "Done. Please attach this file to the GitHub issue: $OUT"
+if [ -n "$KIT_THREAD" ]; then where="your card's thread, https://github.com/rizagp/inferzero/issues/${KIT_THREAD#\#}"
+else where="your card's thread (#121-#131, CONTRIBUTING.md section 1)"; fi
+echo "Done. Attach $OUT to a comment in $where, with the card, OS, driver and release."

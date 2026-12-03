@@ -200,6 +200,29 @@ inline void spill_scan_note(const char* name, const std::string& opts, uint32_t 
     if (r.name == name && r.opts == opts) return;  // (a split model's shards, or a second engine: the form once)
   spill_scan_rows.push_back({name, opts, priv, spill, spill_scan_phase.load(std::memory_order_relaxed)});
 }
+// The shared GEMM layer's spill record (zero/gemm/layer.h, Phase 1): while the layer runs a product with
+// ARC_GEMM_SHARED=1 it names the thread's GPU kind and route here; a kernel created meanwhile is recorded once a form
+// (kind, route, kernel, build options, GPU) with the driver's spill and private bytes, and with ARC_GEMM_PLAN=1 said
+// as one "gemm-layer: form" line (bench/contrib_kit's step A keeps them). Check-only: nothing is chosen by it yet
+struct GemmFormRow {
+  std::string kind, route, name, opts, device;
+  uint32_t priv = 0, spill = 0;
+};
+inline thread_local const char* gemm_form_kind = nullptr;
+inline thread_local const char* gemm_form_route = nullptr;
+inline std::mutex gemm_forms_mu;
+inline std::vector<GemmFormRow> gemm_forms;
+inline void gemm_form_note(const char* name, const std::string& opts, const std::string& device, uint32_t priv,
+                           uint32_t spill) {
+  std::lock_guard<std::mutex> g(gemm_forms_mu);
+  for (const GemmFormRow& r : gemm_forms)
+    if (r.route == gemm_form_route && r.name == name && r.opts == opts && r.device == device) return;
+  gemm_forms.push_back({gemm_form_kind ? gemm_form_kind : "?", gemm_form_route, name, opts, device, priv, spill});
+  static const bool say = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;
+  if (say)
+    LOG_INF("gemm-layer: form %s | %s | %s | spill %u | private %u | %s | %s\n", gemm_forms.back().kind.c_str(),
+            gemm_form_route, name, spill, priv, device.c_str(), opts.c_str());
+}
 inline ze_context_handle_t ctx = nullptr;
 inline ze_driver_handle_t driver = nullptr;
 inline Dev dev0;
@@ -2104,11 +2127,12 @@ struct ClRt {
     //  turns that off too. One zeKernelGetProperties a kernel made, at its creation)
     static const int kprops = getenv("ARC_ZE_KPROPS") ? (atoi(getenv("ARC_ZE_KPROPS")) != 0 ? 1 : 0) : -1;
     const bool scan = zrt::spill_scan_on.load(std::memory_order_relaxed);
-    if (kprops != 0 || scan) {
+    if (kprops != 0 || scan || zrt::gemm_form_route) {  // (gemm_form_route: the shared layer's record, above)
       ze_kernel_properties_t kp{};
       kp.stype = (ze_structure_type_t)0x1e;
       if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS) {
         if (scan) zrt::spill_scan_note(name, prog->opts, kp.privateMemSize, kp.spillMemSize);
+        if (zrt::gemm_form_route) zrt::gemm_form_note(name, prog->opts, device_id, kp.privateMemSize, kp.spillMemSize);
         if (kprops == 0) {
           // (runz --spill-scan with ARC_ZE_KPROPS=0: recorded, not said)
         } else if (kprops == 1 && (kp.privateMemSize || kp.spillMemSize))

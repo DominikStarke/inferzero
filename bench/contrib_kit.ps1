@@ -1,5 +1,26 @@
-# The contributor kit (docs/gemm-inventory.md table J; the user, 2026-11-27): one command on a contributor's card that
-# writes one file to attach to the GitHub issue, with what the shared GEMM layer's inventory needs from that card:
+# The contributor kit: measures your card and writes one file to post (CONTRIBUTING.md section 1).
+# Close the server and anything else using the GPU. Open the release folder, type powershell in File Explorer's
+# address bar and press Enter, then run (with your model's path):
+#   powershell -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model C:\models\your-model.gguf
+# (Linux: bash bench/contrib_kit.sh --model ~/models/your-model.gguf)
+# It writes inferzero-kit-<date>.txt in the folder you run it from, with user and computer names and paths taken out,
+# and at the end names the card thread to post it in (#121-#131). With more than one card: -Device 0, -Device 1 and so
+# on, one run per card. Split models (one model over several cards) are not run by the kit: see #131, step 2 (the
+# runz --gpus N runs).
+# Options:
+#   -Model a.gguf[,b.gguf]  the models to measure (one after another)
+#   -Device N               which card (ZE_AFFINITY_MASK); one run per card
+#   -Out FILE               the file to write (default inferzero-kit-<date>.txt)
+#   -Quick                  one speed run each instead of two
+#   -Depth                  also the speed after long prompts (~10-30 more minutes a model)
+#   -Full                   the spill scan over the tuner's forms too (an hour or more a model)
+#   -Shared                 every run with ARC_GEMM_SHARED=1: only when a test ask says so
+#   -Only A,P,S,E,G,F,D     those steps only (A or F runs too when a step needs its lines)
+#   -NoResume               a new file, even when an unfinished one is there
+#   -StepLimit S            a run still going after S seconds is stopped as a hang (default 600)
+#   -SelfTest               checks the name hiding on sample lines, no GPU run
+#
+# What the steps are (for maintainers; docs/gemm-inventory.md table J; the user, 2026-11-27):
 #   A  which kernel and options each matrix product takes (ARC_GEMM_PLAN=1), and the start-up lines (XMX, H8, spills);
 #   P  the proof: the hashes of the golden prompts' logits (tests\gemm_golden.ps1's base and short) and gemm_check
 #      --quick (the matrix products against a CPU reference on this card);
@@ -8,11 +29,9 @@
 #   E  the speed: prompt 512 and 4,096 tokens, generation 128 tokens, two runs each;
 #   G  the launches a generated token (ARC_LAUNCH_STATS=1) and the kernels' launch counts (--prof / --prof-gen);
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
-#   E at depth (-Depth): generation after long prompts, the prompt's speed at their length.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model <a.gguf>[,<b.gguf>] [-Device N]
-#       [-Out <file>] [-Quick] [-Depth] [-Full] [-StepLimit S] [-Only A,P,S,E,G,F,D] [-NoResume] [-SelfTest]
-# -Device N: which GPU (ZE_AFFINITY_MASK). -Quick: one speed run each instead of two. Measured on a Core Ultra 5 125H:
-# the 4B with -Quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models (one load a set).
+#   D  (-Depth) generation after long prompts, the prompt's speed at their length.
+# Measured on a Core Ultra 5 125H: the 4B with -Quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for
+# larger models (one load a set).
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
 # the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model. Streamed
@@ -22,18 +41,18 @@
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
 # and commit: the newest unfinished inferzero-kit-*.txt in this folder (or -Out's file) keeps its finished steps, and
 # only the others run, below them. A step that failed (an exit code, a scan that failed, a server that never listened)
-# runs again. -NoResume: a new file whatever is there.
-# -Only A,P,S,E,G,F,D: those steps only (D: the depth runs, as -Depth). S needs step A's lines and D needs F's context:
-# when no earlier run of this file has them, A or F runs too (said).
-# -Full: step S also over the tuner's forms (bench\gpu_sweep.ps1's lists, one value a run): for fitting kernels, many
-# more runs (an hour or more a model).
-# -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in F,
-# less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
-# per-step times show the slope over depth); ~10-30 more minutes a model. Off with -Quick.
-# -StepLimit S: a run that has not ended after S seconds is a hang, stopped by gpu_guard (default 600; it was 1,800, and
-# one hung set of an Iris Xe's spill scan waited it out twice, #130). The depth runs keep their own limits (by length),
-# the memory step's server its 900 s.
-# -SelfTest: the name hiding over fixed sample lines, no GPU run; exit 1 on any line that does not come out as expected.
+# runs again.
+# -Only: S needs step A's lines and D needs F's context: when no earlier run of this file has them, A or F runs too
+# (said). D is the depth runs, as -Depth.
+# -Full: bench\gpu_sweep.ps1's lists, one value a run: for fitting kernels, not a merge gate.
+# -Depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
+# F, less the 128 generated and 16), each up to the limit, then 128 generated tokens, once each (one prompt pass: the
+# per-step times show the slope over depth). Off with -Quick.
+# -StepLimit: stopped by gpu_guard (it was 1,800 s, and one hung set of an Iris Xe's spill scan waited it out twice,
+# #130). The depth runs keep their own limits (by length), the memory step's server its 900 s.
+# -Shared: ARC_GEMM_SHARED=1, docs/plan-2026-11-30.md item 4; the file's name says "shared". Its hashes and speed are
+# to equal a run without it. Step A then also keeps the layer's record of the kernel forms each route built on this GPU
+# kind with the driver's spill bytes ("gemm-layer: form"), and counts them.
 # bench/contrib_kit.sh is the same for Linux; the two must stay the same (change both together). Every GPU run goes
 # through bench\gpu_guard.ps1. It starts only when no other GPU job runs (a server of yours included: close it first),
 # and stops only the server it started. The runs use the defaults: the shell's ARC_* / INFERZERO_* switches are cleared
@@ -53,6 +72,7 @@ param(
   [int]$StepLimit = 600,
   [string[]]$Only = @(),
   [switch]$NoResume,
+  [switch]$Shared,
   [switch]$SelfTest
 )
 $ErrorActionPreference = "Stop"
@@ -187,6 +207,35 @@ function Get-KitDone($done, [string]$mf, [string]$key) {
   foreach ($k in $done.Keys) { if ($k.StartsWith("$mf|$key")) { return $done[$k] } }
   return $null
 }
+# the card's thread to post the file in (CONTRIBUTING.md section 1), from the line runz printed in step A: the card's
+# name for the B-series (one thread a card), the PCI id for the rest; "" when neither is known
+function Get-KitThread([string]$aOut) {
+  $n = [regex]::Match($aOut, 'platform "[^"]*" \(([^,]+), driver').Groups[1].Value
+  $v = 0
+  $h = [regex]::Match($aOut, 'PCI id 0x([0-9a-fA-F]{4})').Groups[1].Value
+  if ($h) { [void][int]::TryParse($h, [Globalization.NumberStyles]::HexNumber, $null, [ref]$v) }
+  if ($n -match '\bB70\b') { return "#122 (Pro B70)" }
+  if ($n -match '\bB60\b') { return "#121 (Pro B60)" }
+  if ($n -match '\bB5[78]0\b') { return "#123 (B580 / B570)" }
+  if ($n -match '\bB50\b') { return "#124 (Pro B50)" }
+  if (($v -ge 0xB080 -and $v -le 0xB0BF) -or $n -match '\bB3[79]0\b') { return "#126 (B390 / Panther Lake)" }
+  if ($v -ge 0x5690 -and $v -le 0x56FF) { return "#125 (Alchemist)" }
+  if ($v -eq 0x7D51 -or $v -eq 0x7DD1) { return "#127 (140T / Arrow Lake-H)" }
+  if ($v -ge 0x6400 -and $v -le 0x64FF) { return "#128 (140V / Lunar Lake)" }
+  if ($v -ge 0x7D00 -and $v -le 0x7DFF) { return "#129 (Meteor Lake and other Xe-LPG iGPUs)" }
+  if ($aOut -match 'platform "Intel\(R\) OpenCL Graphics \(integrated\)"' -and -not ($v -ge 0xE200 -and $v -le 0xE2FF)) { return "#130 (Iris Xe / UHD)" }
+  return ""
+}
+# the usage, from this file's head comment (its lines up to the options' end)
+function Get-KitUsage {
+  $u = @()
+  foreach ($l in @(Get-Content -Encoding UTF8 -LiteralPath $PSCommandPath | Select-Object -First 25)) {
+    if ($l -notmatch '^#') { break }
+    if ($l -eq '#') { break }
+    $u += ($l -replace '^# ?', '')
+  }
+  return ($u -join "`n")
+}
 
 if ($SelfTest) {
   # fixed cases, checked against the expected text: a user name with a letter outside ASCII (also as mangled), the 8.3
@@ -260,12 +309,25 @@ if ($SelfTest) {
   $okr = $okr -and -not (Read-KitFile $kf "release: 2026.12.04.01").ok -and -not (Read-KitFile ($kf + "`n# end: the kit finished, x") "release: 2026.12.03.01, commit abc1234").ok
   if (-not $okr) { $bad++ }
   Write-Host "$(if ($okr) { 'ok   ' } else { 'WRONG' }) resume: kept $(@($rk.done.Keys) -join ', ')"
+  # (the card's thread at the end: by the name for the B-series, by the PCI id for the rest)
+  $pf = 'inferzero: kernels compiled by OpenCL platform "Intel(R) OpenCL Graphics{0}" ({1}, driver 1, PCI id 0x{2}); platforms: x'
+  foreach ($c in @(@(" (integrated)", "Intel(R) Arc(TM) Graphics", "7d55", "#129"), @("", "Intel(R) Arc(TM) Pro B60 Graphics", "e211", "#121"),
+                   @("", "Intel(R) Arc(TM) Pro B70 Graphics", "e223", "#122"), @("", "Intel(R) Arc(TM) B580 Graphics", "e20b", "#123"),
+                   @("", "Intel(R) Arc(TM) Pro B50 Graphics", "e212", "#124"), @("", "Intel(R) Arc(TM) A770 Graphics", "56a0", "#125"),
+                   @(" (integrated)", "Intel(R) Arc(TM) B390 GPU", "b080", "#126"), @(" (integrated)", "Intel(R) Arc(TM) 140T GPU", "7d51", "#127"),
+                   @(" (integrated)", "Intel(R) Arc(TM) 140V GPU", "64a0", "#128"), @(" (integrated)", "Intel(R) Iris(R) Xe Graphics", "9a49", "#130"),
+                   @("", "Intel(R) Graphics [0xe2ff]", "e2ff", ""))) {
+    $th = Get-KitThread ($pf -f $c[0], $c[1], $c[2])
+    $okt = $(if ($c[3]) { $th.StartsWith($c[3] + " ") } else { $th -eq "" })
+    if (-not $okt) { $bad++ }
+    Write-Host "$(if ($okt) { 'ok   ' } else { 'WRONG' }) thread for $($c[1]): $(if ($th) { $th } else { '(none: the list)' })"
+  }
   Write-Host "self-test: $(if ($bad) { "$bad WRONG" } else { 'all ok' })"
   if ($bad) { exit 1 }
   return
 }
 
-if ($Model.Count -eq 0) { throw "give -Model <a.gguf>[,<b.gguf>]: the models you run (the 27B, the 35B-A3B, Inkling 2 ...)" }
+if ($Model.Count -eq 0) { Write-Host (Get-KitUsage); Write-Host ""; Write-Host "Give -Model with your model's path." -ForegroundColor Red; exit 1 }
 $Only = @($Only | ForEach-Object { "$_" -split "[, ]+" } | Where-Object { $_ } | ForEach-Object { $_.ToUpper() })
 foreach ($x in $Only) { if (@("A", "P", "S", "E", "G", "F", "D") -notcontains $x) { throw "-Only takes the steps A, P, S, E, G, F and D (not $x)" } }
 if ($Only -contains "D") { $Depth = [switch]$true; $Quick = [switch]$false }
@@ -280,7 +342,7 @@ if ($busy.Count) {
   exit 2
 }
 $outGiven = [bool]$Out
-if (-not $Out) { $Out = Join-Path (Get-Location) ("inferzero-kit-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt") }
+if (-not $Out) { $Out = Join-Path (Get-Location) ("inferzero-kit-" + $(if ($Shared) { "shared-" } else { "" }) + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt") }
 # (the file and the models as full paths from where the kit was started: the runs start in the package folder, below,
 #  and .NET's file calls do not follow PowerShell's location)
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -317,8 +379,14 @@ $resume = $null
 if (-not $NoResume) {
   $cands = @(if ($outGiven) { if (Test-Path -LiteralPath $Out) { Get-Item -LiteralPath $Out } }
              else { Get-ChildItem -LiteralPath (Get-Location).Path -Filter "inferzero-kit-*.txt" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 })
+  # (and the same card and layer: a -Device 1 or -Shared run's file is not this run's)
+  $devLine = "device: $(if ($Device) { "ZE_AFFINITY_MASK=$Device" } else { 'the default' })"
+  $shLine = "shared GEMM layer: $(if ($Shared) { 'on' } else { 'off' })"
   foreach ($c in $cands) {
-    $rk = Read-KitFile ([IO.File]::ReadAllText($c.FullName)) $relLine
+    $ct = [IO.File]::ReadAllText($c.FullName)
+    $rk = Read-KitFile $ct $relLine
+    if ($rk.ok -and -not $ct.Replace("`r", "").Contains("`n$devLine`n")) { $rk.ok = $false; $rk.why = "another card's run (its device line is not '$devLine')" }
+    if ($rk.ok -and -not $ct.Contains("`n$shLine")) { $rk.ok = $false; $rk.why = "$(if ($Shared) { 'not ' })a -Shared run" }
     if ($rk.ok) { $resume = $rk; $Out = $c.FullName }
     elseif ($outGiven) { Write-Host "Not resumed from $($c.Name): $($rk.why); a new file." }
   }
@@ -330,6 +398,7 @@ if ($resume) {
 # progress: a line a step, the time so far and an estimate of the rest (a run: from the model's size at first, a load
 # at ~1 GB/s and 15 s of passes, then step A's own time)
 $t0Kit = Get-Date
+$script:kitThread = ""
 $script:runSec = @{}
 foreach ($m in $Model) { $script:runSec[$m] = 15 + (Get-Item -LiteralPath $m).Length / 1GB }
 $script:runsLeft = 0
@@ -364,6 +433,7 @@ $rtVars = @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ZE_|IGC_|NEO)"
 $hadMask = Test-Path Env:ZE_AFFINITY_MASK
 $oldMask = $env:ZE_AFFINITY_MASK
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
+if ($Shared) { $env:ARC_GEMM_SHARED = "1" }  # (-Shared: every run on the shared layer; cleared at the end)
 
 # P: the proof that this card computes what the engine should. The logits of tests\gemm_golden.ps1's base and short
 # prompts, hashed as it hashes them (SHA-256, the first 16 hex digits of the --dump-logits file): equal hashes across a
@@ -625,6 +695,7 @@ try {
   Add-Line "device: $(if ($Device) { "ZE_AFFINITY_MASK=$Device" } else { 'the default' })"
   Add-Line "switches cleared for the runs: $(if ($saved.Count) { (@($saved.Keys | Sort-Object) -join ' ') } else { '-' })"
   Add-Line "step limit: $StepLimit s (a run longer is taken for a hang and stopped; the depth runs have their own)"
+  Add-Line "shared GEMM layer: $(if ($Shared) { 'on (ARC_GEMM_SHARED=1, -Shared)' } else { 'off (the default)' })"
   if ($rtVars.Count) { Add-Line "warning: driver / runtime variables set (kept for the runs): $($rtVars -join ' ')" }
   if ($Only.Count) { Add-Line "steps: only $($Only -join ' ') (-Only)" }
   }
@@ -645,11 +716,21 @@ try {
     if ($runA -or $needA) {
       if (-not $runA) { Write-Host "  (step A runs too: step S reads its lines)" }
       $ta = Get-Date
-      Invoke-Step $aKey $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|^inferzero:|^loaded:|^model words:)"
+      Invoke-Step $aKey $m @("--bench-pp", "512", "--n", "16") @{ ARC_GEMM_PLAN = "1" } "(gemm-plan|gemm-layer|^inferzero:|^loaded:|^model words:)"
       $aOut = $script:StepOut
       $script:runSec[$m] = [math]::Max(5, ((Get-Date) - $ta).TotalSeconds)
+      # (-Shared: the layer's record of step A, one line a kernel form with its route and spill bytes; counted here, the
+      #  spilling ones listed again. Check-only)
+      if ($Shared) {
+        $lf = @([regex]::Matches($aOut, '(?m)gemm-layer: form (\S+) \| (\S+) \| (\S+) \| spill (\d+) \| private (\d+) \|'))
+        $sp = @($lf | Where-Object { [int]$_.Groups[4].Value -gt 0 })
+        $kinds = @($lf | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique) -join ", "
+        Add-Line "shared layer: $($lf.Count) kernel forms recorded$(if ($kinds) { " (GPU kind $kinds)" }), $($sp.Count) of them spilling"
+        foreach ($f in $sp) { Add-Line ("  spills: {0} | {1} | {2} bytes" -f $f.Groups[2].Value, $f.Groups[3].Value, $f.Groups[4].Value) }
+      }
       Save-Kit
     }
+    if (-not $script:kitThread) { $script:kitThread = Get-KitThread "$aOut" }  # (for the last line: where to post)
     # P: the proof (the logits' hashes, gemm_check --quick)
     if (Test-KitStep $m "P" "P. proof" 3) { Invoke-Proof $m; Save-Kit }
     # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
@@ -747,10 +828,12 @@ try {
   # (a file the kit began but did not finish (Ctrl+C, an error) says so in its last line, so it is told from a finished
   #  one; #117)
   if (-not $kitDone -and $sb.Length) { Add-Line ""; Add-Line "# the kit ended here, not finished (stopped or an error)" }
+  if ($Shared) { Remove-Item Env:ARC_GEMM_SHARED -ErrorAction SilentlyContinue }
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }
   if ($hadMask) { $env:ZE_AFFINITY_MASK = $oldMask } elseif ($Device) { Remove-Item Env:ZE_AFFINITY_MASK -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText($Out, $sb.ToString().Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 Write-Host ""
-Write-Host "Done. Please attach this file to the GitHub issue: $Out"
+Write-Host ("Done. Attach $Out to a comment in " + $(if ($script:kitThread) { "your card's thread, https://github.com/rizagp/inferzero/issues/$($script:kitThread.Substring(1))" }
+            else { "your card's thread (#121-#131, CONTRIBUTING.md section 1)" }) + ", with the card, OS, driver and release.")
