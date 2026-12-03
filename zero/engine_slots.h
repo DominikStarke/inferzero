@@ -227,6 +227,13 @@
   void add_slots(int n) {
     if (n > kMaxSlots) throw std::out_of_range("add_slots: at most " + std::to_string(kMaxSlots) + " slots");
     if (n <= 1 || !slot_ptrs_.empty() || opt.dry) return;
+    // (Inkling 2: its 48 cache slots' K / V and the conv arena are not among the state buffers below, so two slots
+    //  would share one conversation's state. The engine's load keeps it at one slot (engine.h); this keeps every other
+    //  caller (runz --slots-check) there too, 2026-12-03)
+    if (hp.inkling) {
+      LOG_WRN("Inkling 2: conversation slots are not supported yet; one slot\n");
+      return;
+    }
     std::set<cl_mem> seen;
     auto add = [&](cl_mem& f) {
       if (f && seen.insert(f).second) roles_.push_back(&f);

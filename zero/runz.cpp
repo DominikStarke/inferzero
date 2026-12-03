@@ -1502,6 +1502,10 @@ static int run_main(int argc, char** argv) {
     // logits row read is compared.
     if (toks.size() < 8) { zlog::eprintf("--slots-check needs a prompt of at least 8 tokens\n"); return 1; }
     eng.add_slots(2);
+    if (eng.slot_count() < 2) {  // (Inkling 2: one slot, as the server keeps it; engine_slots.h add_slots)
+      printf("slots check: skipped, this model holds one conversation slot (the server's too)\n");
+      return 0;
+    }
     {  // (--ctx auto counts with slot_bytes(): it must not count less than a slot takes)
       const bool ok = eng.slot_real_bytes_ <= eng.slot_est_bytes_ + eng.slot_est_bytes_ / 100;
       printf("slot bytes: %zu real, %zu counted: %s\n", eng.slot_real_bytes_, eng.slot_est_bytes_, ok ? "OK" : "MISMATCH");
