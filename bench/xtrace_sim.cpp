@@ -161,6 +161,47 @@ struct Slru : Lru {
   }
 };
 
+// The RAM tier beside the engine's LRU (--tier, issue #133), one tier of `cap` records for every pool. A miss the
+// tier holds is no SSD read. old: what the SSD reads goes into the tier while it has room, and stays (the engine before
+// ARC_XTIER_COMP). comp: ARC_XTIER_COMP's complement: the SSD's reads stay out; an expert the cache drops goes in if it
+// is not there and there is room; one the cache takes from the tier leaves it
+struct Tier {
+  bool comp = false;
+  size_t cap = 0;
+  KeySet in;
+  int64_t ssd = 0, hits = 0, lost = 0;
+};
+struct LruT : Lru {
+  Tier* t;
+  LruT(int n_, const std::vector<int>& keys, Tier* t_) : Lru(n_, keys), t(t_) {}
+  int access(const std::vector<int>& keys, bool prompt, const KeySet& cur) override {
+    int miss = 0;
+    for (int k : keys)
+      if (od.has(k)) od.to_end(k);
+    for (int k : keys) {
+      if (od.has(k)) continue;
+      ++miss;
+      if (t->in.count(k)) {
+        ++t->hits;
+        if (t->comp) t->in.erase(k);
+      } else {
+        ++t->ssd;
+        if (!t->comp && t->in.size() < t->cap) t->in.insert(k);
+      }
+      if ((int)od.size() >= n) {
+        const int v = victim(cur);
+        od.del(v);
+        if (t->comp && !t->in.count(v)) {
+          if (t->in.size() < t->cap) t->in.insert(v); else ++t->lost;
+        }
+      }
+      od.add(k);
+      if (prompt) od.to_front(k);
+    }
+    return miss;
+  }
+};
+
 typedef std::unordered_map<int, int64_t> Cnt;
 
 struct Lfu : Lru {
@@ -285,10 +326,23 @@ static void opt(const Hdr& h, const std::vector<Call>& calls, int64_t& gen_miss,
 
 int main(int argc, char** argv) {
   if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
-    printf("usage: xtrace_sim trace (recorded with ARC_XTRACE=trace)\n");
+    printf("usage: xtrace_sim trace [--tier f1,f2,...] (recorded with ARC_XTRACE=trace)\n"
+           "  --tier: a RAM tier of f x every expert beside the trace's cache, its SSD reads under the old policy and\n"
+           "          ARC_XTIER_COMP's complement (issue #133)\n");
     return argc < 2 ? 2 : 0;
   }
   const char* path = argv[1];
+  std::vector<double> tiers;
+  for (int a = 2; a + 1 < argc; ++a)
+    if (!strcmp(argv[a], "--tier")) {
+      std::string s = argv[a + 1];
+      for (size_t p = 0; p <= s.size();) {
+        const size_t q = s.find(',', p);
+        tiers.push_back(atof(s.substr(p, q == std::string::npos ? std::string::npos : q - p).c_str()));
+        if (q == std::string::npos) break;
+        p = q + 1;
+      }
+    }
   Hdr h;
   std::vector<Call> calls;
   try {
@@ -329,6 +383,28 @@ int main(int argc, char** argv) {
            (long long)gm, 100.0 * gm / std::max<int64_t>(1, gen_routes),
            100.0 * (gm - base) / std::max<int64_t>(1, base), (long long)pr);
   };
+  if (!tiers.empty()) {
+    int64_t cached = 0;
+    for (auto& p : h.pools) cached += p.n;
+    printf("  RAM tier beside the cache (%lld slots of %lld experts), records read from the SSD:\n", (long long)cached,
+           (long long)h.NL * h.NE);
+    for (double f : tiers) {
+      int64_t ssd[2] = {}, hits[2] = {}, lost = 0;
+      for (int m = 0; m < 2; ++m) {
+        Tier t;
+        t.comp = m == 1;
+        t.cap = (size_t)(f * h.NL * h.NE);
+        int64_t gm, pr;
+        run(h, calls, [&t](int n, const std::vector<int>& k) -> Policy* { return new LruT(n, k, &t); }, nullptr, gm, pr);
+        ssd[m] = t.ssd, hits[m] = t.hits;
+        if (m == 1) lost = t.lost;
+      }
+      printf("  tier %.2f (%lld records): old %8lld SSD, %8lld from the tier | complement %8lld SSD, %8lld from the "
+             "tier, %lld dropped (full)\n", f, (long long)(f * h.NL * h.NE), (long long)ssd[0], (long long)hits[0],
+             (long long)ssd[1], (long long)hits[1], (long long)lost);
+    }
+    return 0;
+  }
   try {
     for (auto& r : rows) {
       int64_t gm, pr;

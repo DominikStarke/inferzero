@@ -215,8 +215,15 @@
       };
       xc_->st.ram_free = [zc = xc_->zc](char* p) { zrt::mem_free(zc, p); };
       xc_->st.set_ram(ram);
-      zlog::eprintf("inferzero: experts read from the SSD are also kept in RAM, up to %.1f GiB%s\n", ram / 1073741824.0,
-                    ram_note.c_str());
+      // (ARC_XTIER_COMP=1, opt-in, issue #133: the tier holds what the GPU's cache does not, ExpertStore::complement.
+      //  Only where the tier alone cannot hold this GPU's share of the experts: where it can, the cache's fill at load
+      //  puts every expert in it already, xcache.h warm)
+      static const bool comp_env = getenv("ARC_XTIER_COMP") && atoi(getenv("ARC_XTIER_COMP")) != 0;
+      const uint64_t share = hp.n_expert > 0 ? (uint64_t)((double)xc_->st.file_bytes * xc_->nloc() / hp.n_expert)
+                                             : xc_->st.file_bytes;
+      xc_->st.set_complement(comp_env && ram < share);
+      zlog::eprintf("inferzero: experts read from the SSD are also kept in RAM, up to %.1f GiB%s%s\n", ram / 1073741824.0,
+                    ram_note.c_str(), xc_->st.complement() ? " (ARC_XTIER_COMP: what the GPU's cache does not hold)" : "");
     }
   }
   // ARC_XBUF not set (2026-11-27, the user: "only when needed then, like in manoreken2's DeepSeek"): the expert file is
@@ -525,6 +532,12 @@
       char m[128];
       snprintf(m, sizeof m, " | RAM tier %.2f GB, %llu records from it", x.st.ram_bytes() / 1e9, (unsigned long long)x.st.ram_hits.load());
       r += m;
+      if (x.st.complement()) {  // (ARC_XTIER_COMP: experts the cache dropped copied in, records reused, none left)
+        snprintf(m, sizeof m, " (complement: %llu demoted, %llu reused, %llu not kept: tier full)",
+                 (unsigned long long)x.st.comp_demoted.load(), (unsigned long long)x.st.comp_reused.load(),
+                 (unsigned long long)x.st.comp_lost.load());
+        r += m;
+      }
     }
     char h[160];
     snprintf(h, sizeof h, "\nhost: routing reads %.0f ms (waiting for the GPU), ensure %.0f ms, PLE rows %.0f ms",

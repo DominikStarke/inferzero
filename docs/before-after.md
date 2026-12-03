@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, the RAM tier as the GPU cache's complement (`ARC_XTIER_COMP=1`, opt-in, #133)**
+  (`zero/expert_store.h` the complement's records, `zero/xcache.h` demote / settle, `zero/engine_stream.h`;
+  `bench/xtrace_sim.cpp --tier`).
+  - Before: the tier kept what the SSD read while it had room, most of it experts the GPU's cache held too. After:
+    an expert the cache drops is copied into the tier on the GPU's list that overwrites its slot, one the cache takes
+    from the tier leaves it (its record reused), and the SSD's reads stay out.
+  - Simulated on a laptop trace (the 35B-A3B UD-IQ4_XS, a 3 GiB cache of 2,093 slots, 9,000 bytes of
+    `docs/architecture.md` and 196 generated tokens), SSD reads of the generation for a tier of 10 / 20 / 30 / 50 % of
+    the 10,496 experts: old 23,287 / 21,109 / 19,098 / 14,379, complement 23,003 / 20,451 / 17,788 / 11,696 (-1.2 /
+    -3.1 / -6.9 / -18.7 %). Once full the tier keeps what it has (no eviction in either policy).
+  - The tier exists on discrete cards only, so the laptop measures nothing of the real path: the owner's B580 run
+    decides the default. On the laptop, the same run with the 3 GiB cache: the logits of main, the branch and the
+    branch with `ARC_XTIER_COMP=1` equal bit for bit; expert counts equal (80.5 % hit, 22.34 GB read). Memory: no
+    more than before (the tier's cap unchanged; records reused, not added).
+
 - **2026-12-03, the prompt chunk's launch count measured alone, and the MoE combine's zeroing folded into it**
   (`zero/runz.cpp` `--bench-pp --prof`; `zero/kernels/moe.cl` `moe_combine`'s `z`, `zero/engine_moe.h`).
   - The measurement: `--bench-pp 512 --n 1 --prof` left the profile on after the prompt, so its table counted the

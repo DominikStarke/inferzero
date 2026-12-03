@@ -215,6 +215,8 @@ struct XCache {
     for (ze_event_handle_t e : fill_ev_) zeEventDestroy(e);
     fill_ev_.clear();
     if (fill_pool_) { zeEventPoolDestroy(fill_pool_); fill_pool_ = nullptr; }
+    if (tc_ev_) { zeEventDestroy(tc_ev_); tc_ev_ = nullptr; }  // (complement mode's event: the sync above passed it)
+    if (tc_pool_) { zeEventPoolDestroy(tc_pool_); tc_pool_ = nullptr; }
     for (Pool& P : pools) {
       const int per = (int)std::max<uint64_t>(1, (1ull << 30) / std::max<uint64_t>(1, P.rec));
       for (size_t c = 0; c < P.chunks.size(); ++c) {
@@ -319,6 +321,7 @@ struct XCache {
     //  freed below wrote freed memory, and its commit later set a slot past the shortened arrays)
     fill_drain();
     zrt::sync();
+    settle_imm();  // (complement mode: the demotions out of the slots given back below have run; nothing waits now)
     Pool* P = nullptr;
     for (auto& Q : pools) {
       const int per = (int)std::max<uint64_t>(1, (1ull << 30) / Q.rec);
@@ -643,7 +646,16 @@ struct XCache {
   // takes them) until fill_commit sees that event, and the compute list waits on it before the next kernels (the
   // device-scope wait has the compute side see the copied memory, as for copy_event).
   // (layer, tok: where it was queued, for fill_commit_at)
-  struct Fill { std::vector<std::pair<int, int>> ent; ze_event_handle_t start = nullptr, done = nullptr; int layer = -1; uint64_t tok = 0; };
+  struct Demo { int l, e; char* rec; };  // (complement mode: expert e of layer l copied into tier record rec)
+  // (dem, src: complement mode, the demotions of its slots' old experts and each entry's tier record, settled at commit)
+  struct Fill {
+    std::vector<std::pair<int, int>> ent;
+    ze_event_handle_t start = nullptr, done = nullptr;
+    int layer = -1;
+    uint64_t tok = 0;
+    std::vector<Demo> dem;
+    std::vector<const void*> src;
+  };
   std::deque<Fill> fills_;
   std::vector<uint8_t> fill_pend_;  // key -> in a batch not committed yet
   ze_command_list_handle_t fill_list_ = nullptr;
@@ -679,13 +691,14 @@ struct XCache {
     Fill F;
     F.layer = l, F.tok = tok;
     std::vector<std::pair<char*, const void*>> cp;
+    std::vector<int> vk;  // (complement mode: per entry, the expert its slot held, or -1)
     for (size_t i = 0; i < n; ++i) {
       const int e = ids[i];
       const size_t key = (size_t)l * NE + e;
       if (!mine(e) || where[key] >= 0 || fill_pend_[key]) continue;
       const void* src = st.ram_src(l, e);
       if (!src) continue;
-      int s;
+      int s, old = -1;
       if (P.used < P.n) {
         s = P.used++;
       } else {  // (the least recent slot not holding this layer's experts: this layer's hits are queued)
@@ -693,11 +706,13 @@ struct XCache {
         while (s >= 0 && P.key[s] >= 0 && P.key[s] / NE == l) s = P.prev[s];
         if (s < 0) break;
         unlink(P, s);
-        if (P.key[s] >= 0) where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
+        if (P.key[s] >= 0) old = P.key[s], where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
       }
       P.key[s] = -1;
       fill_pend_[key] = 1;
       F.ent.push_back({(int)key, s});
+      F.src.push_back(src);
+      vk.push_back(old);
       cp.push_back({P.addr[s], src});
     }
     if (F.ent.empty()) return;
@@ -712,6 +727,11 @@ struct XCache {
       ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), F.start, 0, nullptr));  // (signalled where the compute list is now)
       ZE_CHECK(zeCommandListAppendBarrier(fill_list_, nullptr, 1, &F.start));
       const uint64_t rec = st.layers[l].rec;
+      // (complement mode: the slots' old experts into the tier first, on this list, after the compute list's point
+      //  (F.start: no kernel still reads them) and before the copies below overwrite them; in the tier at commit)
+      if (comp())
+        for (size_t j = 0; j < cp.size(); ++j)
+          if (vk[j] >= 0) demote(vk[j], cp[j].first, fill_list_, F.dem);
       for (auto& [dst, src] : cp) ZE_CHECK(zeCommandListAppendMemoryCopy(fill_list_, dst, src, rec, nullptr, 0, nullptr));
       ZE_CHECK(zeCommandListAppendBarrier(fill_list_, F.done, 0, nullptr));
     } catch (...) {
@@ -754,6 +774,20 @@ struct XCache {
     {
       Fill& F = fills_.front();
       ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &F.done));
+      // (complement mode, the batch's copies done: its demotions enter the tier, and the experts it copied leave it,
+      //  their records free: the cache holds them now, whether through this batch or ensure)
+      for (const Demo& d : F.dem) st.publish(d.l, d.e, d.rec);
+      // (not while a prefetch may still copy out of the record: a running deep prefetch's thread, or a plain
+      //  prefetch's sources kept for its layer's ensure(); a record given back there could take a demotion first)
+      if (comp())
+        for (size_t j = 0; j < F.ent.size(); ++j) {
+          const int key = F.ent[j].first, l = key / NE, e = key % NE;
+          if (pf_.joinable()) break;
+          const int h = l % 2;
+          if (stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end()) continue;
+          if (st.ram_src(l, e) == F.src[j])
+            if (char* r = st.unhook(l, e)) st.give_back(st.layers[l].rec, r), ++st.comp_reused;
+        }
       for (auto [key, s] : F.ent) {
         Pool& P = pools[pool_of[key / NE]];
         fill_pend_[key] = 0;
@@ -773,6 +807,64 @@ struct XCache {
     }
   }
 
+  // ---- the RAM tier as this cache's complement (ExpertStore::complement, ARC_XTIER_COMP=1, issue #133). Each list
+  // that overwrites a slot first copies the expert it held into a tier record (demote; a copy within the machine, no
+  // SSD read), and an expert taken from the tier leaves it, its record free. A record is reused only where nothing can
+  // still read it: on the compute list (ensure), whose copies run in order, at once; elsewhere once the host has
+  // waited for that list (settle_imm, join, commit_front), each at a fixed point, so the tier's contents follow the
+  // calls only, never the GPU's timing. Not for a record ARC_XCPU's fill may still read (fill_pend_)
+  std::vector<Demo> tc_dem_;                             // (ensure's demotions, in the tier after tc_ev_)
+  std::vector<std::pair<uint64_t, char*>> tc_free_;      // (records ensure's copies read last, free after tc_ev_)
+  ze_event_pool_handle_t tc_pool_ = nullptr;
+  ze_event_handle_t tc_ev_ = nullptr;
+  bool tc_live_ = false;                                 // (tc_ev_ appended, not waited for yet)
+  std::vector<Demo> pf_dem_;                             // (a deep prefetch's demotions, in the tier at join())
+  std::vector<std::pair<int, const void*>> pf_hits_;     // (its experts copied from the tier: left it at join())
+  bool comp() const { return st.complement(); }
+  bool fill_busy(size_t key) const { return !fill_pend_.empty() && fill_pend_[key]; }
+  // ensure's demotions and freed records settled: the host waits for the compute list to pass them (it has, nearly
+  // always: they were queued before the layers that came since), then they enter the tier / become free
+  void settle_imm() {
+    if (!tc_live_) return;
+    zrt::event_wait(tc_ev_);  // (guarded, as fill_commit_at)
+    tc_live_ = false;
+    for (const Demo& d : tc_dem_) st.publish(d.l, d.e, d.rec);
+    for (auto& [rec, p] : tc_free_) st.give_back(rec, p);
+    tc_dem_.clear(), tc_free_.clear();
+  }
+  // the deep prefetch's thread has finished every copy (join): its demotions enter the tier, and the experts it
+  // copied from the tier leave it, their records free
+  void settle_pf(bool ok) {
+    if (ok) {
+      for (const Demo& d : pf_dem_) st.publish(d.l, d.e, d.rec);
+      for (auto& [key, src] : pf_hits_) {
+        const int l = key / NE, e = key % NE;
+        if (fill_busy((size_t)key) || st.ram_src(l, e) != src) continue;
+        if (char* r = st.unhook(l, e)) st.give_back(st.layers[l].rec, r), ++st.comp_reused;
+      }
+    }
+    // (a failed prefetch: its copies may not have run; the records are left unused rather than risk a late write)
+    pf_dem_.clear(), pf_hits_.clear();
+  }
+  // a record for a demotion of expert key off slot address src, copied on list `cl`: pushed to `out`; false: none
+  bool demote(int key, const void* src, ze_command_list_handle_t cl, std::vector<Demo>& out,
+              std::map<uint64_t, std::vector<char*>>* chain = nullptr) {
+    const int l = key / NE, e = key % NE;
+    if (st.ram_src(l, e)) return false;  // (in the tier already)
+    const uint64_t rec = st.layers[l].rec;
+    char* d = nullptr;
+    if (chain) {
+      auto it = chain->find(rec);
+      if (it != chain->end() && !it->second.empty()) d = it->second.back(), it->second.pop_back();
+    }
+    if (!d) d = st.comp_new(rec);
+    if (!d) { ++st.comp_lost; return false; }
+    ZE_CHECK(zeCommandListAppendMemoryCopy(cl, d, src, rec, nullptr, 0, nullptr));
+    out.push_back({l, e, d});
+    ++st.comp_demoted;
+    return true;
+  }
+
   // ---- prefetch: up to S experts of layer X not in the cache, into stage[X % 2], on a thread
   std::thread pf_;
   std::vector<ExpertStore::Req> pf_reqs_;
@@ -789,6 +881,7 @@ struct XCache {
     read_ms += pf_ms_;
     const int X = pf_layer_;
     pf_layer_ = -1;
+    settle_pf(pf_err_.empty());  // (complement mode: the thread's copies are done, list_wait)
     if (!pf_err_.empty()) {
       const std::string e = std::move(pf_err_);
       pf_err_.clear();
@@ -828,6 +921,9 @@ struct XCache {
       join();
     }
     if (X < 0 || X >= NL || pool_of[X] < 0) return;
+    // (complement mode: the earlier ensure()'s demotions into the tier first, so the thread's reads below find the same
+    //  records every run: else one of X's experts evicted there entered the tier, or not, by the time the thread read)
+    settle_imm();
     Pool& P = pools[pool_of[X]];
     const int cur = last_l;
     // (with the current layer in the same pool, X keeps to P.n - NE slots: the current layer's next chunks need up
@@ -838,6 +934,7 @@ struct XCache {
       for (int e = lo_; e < hi_; ++e) room -= where[(size_t)X * NE + e] >= 0;
     }
     std::vector<std::pair<int, char*>> todo;  // (expert, slot address)
+    std::vector<std::pair<int, char*>> victims;  // (complement mode: the experts these slots held, demoted below)
     for (int e = lo_; e < hi_ && (int)todo.size() < room; ++e) {
       const size_t key = (size_t)X * NE + e;
       if (where[key] >= 0) continue;
@@ -849,7 +946,10 @@ struct XCache {
         while (sl >= 0 && P.key[sl] >= 0 && (P.key[sl] / NE == cur || P.key[sl] / NE == X)) sl = P.prev[sl];
         if (sl < 0) break;  // (no slot outside the two layers: the rest is read by ensure)
         unlink(P, sl);
-        if (P.key[sl] >= 0) where[P.key[sl]] = -1, fresh_[P.key[sl]] = 0;
+        if (P.key[sl] >= 0) {
+          if (comp()) victims.push_back({P.key[sl], P.addr[sl]});
+          where[P.key[sl]] = -1, fresh_[P.key[sl]] = 0;
+        }
       }
       P.key[sl] = (int)key;
       where[key] = sl;
@@ -869,7 +969,7 @@ struct XCache {
     ze_event_handle_t pev[2] = {zrt::copy_event(2), zrt::copy_event(3)};
     ZE_CHECK(zeEventHostReset(ev));
     pf_wait_[h] = X;
-    {  // (their RAM tier records taken here, in order: the thread takes none, ExpertStore::reserve)
+    if (!comp()) {  // (their RAM tier records taken here, in order: the thread takes none, ExpertStore::reserve)
       std::vector<int> es;
       for (const auto& t : todo) es.push_back(t.first);
       st.reserve(X, es);
@@ -877,7 +977,14 @@ struct XCache {
     // (the layer's record, not the pool's padded slot: a source in the RAM tier holds only the record)
     const uint64_t rec = st.layers[X].rec;
     try {
-    pf_ = std::thread([this, todo = std::move(todo), h, cc, rec, X, ev, pev, dev = &zrt::D(), guarded = zrt::tp_guarded] {
+    // (complement mode: the SSD's reads stay out of the tier; the experts these slots held go into it, copied out on
+    //  the copy engine's list before the thread's copies overwrite the slots (in order on that list); in the tier at
+    //  join(), when the thread has waited for the list. Inside the try: a failed copy or record signals the event)
+    if (comp())
+      for (auto& [k, a] : victims) demote(k, a, cc, pf_dem_);
+    pf_hits_.clear();
+    pf_ = std::thread([this, todo = std::move(todo), h, cc, rec, X, ev, pev, dev = &zrt::D(), guarded = zrt::tp_guarded,
+                       comp_hits = comp()] {
       // (its GPU and that GPU's wait limits, as the thread that started it: a split model's copy engine that hangs
       //  ends this wait with an error instead of holding join() for good; one GPU waits as before, without a limit)
       zrt::cur = dev;
@@ -898,8 +1005,11 @@ struct XCache {
         reqs.clear();
         for (size_t j = b0; j < b1; ++j) reqs.push_back({X, todo[j].first, base + (j - b0) * stage_rec});
         st.read(reqs, 1, false, false);  // (no new tier records on this thread: reserved above)
-        for (size_t j = b0; j < b1; ++j)
+        for (size_t j = b0; j < b1; ++j) {
           ZE_CHECK(zeCommandListAppendMemoryCopy(cc, todo[j].second, reqs[j - b0].src, rec, nullptr, 0, nullptr));
+          // (complement mode: copied from the tier, so it leaves the tier at join(), once this list has run)
+          if (comp_hits && reqs[j - b0].src != reqs[j - b0].dst) pf_hits_.push_back({X * NE + todo[j].first, reqs[j - b0].src});
+        }
         ZE_CHECK(zeCommandListAppendBarrier(cc, pe, 0, nullptr));
       }
       ZE_CHECK(zeCommandListAppendBarrier(cc, ev, 0, nullptr));  // (signalled once every copy above is done)
@@ -916,6 +1026,7 @@ struct XCache {
       pf_wait_[h] = -1;
       pf_layer_ = -1;
       drop_prefetch(X);
+      settle_pf(false);  // (complement mode: its demotions not waited for, their records left unused)
     }
   }
   // (the staging half of X is free: the copies out of it were queued before the sync of the current layer)
@@ -941,7 +1052,7 @@ struct XCache {
     }
     if (pf_reqs_.empty()) return;
     pf_reads += pf_reqs_.size();
-    st.reserve(X, stage_e[h]);  // (their RAM tier records taken here, in order: the thread takes none)
+    if (!comp()) st.reserve(X, stage_e[h]);  // (their RAM tier records taken here, in order: the thread takes none)
     start_read();
   }
   // the reads of pf_reqs_ on the prefetch thread (an error goes to join(), not std::terminate); no thread: none
@@ -1083,6 +1194,13 @@ struct XCache {
       xa[e] = (uint64_t)P.addr[s];
     }
     if (prompt) p_reads += miss.size(); else misses += miss.size();
+    // (complement mode: the earlier calls' demotions and freed records settled first, at this fixed point; the slots'
+    //  old experts (vkey: slot, key), demoted just before their slots are written; the records this call's copies
+    //  take from the tier, reused for its later demotions (in order on this list) and free after tc_ev_)
+    const bool cm = comp() && !miss.empty();
+    if (cm) settle_imm();
+    std::vector<std::pair<int, int>> vkey;
+    std::map<uint64_t, std::vector<char*>> chain;
     // slots for the misses: never-used ones, then from the back of the list
     std::vector<int> slot(miss.size());
     size_t taken = 0;    // (slots taken for the misses so far)
@@ -1110,7 +1228,10 @@ struct XCache {
           if (s < 0) throw std::runtime_error("expert cache: no free slot for layer " + std::to_string(l));
         }
         unlink(P, s);
-        if (P.key[s] >= 0) where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
+        if (P.key[s] >= 0) {
+          if (cm) vkey.push_back({s, P.key[s]});
+          where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
+        }
       }
       slot[i] = s;
       taken = i + 1;
@@ -1161,13 +1282,25 @@ struct XCache {
           if (pre[miss[j]] >= 0) copies.push_back({pre[miss[j]], slot[j], -1}), pre[miss[j]] = -2;
       if (!reqs.empty()) {
         const auto t0 = std::chrono::steady_clock::now();
-        st.read(reqs);
+        st.read(reqs, 0, false, !comp());  // (complement mode: the SSD's reads stay out of the tier)
         read_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       }
       for (auto& c : copies) {
         const void* src = c.req >= 0 ? reqs[c.req].src
                           : (size_t)c.rec < stage_src[h].size() ? stage_src[h][c.rec] : stage[h] + (size_t)c.rec * stage_rec;
+        if (cm) {  // (the slot's old expert into the tier first, on this list: before the copy below overwrites it)
+          for (auto& v : vkey)
+            if (v.first == c.slot && v.second >= 0) {
+              demote(v.second, P.addr[c.slot], zrt::imm(), tc_dem_, &chain);
+              v.second = -1;
+            }
+        }
         ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), P.addr[c.slot], src, st.layers[l].rec, nullptr, 0, nullptr));
+        if (cm) {  // (copied from the tier: the expert leaves it, its record free for this call's next demotions)
+          const int e = P.key[c.slot] % NE;
+          if (!fill_busy((size_t)l * NE + e) && src == st.ram_src(l, e))
+            if (char* r = st.unhook(l, e)) chain[st.layers[l].rec].push_back(r), ++st.comp_reused;
+        }
       }
       // next round: the misses not done yet (skipping prefetched ones copied above)
       i0 = i;
@@ -1197,9 +1330,26 @@ struct XCache {
         }
       }
       stage_layer[h] = -1;
+      // (complement mode: this call's demotions and freed records are left unused, as their copies may not have run)
+      tc_dem_.clear(), tc_free_.clear();
       throw;
     }
     stage_layer[h] = -1;  // (its records are queued for copying; the half is free after the next sync)
+    if (cm) {
+      for (auto& [rec, v] : chain)
+        for (char* p : v) tc_free_.push_back({rec, p});
+      if (!tc_dem_.empty() || !tc_free_.empty()) {
+        if (!tc_pool_) {
+          ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, 1};
+          ZE_CHECK(zeEventPoolCreate(zc, &pd, 1, &zrt::D().dev, &tc_pool_));
+          ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, 0, 0x4 /* signal: host scope */, 0x2 /* wait: device scope */};
+          ZE_CHECK(zeEventCreate(tc_pool_, &ed, &tc_ev_));
+        }
+        ZE_CHECK(zeEventHostReset(tc_ev_));
+        ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), tc_ev_, 0, nullptr));  // (signalled once the copies above ran)
+        tc_live_ = true;
+      }
+    }
     if (dummy_rest) {
       const uint64_t any = (uint64_t)P.addr[0];
       for (int e = 0; e < NE; ++e) if (!seen[e]) xa[e] = any;
@@ -1218,7 +1368,7 @@ struct XCache {
         ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), a, (void*)xa[e], lrec[l], nullptr, 0, nullptr));
         zrt::sync();
         std::vector<ExpertStore::Req> one{{l, e, b}};
-        st.read(one, 0, true);
+        st.read(one, 0, true, !comp());  // (complement mode: the SSD's read stays out of the tier)
         if (memcmp(a, b, lrec[l])) { ++bad; if (first_bad < 0) first_bad = e; }
       }
       if (bad) zlog::eprintf("XVERIFY layer %d (%s): %d slots differ from the file (first expert %d)\n", l,

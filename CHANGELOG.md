@@ -2,6 +2,15 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts
+  model whose experts fit in neither the GPU's cache nor the RAM tier kept, in the tier, whatever the SSD read while
+  the tier had room: mostly the same experts the GPU's cache already held, so a miss that left the cache went back to
+  the SSD. With the switch, an expert the cache drops is copied into the tier on the GPU's own command list (no SSD
+  read), an expert the cache takes from the tier leaves it and its record is reused, and the SSD's reads stay out of
+  the tier. Routing is not touched; answers are the same bit for bit. The expert line at exit counts the experts
+  demoted, reused and not kept (tier full). `bench\xtrace_sim trace --tier 0.25,0.5` compares the two policies' SSD
+  reads on a recorded trace (`ARC_XTRACE`). Off by default until a B580 run shows fewer SSD reads.
+
 - **`runz --slots-check` on Inkling 2 says it is skipped instead of failing.** Inkling 2 holds one conversation at a
   time (the server has kept it at one slot since 2026-11-24): its caches are not yet in a slot's state, so the check
   had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
