@@ -602,11 +602,13 @@
     } else {
       cl_kernel k = kernel("moe", defs, "moe_combine");
       // (Flash Next, DeepSeek-V4.1: the block output alone, combined into the streams after)
-      if (hp.hc || hp.ds41) fill(hco_, (size_t)T * E * 4, "MoE combine: fill");
+      // (zeroed by a kernel, not fill(): no host wait mid-token, design-step-waits.md step 1; Gemma 4 waits for its
+      //  rebuild on the shared layer)
+      if (hp.hc || hp.ds41) zero_k(hco_, (size_t)T * E * 4, "MoE combine: fill");
       if (g4) fill(gmoe_, (size_t)T * E * 4);    // (Gemma 4: the experts' sum alone; msh_ stays zero)
       // (Inkling: the experts' sum alone into ink_mo_, zeroed; it is also the shared expert's input, read as 0 times
       //  the zero gate before the same work-item writes it, so no stale buffer enters the sum)
-      if (ink) fill(ink_mo_, (size_t)T * E * 4, "MoE combine: fill");
+      if (ink) zero_k(ink_mo_, (size_t)T * E * 4, "MoE combine: fill");
       set_args(k, 0, ink ? ink_mo_ : g4 ? gmoe_ : hp.hc || hp.ds41 ? hco_ : x_, ink ? ink_mo_ : msh_, sgate_, my_, minv_, E);
       size_t gws[2] = {((size_t)E + 255) / 256 * 256, (size_t)T}, lws[2] = {256, 1};  // (moe_combine checks c < N)
       run("moe_combine", k, 2, gws, lws);

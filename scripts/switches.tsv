@@ -393,7 +393,7 @@ ARC_XSTAGE	the expert cache and its file	no	docs	registry row
 ARC_XTMP_DAYS	the expert cache and its file	no	docs	registry row
 ARC_XTRACE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_XVERIFY	tests	no	none	stays hidden: test / log / profile
-ARC_XWARM	the expert cache and its file	no	none	registry row
+ARC_XWARM	the expert cache and its file	no	docs	registry row
 ARC_ZE_KPROPS	the kernels' build and cache	no	docs	stays: the failsafe
 ARC_ZE_SYNC_EACH	the failsafe	no	docs	stays: the failsafe
 ARC_ZE_WATCH	the failsafe	no	docs	stays: the failsafe
