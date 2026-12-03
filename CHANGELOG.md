@@ -43,7 +43,9 @@
 - **No ERROR rows from small staging buffers.** A just-in-time case gets staging buffers of its own size, but the
   engine's size check (2026-12-02) still saw the model's: every case larger than the model's own matrices of that
   role stopped with "larger than the staging buffers" (440 rows on the B50 with Gemma 4 26B, #125). The check now
-  sees the case's buffers. The engine and its numbers are unchanged: both were gemm_check's own faults.
+  sees the case's buffers. The engine and its numbers are unchanged: both were gemm_check's own faults. The
+  stacked-rows and SwiGLU cases make their weights another way and kept the old sizes: 2 ERROR rows left on the B50
+  ("stacked rows (prompt)"), now gone too. On the laptop the 4B and Qwen3-ASR 1.7B stay at 0 not ok.
 
 ## 2026-12-03 (unreleased): `ARC_DUMP_ROWS` with Gemma 4
 
