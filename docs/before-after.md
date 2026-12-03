@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, `ARC_XALL` on by default on iGPUs too** (`zero/xe2/engine_xe2.h` `xe2_xall`: every GPU; before it,
+  discrete cards only, since 2026-11-09). It was off on iGPUs because they never cached every expert: on 2026-11-08 the
+  laptop held 83-87 % of the 35B's, and `ARC_XALL=1` changed nothing. Not a measured slowdown. The laptop (125H,
+  32 GB) now caches all of the 35B's (14.7 GiB) and Inkling 2 Mini's (13.6 GiB) experts.
+  - Answers: `ARC_XALL=1` on the 35B and Inkling, golden base and short = the baselines; with the new default, the
+    12 golden hashes and Flash Next with a cold small cache = the baselines. The 35B with `--mtp` (64 tokens, 57
+    drafts): the same hash with `ARC_XALL=0` and the default; `--slots-check` (interleaved and batched) passed.
+  - `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, `ARC_XALL=0` -> `=1`, per token:
+    - 35B-A3B UD-IQ4_XS: host waits 41 -> 1 (the 40 routing reads gone), segments 41 -> 1, step 46.1 -> 45.0 ms median.
+    - Inkling 2 Mini UD-IQ4_XS: host waits 49 -> 1 (48 routing reads), segments 49 -> 1, step 89.9 -> 88.4 ms.
+    - The GPU was busy through the routing reads (no idle to measure either way): the gain is the host's round trips.
+  - tg64 A B B A (`=0`, `=1`, `=1`, `=0`, `--bench-pp 512 --n 64`): 35B 21.39 / 22.24 / 21.82 / 21.50 tok/s (+2.6 %),
+    Inkling 11.33 / 11.52 / 11.52 / 11.33 (+1.7 %).
+  - A model not all cached keeps its path (`all_in` checked once a token): Flash Next, tg A B B A (`=0`, default,
+    default, `=0`) 6.39 / 6.36 / 6.41 / 6.40 tok/s, 83-85 % hits.
+  - Memory: none.
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's last write per token** (`zero/engine.h` `embed`: the
   hc_n-wide embedding row of a one-token step through `write_nowait`, as the one-stream models' since step 2; not
   DeepSeek-V4.1's, whose `ds_prepare` writes still wait and which is not on the laptop).

@@ -2,6 +2,11 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
+  only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
+  holds every expert of the Qwen3.6 35B-A3B and of Inkling 2 Mini: the host stops waiting once a layer (41 and 49
+  waits a token down to 1), generation +2-3 %, the same answers bit for bit. `ARC_XALL=0` turns it off.
+
 - **No host wait in Flash Next's and DeepSeek-V4.1's MoE layers to zero a buffer.** The buffer the experts' outputs
   are summed into is zeroed by a small kernel instead of a fill that waited for the GPU, 48 waits a Flash Next token
   fewer. The answers are bit for bit the same on the models checked; DeepSeek-V4.1 was not run on the laptop (its

@@ -393,8 +393,12 @@
   // ARC_XALL (zero/engine_moe.h): a token's MoE layers skip reading their experts' ids and the cache's ensure() when
   // every expert is cached (XCache::all_in, checked at each token's first MoE layer). On by default on discrete cards
   // since 2026-11-09: a Pro B60 holding the 35B's 14.7 GiB of experts, package 2c132a9, 78.77 -> 88.05 tok/s, host
-  // waits 43 -> 3 a token, the same tokens (issue #4). Off on iGPUs (they never hold a 35B's experts; unchanged there).
-  // ARC_XALL=0 / 1
+  // waits 43 -> 3 a token, the same tokens (issue #4). Off on iGPUs until 2026-12-03, because they never held a 35B's
+  // experts then (2026-11-08: 83-87 % cached on the laptop, so no change). On every GPU since 2026-12-03: the laptop
+  // (125H, 32 GB) now caches all of the 35B's and Inkling 2 Mini's experts. With ARC_XALL=1 they were bit for bit, host
+  // waits 41 -> 1 and 49 -> 1 a token, and tg A B B A 21.39 / 21.50 -> 22.24 / 21.82 and 11.33 / 11.33 -> 11.52 /
+  // 11.52 tok/s (docs/design-step-waits.md). A model not all cached (Flash Next) checks all_in once a token and goes on
+  // as before. ARC_XALL=0 / 1
   // ARC_GDN_L1PF (zero/engine_load.h, kernels/ops.cl gdn_recur): token t+D's DeltaNet operands prefetched into L1.
   // 2 by default on discrete cards since 2026-11-15: a Pro B70's 27B 4K prompt, gdn_recur 293 -> 263 ms, 2,216 ->
   // 2,247 tok/s, logits identical over 18,566 tokens (joshdev-de, issue #27; 2 / 4 the same, further ahead slower).
@@ -426,7 +430,7 @@
   }
   bool xe2_xall() const {
     static const int e = getenv("ARC_XALL") ? (atoi(getenv("ARC_XALL")) != 0 ? 1 : 0) : -1;
-    return e < 0 ? !zrt::integrated() : e == 1;
+    return e < 0 ? true : e == 1;  // (every GPU since 2026-12-03; before it, discrete cards only)
   }
   // the 2-8 token GEMV (gemv_mt / gemv_mt_v: MTP and DFlash2 verification, batched slots) with the default register
   // file (128) on discrete cards: a Pro B60's 27B MTP went 43.3 -> 47.1 tok/s (issue #4, 2026-11-02); ARC_GEMV_MT_GRF=256
