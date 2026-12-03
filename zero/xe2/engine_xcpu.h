@@ -234,9 +234,9 @@ void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int 
       }
     }
   }
-  for (const auto& [e, slot] : miss)
-    ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), my_->ptr + (size_t)slot * E * 4, xcpu_y_ + (size_t)slot * E,
-                                           (size_t)E * 4, nullptr, 0, nullptr));
+  // (each slot row by a copy kernel reading xcpu_y_ where it is, not an appended copy: no cut of the immediate list,
+  //  the same words; design-step-waits.md step 1)
+  for (const auto& [e, slot] : miss) copy_from_host_k(xcpu_y_ + (size_t)slot * E, my_, (size_t)slot * E * 4, (size_t)E * 4);
   xcpu_n_ += NM;
   xcpu_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }

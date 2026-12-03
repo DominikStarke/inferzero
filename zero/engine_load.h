@@ -238,6 +238,21 @@
     size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
     run("wcopy", k_wcopy_, 1, gws, lws);
   }
+  // The same from host memory the GPU can read (zrt::host_alloc's USM): the kernel reads it when it runs, as the
+  // appended copy did, so the host must not change it before then either (ARC_XCPU's rows: the next layer's routing
+  // read waits first). A raw pointer as the argument: clSetKernelArg passes what is not one of the GPU's buffers as is
+  void copy_from_host_k(const void* src, cl_mem dst, size_t dst_off, size_t bytes) {
+    if (!bytes) return;
+    if (((uintptr_t)src | dst_off | bytes) % 4 || dst_off + bytes > dst->size || !dst->absent.empty()) {  // (none today)
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), dst->ptr + dst_off, src, bytes, nullptr, 0, nullptr));
+      return;
+    }
+    if (!k_wcopy_) k_wcopy_ = kernel("ops", "", "wcopy_w");
+    const cl_ulong so = 0, doff = dst_off / 4, n = bytes / 4;
+    set_args(k_wcopy_, 0, src, so, dst, doff, n);
+    size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
+    run("wcopy", k_wcopy_, 1, gws, lws);
+  }
 
   // Uploads a matrix: raw rows always, plus its prompt-processing form when resident.
   // (view: the raw rows already on the GPU, a sub-buffer of a stacked upload)
