@@ -323,7 +323,7 @@ ARC_TP_LINKS_SIM	tests	no	docs	stays hidden: test / log / profile
 ARC_TP_LM	multi-GPU	no	kind	retire (an alias of ARC_TP_OVERLAP)
 ARC_TP_OOM	tests	no	docs	stays hidden: test / log / profile
 ARC_TP_OVERLAP	multi-GPU	no	kind	registry row
-ARC_TP_P2P	multi-GPU	no	user,kind,userdoc	stays: a user option
+ARC_TP_P2P	multi-GPU	no	user,kind,userdoc,test	stays: a user option
 ARC_TP_PARALLEL_LOAD	multi-GPU	no	docs	registry row
 ARC_TP_PIPE	multi-GPU	no	kind	registry row
 ARC_TP_PIPE_PIECES	multi-GPU	no	docs	registry row
@@ -359,7 +359,7 @@ ARC_X16_TM	the f16 GEMM	yes	kind	catalog + tuner
 ARC_X16_TRY	the f16 GEMM	yes	kind	stays hidden: test / log / profile
 ARC_X8_W	the wide-tile XMX GEMM and the GPU kind	yes	kind	catalog + tuner
 ARC_XALL	the expert cache and its file	no	sweep,kind	registry row
-ARC_XBUF	the expert cache and its file	no	user	stays: a user option
+ARC_XBUF	the expert cache and its file	no	user,test	stays: a user option
 ARC_XBUILD_POOL	the expert cache and its file	no	docs	registry row
 ARC_XBUILD_PREFETCH	the expert cache and its file	no	docs	registry row
 ARC_XBUILD_RESUME	the expert cache and its file	no	docs	registry row
@@ -371,7 +371,7 @@ ARC_XBUILD_VERIFY	tests	no	docs	stays: the failsafe
 ARC_XCACHE_GB	the expert cache and its file	no	docs	registry row
 ARC_XCHECK	tests	no	none	stays hidden: test / log / profile
 ARC_XCOPY	the expert cache and its file	no	docs	registry row
-ARC_XCPU	the expert cache and its file	no	user,sweep,kind	stays: a user option
+ARC_XCPU	the expert cache and its file	no	user,sweep,kind,test	stays: a user option
 ARC_XCPU_Q2	the expert cache and its file	no	user	stays: a user option
 ARC_XCPU_THREADS	the expert cache and its file	no	docs	registry row
 ARC_XDEEP_MIN	the expert cache and its file	no	docs	registry row

@@ -50,6 +50,9 @@ struct ZMem {
   //  memory behind it (ptr null). A kernel argument, a copy, a read, a write, a fill, a map or a sub-buffer of it stops
   //  with this name instead of reaching address 0 on the GPU; zrt::absent_buffer)
   std::string absent;
+  // (runz --spill-dry: a buffer whose read during a dry pass is expected, the logits the scan does not look at; any
+  //  other read then reads what no kernel wrote and says so, zrt::dry_read_note)
+  bool dry_read_ok = false;
 };
 struct ZKernel {
   ze_kernel_handle_t k;
@@ -188,6 +191,25 @@ struct SpillScanRow {
 };
 inline std::atomic<bool> spill_scan_on{false};
 inline std::atomic<int> spill_scan_phase{0};
+// (runz --spill-scan --spill-dry: the passes' kernels are made, which records their forms, but not run: a form's spill
+//  bytes are the build's, not the run's. Set after the load, whose self-checks need their results. Every launch's sizes
+//  are still checked; a null event is what clWaitForEvents / clReleaseEvent already take)
+inline std::atomic<bool> launch_dry{false};
+// (a self-check runs for real under --spill-dry: the checks that run at their path's first use, inside a forward
+//  (xw_check, x16_check, attnx_check, the MoE XMX first use, ...), compare what their kernels wrote; dry, nothing is
+//  written, so the check passes or fails by what the buffers held, and a failed check drops its path for the process:
+//  the scan would record other forms than a real run. At the top of every self-check; the Researcher's review of
+//  fix/kit-fast, 2026-12-03)
+struct LaunchReal {
+  bool was;
+  LaunchReal() : was(launch_dry.exchange(false)) {}
+  ~LaunchReal() { launch_dry = was; }
+  LaunchReal(const LaunchReal&) = delete;
+  LaunchReal& operator=(const LaunchReal&) = delete;
+};
+// (a read while launch_dry is set reads what no kernel wrote, but for a buffer marked dry_read_ok (the logits): one
+//  line, dry_read_note at the read and map calls, so a self-check added without LaunchReal shows)
+inline std::atomic<int> dry_reads{0};
 inline std::mutex spill_scan_mu;
 inline std::vector<SpillScanRow> spill_scan_rows;
 inline void spill_scan_note(const char* name, const std::string& opts, uint32_t priv, uint32_t spill) {
@@ -1061,8 +1083,18 @@ inline bool out_of_bounds(const char* what, cl_mem b, size_t off, size_t n) {
           off, b ? b->size : (size_t)0);
   return true;
 }
+namespace zrt {
+inline void dry_read_note(const char* what, cl_mem b, size_t n) {
+  if (!launch_dry.load(std::memory_order_relaxed) || (b && b->dry_read_ok)) return;
+  if (dry_reads.fetch_add(1) == 0)
+    zlog::eprintf("inferzero: --spill-dry: a %s of %zu bytes read what no kernel wrote (a self-check without "
+                  "zrt::LaunchReal, or a host read of results in the step: its forms may differ from a real run's)\n",
+                  what, n);
+}
+}  // namespace zrt
 inline cl_int clEnqueueReadBuffer(cl_command_queue, cl_mem b, cl_bool, size_t off, size_t n, void* host, cl_uint,
                                   const cl_event*, cl_event* ev) {
+  zrt::dry_read_note("read", b, n);
   if (ev) *ev = nullptr;
   if (out_of_bounds("read", b, off, n)) return -30;
   char* s = zrt::staging(n);
@@ -1102,6 +1134,7 @@ inline void* clEnqueueMapBuffer(cl_command_queue, cl_mem b, cl_bool, cl_map_flag
   }
   void* h = zrt::host_alloc(n);
   if (flags & CL_MAP_READ) {
+    zrt::dry_read_note("map", b, n);
     ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), h, b->ptr + off, n, nullptr, 0, nullptr));
     zrt::sync();
   }
@@ -1385,6 +1418,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
             k->name.c_str(), gs[0], gs[1], gs[2], ls[0], ls[1], ls[2]);
     return -54;  // (CL_INVALID_WORK_GROUP_SIZE)
   }
+  if (zrt::launch_dry.load(std::memory_order_relaxed)) return CL_SUCCESS;  // (runz --spill-dry: made, not run)
   zrt::last_k = k;
   gpufail::last_kernel.store(k->name.c_str(), std::memory_order_relaxed);  // (the failsafe's messages)
   for (int d = 0; d < 3; ++d) zrt::last_gs[d] = gs[d], zrt::last_ls[d] = ls[d];

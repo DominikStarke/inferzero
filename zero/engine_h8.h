@@ -405,6 +405,7 @@
   //  ARC_H8=0 runs without H8. The first layer's first H8 matrix, chunks of up to 256 tokens; dense Qwen only.
   //  ARC_H8_E2E=0: skipped)
   void h8_e2e_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     static const bool off = getenv("ARC_H8_E2E") && atoi(getenv("ARC_H8_E2E")) == 0;
     if (off || !h8_ || opt.dry || opt.no_weights || layers_.empty() || hp.moe || hp.hc || hp.gemma || hp.ds41 || hp.inkling || !hp.n_embd) return;
     Layer& L = layers_[0];
@@ -468,6 +469,7 @@
                              "): please report it; ARC_H8=0 runs without H8");
   }
   void h8_input_check(uint64_t calls_at_start, const char* name) const {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     if (h8_act_calls_ == calls_at_start)
       throw std::logic_error(std::string("gemm ") + name + ": H8 GEMM launched without its input prepared (h8_act not called)");
   }

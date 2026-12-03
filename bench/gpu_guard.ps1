@@ -120,7 +120,11 @@ try {
   $p = Start-Process @spArgs
   $h = $p.Handle  # (kept: ExitCode needs the handle)
   $pos = @{ $Log = 0L; $errLog = 0L }
-  $show = {  # the new part of the two logs, to the console
+  # the new part of the two logs, to the console: whole lines only while the program runs, the rest at the end ($final).
+  # (a program's output to a file is written in blocks that can end inside a line; the other log's new part, copied
+  #  next, then landed inside that line: a spill-scan row cut by a load message, its form missing from the kit's file)
+  $show = {
+    param([bool]$final)
     foreach ($f in @($Log, $errLog)) {
       if (-not (Test-Path -LiteralPath $f)) { continue }
       $fs = [IO.File]::Open($f, "Open", "Read", "ReadWrite")
@@ -129,8 +133,11 @@ try {
           [void]$fs.Seek($pos[$f], "Begin")
           $b = New-Object byte[] ($fs.Length - $pos[$f])
           $n = $fs.Read($b, 0, $b.Length)
-          $pos[$f] += $n
-          [Console]::Out.Write($utf8.GetString($b, 0, $n))
+          if (-not $final) { $n = [Array]::LastIndexOf($b, [byte]10, $n - 1) + 1 }  # (0: no whole line yet)
+          if ($n -gt 0) {
+            $pos[$f] += $n
+            [Console]::Out.Write($utf8.GetString($b, 0, $n))
+          }
         }
       } finally { $fs.Close() }
     }
@@ -138,10 +145,10 @@ try {
   $t0 = Get-Date
   $timedOut = $false
   while (-not $p.WaitForExit(500)) {
-    & $show
+    & $show $false
     if (((Get-Date) - $t0).TotalSeconds -gt $TimeoutS) { $timedOut = $true; break }
   }
-  & $show
+  & $show $true
   if ($timedOut) {
     # 4. the kill, then the check that it is gone
     Write-Host "gpu_guard: $prog still running after $TimeoutS s: killing it" -ForegroundColor Red
