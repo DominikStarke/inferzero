@@ -133,7 +133,7 @@ class Checker {
     // (the memo below only for a text that starts with the prefix it was made on)
     memo_live_ = base_ > 0 && s.size() >= base_ && s.compare(0, base_, prefix_) == 0;
     size_t i = 0;
-    if (!ws(s, i)) return FAIL;  // (the 8-character limit before the value too: no endless leading whitespace)
+    if (!ws(s, i)) return FAIL;  // (the whitespace bound before the value too: no endless leading whitespace)
     if (i == s.size()) return PARTIAL;
     if (object_only_ && s[i] != '{') return FAIL;
     const Res r = value(root_, s, i, 0);
@@ -186,11 +186,25 @@ class Checker {
     }
     return root_;  // ("#": the root)
   }
-  // whitespace: at most 8 characters in a row (a model could otherwise pad forever)
+  // whitespace, bounded so a model can't pad forever: at most 2 line breaks in a run (\r\n one) and 32 spaces or tabs
+  // on a line. Until 2026-12-03 at most 8 characters in all, the line break included: pretty-printed JSON at depth 4
+  // ("\n" and 8 spaces) was refused its indent, wrote 7 spaces and, in a free-form object, a key '": "' (#132)
   static bool ws(const std::string& s, size_t& i) {
-    size_t n = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) { ++i; ++n; }
-    return n <= 8;
+    int lines = 0, run = 0;
+    while (i < s.size()) {
+      const char c = s[i];
+      if (c == ' ' || c == '\t') {
+        if (++run > 32) return false;
+      } else if (c == '\n' || c == '\r') {
+        if (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++i;  // (\r\n: one line break)
+        if (++lines > 2) return false;
+        run = 0;
+      } else {
+        break;
+      }
+      ++i;
+    }
+    return true;
   }
 
   // value_at with the memo: a value completed before the prefix's end (its last character read, a number's end
@@ -448,13 +462,15 @@ class Checker {
         ++i;
         return DONE;
       }
+      // (maxItems reached: only ']' may follow. The comma was taken first until 2026-12-03, so the text ended PARTIAL
+      //  on "...}," and no token could follow it: the reply stopped there, #132)
+      if (n >= mx) return FAIL;
       if (n > 0) {
         if (s[i] != ',') return FAIL;
         ++i;
         if (!ws(s, i)) return FAIL;
         if (i >= s.size()) return PARTIAL;
       }
-      if (n >= mx) return FAIL;
       const Res r = value(items, s, i, depth + 1);
       if (r != DONE) return r;
       ++n;

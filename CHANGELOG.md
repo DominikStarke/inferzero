@@ -11,6 +11,14 @@
   demoted, reused and not kept (tier full). `bench\xtrace_sim trace --tier 0.25,0.5` compares the two policies' SSD
   reads on a recorded trace (`ARC_XTRACE`). Off by default until a B580 run shows fewer SSD reads.
 
+- **Fixed: JSON output (`response_format` `json_schema` / `json_object`) broke on indented JSON four levels deep**
+  (#132). Whitespace was limited to 8 characters in a row, the line break included, so the model couldn't write a
+  new line and 8 spaces of indent. It wrote 7, and in an object that takes any key this could turn into a key
+  like `": "`. Now a run may hold 2 line breaks and up to 32 spaces or tabs on each line, still bounded so a model
+  can't pad forever.
+- **Fixed: JSON output with `maxItems` could end in the middle of the value** (#132). Once an array held its
+  maximum items, a comma was still accepted, after which nothing could follow, so the reply stopped at `...},`.
+  Only `]` may follow now.
 - **`runz --slots-check` on Inkling 2 says it is skipped instead of failing.** Inkling 2 holds one conversation at a
   time (the server has kept it at one slot since 2026-11-24): its caches are not yet in a slot's state, so the check
   had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
@@ -71,6 +79,19 @@
   wrote and reads them back only after something else may have changed them (a reset, a prompt, a cancelled reply, a
   switch of conversation): 1 host wait a token fewer, bit for bit the same, drafts' rollbacks included.
   `ARC_PLE_CHECK=1` (a test switch) reads and compares them every token.
+- **The server reads only the logits its sampler can use.** Each step, the GPU keeps only the tokens the sampler
+  could pick (top-k, greedy, logit bias and penalties included), and the host reads those instead of all 248K logits.
+  The host proves the draw is the same as from the whole row, or else reads the whole row. The answers are the same
+  text with every sampler setting checked (90 of them, `repeat_penalty` alone among them), drafts (`--mtp`,
+  `--dflash`) included. On the laptop, a 4B token with
+  penalties or tools takes 54.5 ms instead of 56.5-64 ms; without them, speed is unchanged.
+  - The whole row is still read for logprobs, tool / JSON constraints, several slots and split models.
+  - runz's `--bench-pp` takes its greedy token from the output head's own launch, without a launch of its own: the
+    host reads 8 bytes. It needs 64-bit atomics on the GPU (checked at start; otherwise a kernel of its own finds
+    it, as before) and checks itself against the CPU's choice at first use. Flash Next's head reads as before.
+  - `ARC_LOGITS_FULL=1` reads every row whole.
+  - `ARC_LAUNCH_STATS=1` logs per request how many steps were read sparse.
+  - `runz --sample-check` tests it.
 - **`ARC_XCPU_KCOPY=1` (opt-in): the CPU's expert results copied into the GPU's sum by a kernel.** With `ARC_XCPU`,
   the rows the CPU computed reach the GPU without breaking the token's work into separate pieces. It reads host
   memory directly, so it checks that the memory is the kind the GPU can read and otherwise copies as before. It can't
