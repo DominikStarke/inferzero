@@ -146,6 +146,9 @@ struct Dev {
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
   std::atomic<uint32_t> ls_k{0};
+  // (host syncs of `cl` that finished: everything appended before one has run. Engine::write_nowait uses its staging
+  //  again only once this has moved on since its copy; design-step-waits.md step 2)
+  std::atomic<uint64_t> sync_gen{0};
   ze_command_list_handle_t cl_tp = nullptr;  // (see tp_copy_list)
   ze_event_handle_t tp_ev[32] = {};          // (see tp_event)
   std::vector<ze_event_handle_t> ev_free;  // (see ev_get)
@@ -616,12 +619,13 @@ inline void sync() {
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
     wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "the work it was given");
+    d.sync_gen.fetch_add(1, std::memory_order_relaxed);
     return;
   }
   const auto t0 = std::chrono::steady_clock::now();  // (in pieces of 100 ms: see Dev::sync_timeout_ns)
   for (;;) {  // (the limit and abort read again each piece: TpEngine::disarm can call a wait off)
     const ze_result_t r = zeCommandListHostSynchronize(d.cl, 100000000ull);
-    if (r == ZE_RESULT_SUCCESS) return;
+    if (r == ZE_RESULT_SUCCESS) { d.sync_gen.fetch_add(1, std::memory_order_relaxed); return; }
     if (r != ZE_RESULT_NOT_READY) ZE_CHECK(r);
     const std::atomic<bool>* ab = gd.abort.load();
     if (ab && ab->load(std::memory_order_relaxed))

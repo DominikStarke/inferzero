@@ -564,6 +564,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     xt_lists_h_ = xt_tab_h_ = nullptr;
     xcpu_in_ = nullptr;
     xcpu_y_ = nullptr;
+    for (NwStage* s : {&nw_x_, &nw_ple_tok_, &nw_ple_emb_, &nw_ple_st_}) *s = NwStage{};  // (their staging: host_ptrs_)
     k_zfill_ = k_wcopy_ = nullptr;  // (released with kcache_ above)
     if (mtp_xbuf_) {  // (the MTP head's pinned experts; the expert cache's table row went with xc_ or goes after)
       zrt::mem_free(zrt::C(), mtp_xbuf_);
@@ -2190,12 +2191,20 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         for (size_t i = 0; i < np; ++i) dst[i] *= sc;
       }
     }
-    // blocking: x_host_ is refilled by the next chunk while this write may still be queued behind earlier work
-    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
-                                  nullptr));
+    // blocking: x_host_ is refilled by the next chunk while this write may still be queued behind earlier work. A
+    // one-token step: from staging of its own, no round trip (write_nowait, design-step-waits.md step 2)
+    if (T == 1) {
+      write_nowait(nw_x_, x_, 0, x_host_.data(), (size_t)Mp * hp.n_embd * 4);
+    } else {
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
+                                    nullptr));
+    }
     if (hp.n_ple) {
-      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_tok_, CL_TRUE, 0, (size_t)T * hp.n_ple * hp.n_layer * 4,
-                                    ple_host_.data(), 0, nullptr, nullptr));
+      if (T == 1)
+        write_nowait(nw_ple_tok_, ple_tok_, 0, ple_host_.data(), (size_t)T * hp.n_ple * hp.n_layer * 4);
+      else
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_tok_, CL_TRUE, 0, (size_t)T * hp.n_ple * hp.n_layer * 4,
+                                      ple_host_.data(), 0, nullptr, nullptr));
       ple_inputs(T, Mp);
     }
   }

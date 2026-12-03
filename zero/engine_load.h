@@ -272,6 +272,41 @@
     size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
     run("wcopy", k_wcopy_, 1, gws, lws);
   }
+  // A one-token step's first writes without a round trip (docs/design-step-waits.md step 2): the bytes copied into
+  // pinned host staging of the call site's own and an appended copy queued from it, as write_lists does, instead of
+  // clEnqueueWriteBuffer's two waits. The staging is used again only once a host sync of this GPU's list has finished
+  // since its copy was queued (Dev::sync_gen moved on: the copy has run; a step's logits read is one), else the write
+  // is the blocking one of before; so a step that ended by an exception before its read costs one blocking write
+  // later, never a staging overwritten under a queued copy. The same bytes arrive in the same order: bit for bit
+  struct NwStage {
+    uint8_t* p = nullptr;
+    size_t cap = 0;
+    uint64_t gen = 0;
+    bool used = false;
+  };
+  NwStage nw_x_, nw_ple_tok_, nw_ple_emb_, nw_ple_st_;
+  void write_nowait(NwStage& st, cl_mem dst, size_t off, const void* src, size_t bytes) {
+    zrt::Dev& d = zrt::D();
+    if (!bytes) return;
+    if ((st.used && d.sync_gen.load(std::memory_order_relaxed) == st.gen) || !dst || off + bytes > dst->size ||
+        !dst->absent.empty()) {  // (not yet safe to reuse, or what the blocking write refuses: as before)
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, dst, CL_TRUE, off, bytes, src, 0, nullptr, nullptr));
+      return;
+    }
+    if (bytes > st.cap) {  // (once a site, at its first size: the old one, if any, freed with host_ptrs_)
+      st.p = (uint8_t*)zrt::host_alloc(bytes);
+      host_ptrs_.push_back(st.p);
+      st.cap = bytes;
+    }
+    memcpy(st.p, src, bytes);
+    zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (as clEnqueueWriteBuffer counts it, engine_hostcpu.h)
+    {
+      const zrt::WhyDefault why_("write");
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), dst->ptr + off, st.p, bytes, nullptr, 0, nullptr));
+    }
+    st.used = true;
+    st.gen = d.sync_gen.load(std::memory_order_relaxed);
+  }
 
   // Uploads a matrix: raw rows always, plus its prompt-processing form when resident.
   // (view: the raw rows already on the GPU, a sub-buffer of a stacked upload)
