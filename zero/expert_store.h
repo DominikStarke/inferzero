@@ -228,6 +228,16 @@ struct ExpertStore {
   uint64_t file_bytes = 0;
   double build_ms = 0;
   bool built = false;
+  bool nvfp4_xmx = false;  // (ARC_MOE_NVFP4_XMX=1: repack NVFP4 expert matrices into 16-row interleaved tiles on read)
+  int nvfp4_N[3] = {}, nvfp4_nsb[3] = {};
+
+  void set_nvfp4_xmx(int F, int E, int Fp) {
+    if (F % 16 != 0 || E % 16 != 0 || E % 256 != 0 || Fp % 256 != 0) return;
+    nvfp4_N[0] = F; nvfp4_nsb[0] = E / 256;
+    nvfp4_N[1] = F; nvfp4_nsb[1] = E / 256;
+    nvfp4_N[2] = E; nvfp4_nsb[2] = Fp / 256;
+    nvfp4_xmx = true;
+  }
 
   static constexpr uint32_t kMagic = 0x58435241u;  // "ARCX"
   static constexpr uint32_t kVersion = 1;
@@ -714,6 +724,36 @@ struct ExpertStore {
       throw;
     }
     reads += reqs.size();
+    if (nvfp4_xmx) {
+      const int nr = (int)reqs.size();
+#pragma omp parallel for schedule(static) if (nr >= 4)
+      for (int ri = 0; ri < nr; ++ri) {
+        const Req& r = reqs[ri];
+        const LayerInfo& L = layers[r.layer];
+        uint64_t off = 0;
+        std::vector<uint32_t> tmp;
+        for (int p = 0; p < 3; ++p) {
+          if (L.type[p] == GGML_NVFP4 && nvfp4_N[p] > 0 && nvfp4_nsb[p] > 0) {
+            const int G = nvfp4_N[p] / 16, nsb = nvfp4_nsb[p];
+            tmp.resize((size_t)16 * nsb * 36);
+            uint32_t* base = (uint32_t*)((char*)r.dst + off);
+            for (int g = 0; g < G; ++g) {
+              uint32_t* grp = base + (size_t)g * 16 * nsb * 36;
+              memcpy(tmp.data(), grp, (size_t)16 * nsb * 144);
+              for (int s = 0; s < nsb; ++s) {
+                uint32_t* d = grp + (size_t)s * 576;
+                for (int row = 0; row < 16; ++row) {
+                  const uint32_t* src = tmp.data() + ((size_t)row * nsb + s) * 36;
+                  for (int k = 0; k < 4; ++k) d[k * 16 + row] = src[k];
+                  for (int k = 0; k < 32; ++k) d[64 + k * 16 + row] = src[4 + k];
+                }
+              }
+            }
+          }
+          off += L.part[p];
+        }
+      }
+    }
   }
 
  public:

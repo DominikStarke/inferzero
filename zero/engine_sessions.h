@@ -913,7 +913,7 @@
   // (mtp_x_): Flash Next's hc streams side by side (the residual before the head mixer), else n_embd after the norm
   size_t mtp_hw() const { return hp.hc && mtp_block_ ? (size_t)hp.hce() : (size_t)hp.n_embd; }
   // MoE: router logits, routing, slots (token, expert pairs grouped by expert), expert activations and outputs
-  std::string moe_src_;
+  std::string moe_src_, moe_xmx_src_;
   cl_mem gmlp_ = nullptr, gmoe_ = nullptr;  // (Gemma 4 experts, see layer_gemma_ffn)
   cl_mem rl_ = nullptr, mids_ = nullptr, mwts_ = nullptr, sgate_ = nullptr, mcount_ = nullptr, moffs_ = nullptr,
          mcursor_ = nullptr, mtiles_ = nullptr, stok_ = nullptr, swt_ = nullptr, minv_ = nullptr, mh_ = nullptr,

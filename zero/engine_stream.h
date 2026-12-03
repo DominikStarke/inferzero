@@ -40,6 +40,7 @@
     xc_->st.float_to_q8 = hp.inkling;
     // (Qwen4 with --mtp-model: its own block's layer left out above, so an expert file of its own, ExpertStore::fp_extra)
     if (mtp_own_) xc_->st.fp_extra = "the MTP head of " + std::filesystem::path(mtp_file_->path).filename().string();
+    if (xe2_moe_nvfp4_xmx()) xc_->st.set_nvfp4_xmx(hp.n_ff_exp, hp.n_embd, hp.n_ff_exp_pad);
     xc_->st.open_or_build(f_, path_, pre, hp.n_expert);
     // (staging records per half: ARC_XSTAGE, default 64 = 8 verification tokens x 8 experts)
     // (a layer split's stage: the cache for its own layers' experts, and the MTP block's on the last stage)
@@ -592,7 +593,8 @@
     const uint32_t type = L.ex_type[i];
     const int nsb = K / 256;
     if (N % 16) throw std::runtime_error("decode_w8_x: N = " + std::to_string(N) + " is not a multiple of 16");
-    const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
+    const bool nvx = xc_->st.nvfp4_xmx && type == GGML_NVFP4;
+    const bool sl = !nvx && !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     cl_mem tab = xc_->xtab[L.il];
     int NN = G * N, xo = xoff(L, i);
@@ -605,7 +607,7 @@
     }
     size_t lx = 256;
     while (NN % lx) lx /= 2;
-    cl_kernel k = kernel("decode", "-DXCACHE -DQT=" + std::to_string(type) + extra, "decode_w8_sb");
+    cl_kernel k = kernel("decode", "-DXCACHE -DQT=" + std::to_string(type) + (nvx ? " -DNVFP4_XMX" : "") + extra, "decode_w8_sb");
     set_args(k, 0, tab, NN, K, tabs_, moe_wq_, moe_wh_, tab, e0, N, xo);
     size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, 1};
     run("decode_w8", k, 2, gws, lws);
