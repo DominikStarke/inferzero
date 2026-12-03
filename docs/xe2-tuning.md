@@ -1258,7 +1258,10 @@ change is within noise:
 | Qwen3.8-27B Q4_0 | 23.65 -> 23.44 |
 
 The launch saving that `replay_probe` measured (49 %) doesn't show as speed on this card, as on a B70 under Linux
-(#122). The step still waits on the host for each layer's routing, so replay stays opt-in.
+(#122). The step still waits on the host for each layer's routing, and each wait cuts the replay into another
+segment. Replay works, bit for bit and with no fallback, so it becomes the default on the B-series, and the waits are
+the work: the per-layer routing reads removed so that a token replays as one segment ([plan](plan-2026-11-30.md)
+item 7, point 6).
 
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
