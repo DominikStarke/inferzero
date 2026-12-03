@@ -80,6 +80,47 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 5 of the step-waits design: the server's logits compacted on the GPU for its sampler**
+  (`zero/kernels/ops.cl` `lg_max` / `lg_hist` / `lg_compact`, `zero/engine_compact.h`, `tools/sampler.h`
+  `sample_sparse`, `tools/server_chat.h`; `ARC_LOGITS_FULL=1` reads every row whole; runz `--sample-check`; runz's
+  `--bench-pp` generation by the GPU's argmax).
+  - The 40 T window measured (`--sample-check`, logits within 24 / 40 nats of the row's maximum, of 248,320):
+    - the 4B: median 202,438 / 248,320, p90 244,287 / 248,320;
+    - the 27B: 210,308 / all, p90 247,063 / all;
+    - Flash Next: 211,122 / all, p90 245,071 / all.
+
+    So the cut comes from top-k (a histogram of quarter-nat buckets), and the host proves each draw exact (rule A:
+    the 40 T window above the cut; rule B: the top k + 1 values distinct) or reads the whole row.
+  - Answers:
+    - the 12 golden hashes = the baselines; Flash Next with a cold small cache = the baselines;
+    - `--sample-check`: the GPU's compaction equals the CPU's bit for bit on every row (six compactions a row, NaN
+      rows, the penalty mask), and 72 sampler settings (T 0 / 0.6 / 1, top-k 20 / none / 0, four penalty and bias
+      sets, two seeds) draw the same tokens as from the full row:
+
+      | run | rows | draws | from the compacted row | differ |
+      |---|---|---|---|---|
+      | the 4B `--mtp` | 93 | 6,696 | 5,208 | 0 |
+      | the 27B `--mtp` | 42 | 3,024 | 2,336 | 0 |
+      | Flash Next `--dflash` | 25 | 1,800 | 1,400 | 0 |
+
+    - `tests/test_sampler` (CPU compactions at six cuts, 2,400 cases with and without penalties): every sparse draw
+      equals the full one; dropping the tie check makes it fail (599 differ);
+    - the server, eight seeded requests (greedy, penalties, top-k / top-p / min-p, a logit bias, no thinking, tools
+      with `tool_choice: none`), `ARC_LOGITS_FULL=1` against the default: the same text on the 4B, the 4B `--mtp` and
+      the 27B `--mtp`. Every step was sparse except client `top_k: 0` at T 1, which has no top-k and reads the whole
+      row ("a NaN or more candidates than read").
+  - Speed:
+    - the server, the 4B, ms a token, whole rows -> compacted: plain ~54 -> ~54; with penalties 56.5 -> 54.5; no
+      thinking 59.7 -> 54.3; tools 63.8 -> 54.5;
+    - `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 128 --prof-gen`: host waits 1.0 a token on main and the branch;
+      tg within the laptop's drift (the 4B 20.59 / 20.62 main, 20.72 / 19.31 branch; the 27B 4.97 / 4.45 main, 4.73 /
+      4.37 branch, as the laptop warmed); `ARC_LOGITS_FULL=1` 17.73 (4B) and 4.66 (27B);
+    - the B-series to measure after the merge.
+  - Memory: VRAM ~128 KB a compacted row (at most 16,384 candidates read; more reads the row) plus a 256-bucket
+    histogram, the mask and the extra tokens, allocated at the first compaction. Host none beyond the read rows.
+  - Kernels: explicit local size 256; no private memory and no spills on the laptop (`ARC_ZE_KPROPS=1`); no scratch
+    messages with the users' ocloc 26.40 (`tools/kernel_isa.sh`) on mtl-h, dg2-g10 and bmg.
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
   one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.

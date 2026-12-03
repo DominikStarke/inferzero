@@ -894,8 +894,9 @@
     spec_ = false;
     pos += T;
     head_rows(0, T, out_norm_, hver_);
-    CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)hp.n_vocab * T * 4, spec_logits_host_.data(),
-                                 0, nullptr, nullptr));
+    if (!skip_logits_read())  // (engine_compact.h)
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)hp.n_vocab * T * 4, spec_logits_host_.data(),
+                                   0, nullptr, nullptr));
     if (pos > written_hi_) written_hi_ = pos;
     collect_profile();
     return spec_logits_host_;

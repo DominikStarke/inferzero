@@ -1036,8 +1036,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       collect_profile();
       return none;
     }
-    CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
-                                 nullptr, nullptr));
+    if (!skip_logits_read())  // (engine_compact.h: the caller compacts the row on the GPU instead)
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
+                                   nullptr, nullptr));
     collect_profile();
     return logits_host_;
   }
@@ -1141,8 +1142,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     CL_CHECK(clEnqueueCopyBuffer(cl_.queue, x_, x_saved, 0, 0, (size_t)chunk_Mp(nch - 1) * hp.hce() * 4, 0, nullptr,
                                  nullptr));
     x_ = x_saved;
-    CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
-                                 nullptr, nullptr));
+    if (!skip_logits_read())
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
+                                   nullptr, nullptr));
     collect_profile();
     return logits_host_;
   }
@@ -1224,8 +1226,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     pos += n;
     if (logits) {
       head(n);
-      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
-                                   nullptr, nullptr));
+      if (!skip_logits_read())
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
+                                     nullptr, nullptr));
     }
     collect_profile();
     return logits_host_;
@@ -2556,6 +2559,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
 
 #include "engine_drafters.h"  // (Speculative decoding)
 #include "gemm_check.h"  // (tools/gemm_check.cpp: today's GEMM forms against CPU references at random sizes)
+#include "engine_compact.h"  // (a generated token's logits compacted on the GPU: docs/design-step-waits.md step 5)
 
  private:
 };
