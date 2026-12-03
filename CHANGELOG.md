@@ -2,6 +2,11 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **`runz --slots-check` on Inkling 2 says it is skipped instead of failing.** Inkling 2 holds one conversation at a
+  time (the server has kept it at one slot since 2026-11-24): its caches are not yet in a slot's state, so the check
+  had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
+  are unchanged.
+
 - **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
   only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
   holds every expert of the Qwen3.6 35B-A3B and of Inkling 2 Mini: the host stops waiting once a layer (41 and 49
