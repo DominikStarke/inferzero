@@ -798,6 +798,7 @@
   // through xw_piece as the engine runs it), on random data in the packed order: two widths (two and three
   // work-groups of columns), two token tiles of the big tile's work-groups; bit for bit
   bool xw_gu_check8() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const XwBig& b = xw_big_for(7);  // (the gate's: ARC_GEMM_XW_SLM_WG_GU or the ROLES list's ffn)
     XwRole role(this, 7);  // (the two launches it is checked against run the gate's tile)
     const int K = 2048, nsb = K / 256, M = 2 * 32 * b.y;
@@ -905,6 +906,7 @@
   // the fused launch against the two it replaces (gate stored, then up with the fused SwiGLU), both through gemm_xw,
   // on random H8R data: two shapes, work-groups of 1 and 2 token sub-groups; bit for bit
   bool xw_gu_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     // (widths in the two-launch path's tiles, 16 * NC: the fused one's half-width tiles cover them too)
     const int K = 2048, nsb = K / 256, tm = xw_tm(), cols = 16 * xw_nc();
     uint32_t seed = 4242;
@@ -1213,6 +1215,7 @@
   // stored, in 3 split-K pieces, added and with the fused SwiGLU; two shapes (a partial row group, two and three
   // column blocks, a column offset and a row stride wider than N), against gemm.cl without XMX: bit for bit
   bool xw_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const int K0 = 2048;  // (each shape's K: K0 unless it says, see the per-shape tiles' long-K shape)
     xw_wgl_bad_ = false;
     xw_bg_bad_ = false;

@@ -492,6 +492,7 @@
     if (it->second) k_attn_q8_ = kernel("attnx", attnx_defs(), "attn_q8");
   }
   bool attnx_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     // one kv head, its q heads, 40 tokens at position 0 over a 48-slot cache: three tiles, the last one partial
     const int hpg = hp.n_head / hp.n_head_kv, hd = hp.qwen3 ? hp.head_dim : 256, nh = hpg, M = 40, cap = 48;
     const int nbc = cap / 16, blk_u = 4 * hd, tpw = attn_tpw();
@@ -728,6 +729,7 @@
     gdnx_ = it->second;
   }
   bool gdnx_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const int nk = 1, nv = 2, M = 100, C = 2 * nk * 128 + nv * 128;
     uint32_t seed = 977;
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };  // [0, 1)
@@ -948,6 +950,7 @@
   // group) and split-K pieces; against gemm.cl without XMX. A case passes when its error is below 0.5 % of the
   // result's size (f16 rounding ~0.03 %; a wrong layout ~100 %)
   bool x16_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const int K = 2048, nsb = K / 256;
     uint32_t seed = 4242;
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };

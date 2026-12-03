@@ -34,8 +34,8 @@
 # larger models (one load a set).
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
-# the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model. Streamed
-# experts (the expert cache) run their passes: the host reads their routing (runz says so).
+# the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model.
+# MoE models run their passes: the host reads their routing (runz says so).
 # A line a step on the console: where the kit is, the time so far and an estimate of what is left (from the model's
 # size at the start, then from step A's run: a run's time on this card). The file is saved after every step.
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
@@ -401,17 +401,20 @@ $t0Kit = Get-Date
 $script:kitThread = ""
 $script:runSec = @{}
 foreach ($m in $Model) { $script:runSec[$m] = 15 + (Get-Item -LiteralPath $m).Length / 1GB }
+# (a step letter's console steps and runs, a model: A 1, P 3 runs (two and gemm_check), S about 10 sets, E 2 or 4, G 3,
+#  F 2 (a server's load), D 4; only the letters that run: -Only's, and A for S, F for D)
+$nE = $(if ($Quick) { 2 } else { 4 }); $nD = $(if ($Depth -and -not $Quick) { 4 } else { 0 })
+$kitSteps = [ordered]@{ A = @(1, 1); P = @(1, 3); S = @(1, 10); E = @($nE, $nE); G = @(3, 3); F = @(1, 2); D = @($nD, $nD) }
+$kitIn = @($kitSteps.Keys | Where-Object { -not $Only.Count -or $Only -contains $_ -or ($_ -eq "A" -and $Only -contains "S") -or ($_ -eq "F" -and $Only -contains "D") })
 $script:runsLeft = 0
-foreach ($m in $Model) {
-  # (A 1, P 3 (two runs and gemm_check), S about 10 sets, E 2 or 4, G 3, F 2 (a server's load), D 4)
-  $script:runsLeft += 1 + 3 + 10 + $(if ($Quick) { 2 } else { 4 }) + 3 + 2 + $(if ($Depth -and -not $Quick) { 4 } else { 0 })
-}
+$script:stepAll = 0
+foreach ($l in $kitIn) { $script:stepAll += $Model.Count * $kitSteps[$l][0]; $script:runsLeft += $Model.Count * $kitSteps[$l][1] }
 $script:stepNo = 0
-$script:stepAll = $Model.Count * (3 + $(if ($Quick) { 2 } else { 4 }) + 3 + 1 + $(if ($Depth -and -not $Quick) { 4 } else { 0 }))
 function Format-Span([double]$s) { $s = [math]::Max(0, $s); if ($s -lt 90) { "$([int]$s) s" } else { "$([int]($s / 60)) min" } }
 # whether to run a step (its -Only letter, a resumed file's finished step); its console line. $runs: what it costs, in
 # runs, for the estimate
 function Test-KitStep([string]$m, [string]$letter, [string]$key, [int]$runs = 1) {
+  if ($kitIn -notcontains $letter) { return $false }
   $script:stepNo++
   $script:runsLeft = [math]::Max(0, $script:runsLeft - $runs)
   $el = ((Get-Date) - $t0Kit).TotalSeconds
@@ -622,6 +625,8 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
     foreach ($x in [regex]::Matches($o, '(?m)^spill-scan: ((?:not reached|depth pass|passes run).*?)\r?$')) {
       if ($s -eq "defaults" -or $x.Groups[1].Value -notlike "not reached*") { Add-Line "  $($x.Groups[1].Value)" }
     }
+    # (a dry set's read of what no kernel wrote: its forms may not be a real run's, said under the set)
+    foreach ($x in [regex]::Matches($o, '(?m)inferzero: (--spill-dry: a .*?)\r?$')) { Add-Line "  $($x.Groups[1].Value)" }
     foreach ($f in [regex]::Matches($o, '(?m)^spill-scan: (\S+) \| spill (\d+) \| private (\d+) \| \w+ \| (.*?)\r?$')) {
       $key = $f.Groups[1].Value + "|" + $f.Groups[4].Value.Trim()
       if (-not $forms.ContainsKey($key)) { $forms[$key] = @{ kernel = $f.Groups[1].Value; opts = $f.Groups[4].Value.Trim(); spill = [int]$f.Groups[2].Value; priv = [int]$f.Groups[3].Value; sets = @() } }

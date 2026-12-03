@@ -87,11 +87,19 @@ kernel form the process creates, with the driver's own spill and private bytes, 
 - `--spill-dry` (2026-12-03): after the load, which runs as always (its self-checks need their results), the passes'
   kernels are made but not run. A form is recorded when its kernel is made, with the build's spill bytes, so the forms
   are the same; the passes take a fraction of a second instead of up to a minute on a big model (the 27B's chunk of
-  4,096 rows). The kit runs the defaults' scan in full and every other set dry. Not with streamed experts: the host
-  reads their routing from the GPU to pick the expert cache's hits, so those passes run (runz says so). Checked against
-  the full scan, set by set, on the laptop (125H): the 4B's eight sets and the 27B's defaults and `ARC_H8=0` gave the
+  4,096 rows). The kit runs the defaults' scan in full and every other set dry. Not with a MoE model: the host reads
+  its routing from the GPU (the expert cache's hits, Inkling's per-layer routing, the prompt's expert lists), so its
+  passes run, its experts resident or streamed (runz says so). Checked against the full scan, set by set, on the laptop (125H): the 4B's eight sets and the 27B's defaults and `ARC_H8=0` gave the
   same forms with the same spill and private bytes, row for row (the 27B's 86 forms: a set's run 55 s, the defaults'
-  101 s, dry 15-16 s); the 35B with its expert cache ran its passes, as it should;
+  101 s, dry 15-16 s); the 35B with its expert cache ran its passes, as it should. The self-checks that run at a
+  path's first use, inside a pass (`xw_check`, `xw_gu_check`, `x16_check`, `attnx_check`, `gdnx_check`, the MoE XMX
+  first use, `xmx_check`, `gemm_self_check`, the H8 checks), run for real even in a dry pass (`zrt::LaunchReal` at
+  their top, `zero/clrt.h`): run dry, a check would compare buffers nothing wrote, and a failed check drops its path,
+  so the scan would record other forms than a real run (the Researcher's review). Any other read of the GPU's results
+  during a dry pass, the logits but, prints one line, `--spill-dry: a read of N bytes read what no kernel wrote`,
+  which the kit keeps under the set. Checked with the XMX paths emulated on the laptop (`ARC_XMX_TRY=2 ARC_GEMM_XW_TRY=1
+  ARC_X16_TRY=1 ARC_ATTN_XEMU=1 ARC_GDN_XEMU=1`, and the 140T preset `ARC_XMX_TRY=2 ARC_140T=1`): the 4B's and the
+  27B's forms (89 / 79 and 110 / 141) and their checks' lines the same dry and real;
 - the laptop's own forms are a budget, `tests/spill_budget.txt` with `tests/test_spill_budget.ps1` (in `run_tests`): a
   new spilling form, or one that spills more, fails; one that spills less or no more is lowered or removed in the same
   commit. Its rows are this table's laptop rows;

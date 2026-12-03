@@ -676,7 +676,7 @@ static int run_main(int argc, char** argv) {
             "                        leaves out the depth pass and the second slot where they do not fit (said);\n"
             "                        --spill-no-batch leaves the second slot out; --spill-dry: the passes' kernels made\n"
             "                        (their forms recorded) but not run, seconds instead of a minute on a big model;\n"
-            "                        not with streamed experts, whose routing the host reads (said, the passes run)\n"
+            "                        not with a MoE model, whose routing the host reads (said, the passes run)\n"
             "  --slots-check        two conversations (the prompt's halves) alone, then held at once in slots 0 and 1\n"
             "                        with their steps interleaved and batched: every logit must be bit for bit the same\n"
             "  --bench-batch N       time of a batched decoding step over 1..N slots against one slot alone; with --gpus,\n"
@@ -1026,9 +1026,11 @@ static int run_main(int argc, char** argv) {
   if (spill_scan) {
     zrt::spill_scan_phase = 1;
     // (--spill-dry: from here on kernels are made, not run. The load above ran as always: its self-checks read their
-    //  results. Streamed experts: the host reads the routing to pick the cache's hits, so their passes run)
-    const bool dry = spill_dry && !eng.expert_cache();
-    if (spill_dry && !dry) printf("spill-scan: passes run (--spill-dry: not with streamed experts, the host reads their routing)\n");
+    //  results. A MoE model's passes run: the host reads the routing (the expert cache's hits, Inkling's per-layer
+    //  routing, the prompt's expert lists), and dry it would read what no kernel wrote; resident or streamed alike)
+    const bool moe = eng.hp.moe || eng.hp.n_expert > 0;
+    const bool dry = spill_dry && !moe && !eng.expert_cache();
+    if (spill_dry && !dry) printf("spill-scan: passes run (--spill-dry: not with a MoE model, the host reads its routing)\n");
     if (dry) {
       zrt::sync();  // (the load's last work done first)
       zrt::launch_dry = true;

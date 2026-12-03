@@ -34,8 +34,8 @@
 # sets); more for larger models (one load a set).
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
-# the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model. Streamed
-# experts (the expert cache) run their passes: the host reads their routing (runz says so).
+# the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model.
+# MoE models run their passes: the host reads their routing (runz says so).
 # A line a step on the console: where the kit is, the time so far and an estimate of what is left (from the model's
 # size at the start, then from step A's run: a run's time on this card). The file is written as the kit goes.
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
@@ -614,6 +614,8 @@ spill_scan() {  # MODEL
     while IFS= read -r l; do
       { [ "$name" = defaults ] || [[ "$l" != "not reached"* ]]; } && add "  $l"
     done < <(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ((not reached|depth pass|passes run).*)$/\1/p')
+    # (a dry set's read of what no kernel wrote: its forms may not be a real run's, said under the set)
+    while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | sed -n -E 's/.*inferzero: (--spill-dry: a .*)$/\1/p' | tr -d '\r')
     # (kernel, spill, private, options, set)
     printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([^ ]+) \| spill ([0-9]+) \| private ([0-9]+) \| [a-z]+ \| (.*)$/\1\t\2\t\3\t\4/p' |
       awk -F'\t' -v s="$name" '{ sub(/[ \r]+$/, "", $4); print $1 "\t" $2 "\t" $3 "\t" $4 "\t" s }' >> "$forms"
@@ -638,16 +640,23 @@ echo "The kit starts a server of its own for its memory step and stops only that
 # at ~1 GB/s and 15 s of passes, then step A's own time)
 gib() { awk -v b="$(stat -L -c %s "$1")" 'BEGIN {printf "%.2f", b / 1073741824}'; }
 declare -A RUN_SEC
+# (a step letter's console steps and runs, a model: A 1, P 3 runs (two and gemm_check), S about 10 sets, E 2 or 4, G 3,
+#  F 2 (a server's load), D 4; only the letters that run: --only's, and A for S, F for D)
+NE=$((QUICK ? 2 : 4)) ND=$((DEPTH && !QUICK ? 4 : 0))
+declare -A KIT_STEPS=([A]=1 [P]=1 [S]=1 [E]=$NE [G]=3 [F]=1 [D]=$ND) KIT_RUNS=([A]=1 [P]=3 [S]=10 [E]=$NE [G]=3 [F]=2 [D]=$ND)
+KIT_IN=" "
+for l in A P S E G F D; do
+  if [ -z "$ONLY" ] || [[ "$ONLY" == *" $l "* ]] || { [ $l = A ] && [[ "$ONLY" == *" S "* ]]; } || { [ $l = F ] && [[ "$ONLY" == *" D "* ]]; }; then KIT_IN="$KIT_IN$l "; fi
+done
 RUNS_LEFT=0 STEP_NO=0 STEP_ALL=0
 for m in "${MODEL_LIST[@]}"; do
   RUN_SEC[$m]=$(awk -v g="$(gib "$m")" 'BEGIN {printf "%d", 15 + g}')
-  # (A 1, P 3 (two runs and gemm_check), S about 10 sets, E 2 or 4, G 3, F 2 (a server's load), D 4)
-  RUNS_LEFT=$((RUNS_LEFT + 1 + 3 + 10 + (QUICK ? 2 : 4) + 3 + 2 + (DEPTH && !QUICK ? 4 : 0)))
-  STEP_ALL=$((STEP_ALL + 3 + (QUICK ? 2 : 4) + 3 + 1 + (DEPTH && !QUICK ? 4 : 0)))
+  for l in $KIT_IN; do STEP_ALL=$((STEP_ALL + KIT_STEPS[$l])); RUNS_LEFT=$((RUNS_LEFT + KIT_RUNS[$l])); done
 done
 span() { if [ "$1" -lt 90 ]; then printf '%d s' "$1"; else printf '%d min' $(($1 / 60)); fi; }
 kit_step() {  # MODEL LETTER KEY [RUNS]: whether to run the step (--only, a resumed file's finished step); its line
   local m="$1" letter="$2" key="$3" runs="${4:-1}" tag
+  [[ "$KIT_IN" == *" $letter "* ]] || return 1
   STEP_NO=$((STEP_NO + 1))
   RUNS_LEFT=$((RUNS_LEFT > runs ? RUNS_LEFT - runs : 0))
   tag="[kit $STEP_NO/$STEP_ALL, $(span $SECONDS)]"

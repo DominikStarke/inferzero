@@ -636,6 +636,7 @@
   //  Researcher's review. A model loaded again checks again, a few ms)
   bool self_checked_ = false;
   void gemm_self_check() {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     if (self_checked_) return;
     self_checked_ = true;
     [this] {
@@ -718,6 +719,7 @@
     }();
   }
   bool xmx_check(int mode = 0) {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     // (M: 4 tiles of tm tokens, so every work-group shape below covers at least one; 64 with the default tm 16)
     // (N: 4 column groups, so ARC_GEMM_CG up to 4 is checked too)
     const int M = 4 * gemm_tm(), N = 64, K = 1024, nsb = K / 256, ng = 2 * N / 16;  // (weights for 2 * N rows: two experts)

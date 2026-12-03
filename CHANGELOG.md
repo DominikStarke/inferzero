@@ -6,7 +6,9 @@
   other set with `runz --spill-scan --spill-dry`: after the load, the passes' kernels are made but not run. Each form is
   recorded when its kernel is made, with the driver's spill bytes, so the forms and their spill numbers are the same
   as the full scan's (docs/spills.md has the check); a set costs a load instead of a minute of passes on a big model.
-  Models with streamed experts still run their passes, and runz says so.
+  MoE models still run their passes (the host reads their routing), and runz says so. The engine's self-checks that
+  run at a path's first use always run for real, so a dry set takes the same paths as a real run; any other read of
+  results nothing wrote during a dry pass is named in a line under the set.
 - **Only the switch sets that apply to the model are scanned.** The kit picks them with the launcher's rules (the
   model's words, which runz now prints as `model words: ...`, the GPU kind, one GPU, an option's needs) and lists each
   set it left out with the reason.

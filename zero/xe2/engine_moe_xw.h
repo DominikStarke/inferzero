@@ -76,6 +76,7 @@
   // arguments with the C it is given and launches.
   template <class Run>
   void rgx_first_use(uint32_t key, cl_mem C, size_t cbytes, cl_kernel k_dp4a, cl_kernel k_xmx, const Run& run) {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const uint32_t type = key / 2;  // (rgx_key: the type x 2, + 1 for Inkling's situ up pass)
     // (the copy is outside the memory plan: on a nearly full card its allocation may fail, which ends the process
     //  unless zrt::oom_throws is set; so it throws here and a failure keeps DP4a for this type, as a failed build
