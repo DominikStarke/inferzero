@@ -80,6 +80,45 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 2 of the step-waits design: a one-token step's first writes without a round trip**
+  (`zero/engine_load.h` `write_nowait`: pinned staging per call site and an appended copy, reused only once
+  `zrt::sync()` has finished since its copy (`Dev::sync_gen`, `zero/clrt.h`), else the blocking write; `zero/engine.h`:
+  the embedding row `x_` and `ple_tok_`; `zero/engine_flashnext.h`: `ple_emb_` and the `conv_state` token pair. The
+  prompt keeps its blocking writes).
+  - Answers: the 12 golden hashes = the baselines; Flash Next with a cold small cache = the baselines.
+  - `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, host waits per token:
+    - Qwen3.5 4B: 3 -> 1. tg 21.14 -> 21.07 tok/s, a 47.3 ms step either way: the GPU was busy through the writes'
+      round trips.
+    - Qwen3.8 27B: 3 -> 1. tg 5.14 -> 4.97 tok/s: within the laptop's drift; the step's GPU time moved by as much
+      (194.4 -> 199.6 ms).
+    - Flash Next (after the expert-table commit): 56 -> 52, the writes' 6 waits -> 2. tg 6.37 -> 6.26 tok/s, within
+      the misses' spread.
+  - Memory: host only, each call site's staging at its size (the embedding row: n_embd x 4 bytes).
+
+- **2026-12-03, step 1 of the step-waits design: `ARC_XCPU`'s rows by the copy kernel, opt-in as
+  `ARC_XCPU_KCOPY=1`** (`zero/xe2/engine_xcpu.h`; `zero/engine_load.h` `copy_from_host_k`: `wcopy_w` reading the CPU's
+  rows in host USM where they are, instead of an appended copy a miss; off: the appended copies as before).
+  `copy_from_host_k` reads only host USM whose allocation covers the range (`zeMemGetAllocProperties` /
+  `zeMemGetAddressRange`, optional in `zero/ze_min.h`); anything else gets the appended copy and one warning.
+  - Answers: off by default, so nothing changes; the 12 golden hashes = the baselines. On: not run on the laptop (an
+    iGPU has no RAM tier, so `ARC_XCPU` takes no miss there).
+  - The owners' check: Flash Next on a B60 / B70, `--dump-logits` with `ARC_XCPU_KCOPY=0` and `=1`, hashes equal, and
+    the `ARC_LAUNCH_STATS` lines (cuts a token). Then it becomes the default in a commit of its own.
+  - Memory: none.
+
+- **2026-12-03, step 1 of the step-waits design: the split layer's expert table without a host wait**
+  (`zero/engine_moe.h`, `ARC_XSPLIT_TAB=1`, the default: the `xaddr` row the missed experts' kernels read, copied into
+  `xt_tab_` from pinned host staging with a slot per layer and an appended copy, as `write_lists` does, instead of a
+  blocking write's two waits; `ARC_XLIST_SYNC=1` the blocking write as before). Also: `k_zfill_` / `k_wcopy_` set back
+  to null when the engine's kernels are released, so a reload builds them again.
+  - Answers: the 12 golden hashes = the baselines; Flash Next with a cold small cache (`ARC_XCACHE_GB=2 ARC_XWARM=0
+    ARC_XRAM_GB=0`, golden base and short) the same hashes on main and the branch.
+  - Flash Next, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token: host waits 115.5 -> 56.0, the
+    writes' 65.5 waits (4.9 ms) -> 6.0 (0.06 ms); segments 78.8 -> 78.7 (the copies sit where the expert cache already
+    cuts). tg 6.52 -> 6.37 tok/s, GPU idle 45.1 -> 47.3 ms a token: within the misses' run to run spread (steps
+    117-280 ms); the B60 / B70 owners' numbers decide the speed.
+  - Memory: host only, one table row a MoE layer (8 bytes an expert).
+
 - **2026-12-03, step 1 of the step-waits design: Inkling's `ink_copy` by a kernel, no cut** (`zero/kernels/ops.cl`
   `wcopy_w`, `zero/engine_load.h` `copy_k`: the same words as `clEnqueueCopyBuffer`; whole words in bounds and no
   overlap, else the copy as before, which no call takes today). `wcopy_w`: local size 256, spill 0 / private 0.

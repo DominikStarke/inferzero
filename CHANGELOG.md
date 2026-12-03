@@ -8,6 +8,17 @@
   change is the same swap of the fill for the kernel).
 - **Inkling 2's buffer copies inside a token by a kernel.** They no longer break the token's work into separate
   pieces (11 a token fewer), which replay on the B-series records and runs as one; bit for bit the same.
+- **No host wait to copy the expert table of a layer whose experts are part cached, part not** (Flash Next and the
+  other MoE models when the expert cache misses). The table is copied in order with the GPU's work, without waiting:
+  Flash Next with misses went from 65.5 host waits a token for writes to 6. Bit for bit the same. `ARC_XLIST_SYNC=1`
+  gives the old waiting copy.
+- **A generated token's first writes without a round trip.** The token's embedding (and Flash Next's per-layer token
+  inputs) go to the GPU without the host waiting twice for each: 2 host waits a token fewer on every model, 4 on Flash
+  Next. Bit for bit the same.
+- **`ARC_XCPU_KCOPY=1` (opt-in): the CPU's expert results copied into the GPU's sum by a kernel.** With `ARC_XCPU`,
+  the rows the CPU computed reach the GPU without breaking the token's work into separate pieces. It reads host
+  memory directly, so it checks that the memory is the kind the GPU can read and otherwise copies as before. It can't
+  run on an iGPU, so it stays off until a B60 / B70 owner's run gives the same answers bit for bit with it on and off.
 
 - **`ARC_LAUNCH_STATS=1 runz <model> --bench-pp 512 --n 64` names each host wait of a generated token.** Under the
   launches line, a table gives per token, by cause, the host's waits, their milliseconds and the segments they end

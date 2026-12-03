@@ -238,6 +238,75 @@
     size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
     run("wcopy", k_wcopy_, 1, gws, lws);
   }
+  // The same from host memory the GPU can read (zrt::host_alloc's USM): the kernel reads it when it runs, as the
+  // appended copy did, so the host must not change it before then either (ARC_XCPU's rows: the next layer's routing
+  // read waits first). A raw pointer as the argument: clSetKernelArg passes what is not one of the GPU's buffers as is
+  // Only host USM (zeMemAllocHost: zrt::host_alloc) is read so: anything else (malloc / new, a GPU's or shared
+  // allocation, a range past its allocation's end) is refused, the appended copy as before, with one warning; a raw
+  // pointer the GPU cannot read would be a device-lost (the Researcher, 2026-12-03). A loader without the two calls:
+  // refused too
+  static bool host_usm(const void* p, size_t bytes) {
+    if (!zeMemGetAllocProperties || !zeMemGetAddressRange) return false;
+    ze_memory_allocation_properties_t pr{};
+    pr.stype = ZE_STYPE_MEMORY_ALLOCATION_PROPERTIES;
+    if (zeMemGetAllocProperties(zrt::C(), p, &pr, nullptr) != ZE_RESULT_SUCCESS || pr.type != ZE_MEMORY_TYPE_HOST_) return false;
+    void* base = nullptr;
+    size_t size = 0;
+    if (zeMemGetAddressRange(zrt::C(), p, &base, &size) != ZE_RESULT_SUCCESS || !base) return false;
+    return (const uint8_t*)p + bytes <= (const uint8_t*)base + size;
+  }
+  void copy_from_host_k(const void* src, cl_mem dst, size_t dst_off, size_t bytes) {
+    if (!bytes) return;
+    const bool usm = host_usm(src, bytes);
+    if (!usm) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true)) LOG_WRN("inferzero: a copy kernel's source is not host USM: the appended copy instead\n");
+    }
+    if (!usm || ((uintptr_t)src | dst_off | bytes) % 4 || dst_off + bytes > dst->size || !dst->absent.empty()) {  // (none today)
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), dst->ptr + dst_off, src, bytes, nullptr, 0, nullptr));
+      return;
+    }
+    if (!k_wcopy_) k_wcopy_ = kernel("ops", "", "wcopy_w");
+    const cl_ulong so = 0, doff = dst_off / 4, n = bytes / 4;
+    set_args(k_wcopy_, 0, src, so, dst, doff, n);
+    size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
+    run("wcopy", k_wcopy_, 1, gws, lws);
+  }
+  // A one-token step's first writes without a round trip (docs/design-step-waits.md step 2): the bytes copied into
+  // pinned host staging of the call site's own and an appended copy queued from it, as write_lists does, instead of
+  // clEnqueueWriteBuffer's two waits. The staging is used again only once a host sync of this GPU's list has finished
+  // since its copy was queued (Dev::sync_gen moved on: the copy has run; a step's logits read is one), else the write
+  // is the blocking one of before; so a step that ended by an exception before its read costs one blocking write
+  // later, never a staging overwritten under a queued copy. The same bytes arrive in the same order: bit for bit
+  struct NwStage {
+    uint8_t* p = nullptr;
+    size_t cap = 0;
+    uint64_t gen = 0;
+    bool used = false;
+  };
+  NwStage nw_x_, nw_ple_tok_, nw_ple_emb_, nw_ple_st_;
+  void write_nowait(NwStage& st, cl_mem dst, size_t off, const void* src, size_t bytes) {
+    zrt::Dev& d = zrt::D();
+    if (!bytes) return;
+    if ((st.used && d.sync_gen.load(std::memory_order_relaxed) == st.gen) || !dst || off + bytes > dst->size ||
+        !dst->absent.empty()) {  // (not yet safe to reuse, or what the blocking write refuses: as before)
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, dst, CL_TRUE, off, bytes, src, 0, nullptr, nullptr));
+      return;
+    }
+    if (bytes > st.cap) {  // (once a site, at its first size: the old one, if any, freed with host_ptrs_)
+      st.p = (uint8_t*)zrt::host_alloc(bytes);
+      host_ptrs_.push_back(st.p);
+      st.cap = bytes;
+    }
+    memcpy(st.p, src, bytes);
+    zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (as clEnqueueWriteBuffer counts it, engine_hostcpu.h)
+    {
+      const zrt::WhyDefault why_("write");
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), dst->ptr + off, st.p, bytes, nullptr, 0, nullptr));
+    }
+    st.used = true;
+    st.gen = d.sync_gen.load(std::memory_order_relaxed);
+  }
 
   // Uploads a matrix: raw rows always, plus its prompt-processing form when resident.
   // (view: the raw rows already on the GPU, a sub-buffer of a stacked upload)
