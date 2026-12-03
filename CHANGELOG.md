@@ -2,6 +2,14 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **Fixed: JSON output (`response_format` `json_schema` / `json_object`) broke on indented JSON four levels deep**
+  (#132). Whitespace was limited to 8 characters in a row, the line break included, so the model couldn't write a
+  new line and 8 spaces of indent. It wrote 7, and in an object that takes any key this could turn into a key
+  like `": "`. Now a run may hold 2 line breaks and up to 32 spaces or tabs on each line, still bounded so a model
+  can't pad forever.
+- **Fixed: JSON output with `maxItems` could end in the middle of the value** (#132). Once an array held its
+  maximum items, a comma was still accepted, after which nothing could follow, so the reply stopped at `...},`.
+  Only `]` may follow now.
 - **`runz --slots-check` on Inkling 2 says it is skipped instead of failing.** Inkling 2 holds one conversation at a
   time (the server has kept it at one slot since 2026-11-24): its caches are not yet in a slot's state, so the check
   had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
