@@ -219,6 +219,7 @@ struct XCache {
     if (fill_pool_) { zeEventPoolDestroy(fill_pool_); fill_pool_ = nullptr; }
     if (tc_ev_) { zeEventDestroy(tc_ev_); tc_ev_ = nullptr; }  // (complement mode's event: the sync above passed it)
     if (tc_pool_) { zeEventPoolDestroy(tc_pool_); tc_pool_ = nullptr; }
+    comp_reset();
     for (Pool& P : pools) {
       const int per = (int)std::max<uint64_t>(1, (1ull << 30) / std::max<uint64_t>(1, P.rec));
       for (size_t c = 0; c < P.chunks.size(); ++c) {
@@ -389,6 +390,7 @@ struct XCache {
   //  fill, min_bytes and all_bytes count only its own. The expert file stays the whole model's, one file for all the
   //  stages)
   void init(int n_layers, int n_expert, int stage_records, const std::vector<char>* keep = nullptr) {
+    comp_reset();  // (set up once per XCache today, engine_stream.h; a second init must not keep the old tier's list)
     NL = n_layers;
     NE = n_expert;
     lo_ = 0, hi_ = n_expert;
@@ -830,6 +832,12 @@ struct XCache {
   std::vector<std::pair<int, const void*>> pf_hits_;     // (its experts copied from the tier: left it at join())
   bool comp() const { return st.complement(); }
   bool fill_busy(size_t key) const { return !fill_pend_.empty() && fill_pend_[key]; }
+  // the complement's own state dropped (the destructor, after its sync; init): nothing waits on tc_ev_ after, and
+  // tier_evict meets no entry of an old tier. The records listed go with the store, which frees every record it made
+  void comp_reset() {
+    tc_live_ = false;
+    tc_dem_.clear(), tc_free_.clear(), pf_dem_.clear(), pf_hits_.clear(), tq_.clear();
+  }
   // ensure's demotions and freed records settled: the host waits for the compute list to pass them (it has, nearly
   // always: they were queued before the layers that came since), then they enter the tier / become free
   void settle_imm() {
