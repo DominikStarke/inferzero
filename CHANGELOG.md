@@ -7,8 +7,11 @@
   one-token products from an 8-bit copy. gemm_check's own test matrices could land there too, and their rows were
   checked against the original weights, so 12 rows failed by the copy's rounding. They now say "host CPU" and are
   checked against that copy. `--chunk N` sets the prompt chunk.
-- **A freed matrix's CPU copy goes with it.** A buffer made later at the same address could have used it; seen only in
-  gemm_check, which frees and makes test matrices one after another.
+- **Fixed: a new matrix could be computed with an old one's weights on a card too small for the model.** When a
+  matrix kept in host memory was freed, the CPU's copy of it stayed behind, and a buffer made later at the same
+  address could take that copy for its own, so the CPU computed with the wrong weights. Any run that frees matrices
+  and makes new ones could hit it (unloading a model and loading another, gemm_check's test matrices); gemm_check
+  showed it, one row 99 % off. The copy now goes with its matrix.
 - **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
   models (the CPU reads the activations there), and says so.
 
