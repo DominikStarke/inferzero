@@ -380,6 +380,22 @@ That property is what every speed change is held to:
   - Answers: golden base / short on Inkling, the 35B and the 4B = baseline (the other models' buffers as before).
   - Memory: 0.05-0.21 GiB less; the segment's part grows with the context (up to 16,384 rows at a server's).
 
+- **2026-12-03, replay on by default on the B-series (Xe2-HPG, discrete with 16-lane XMX); `ARC_REPLAY=0` turns it
+  off** (`zero/xe2/engine_xe2.h` `xe2_replay_default`, `zero/replay.h` `rp_default_on` / `rp_env(gpu)`, a per-GPU
+  default; off on the A770 / Alchemist, the iGPUs and Xe-LP). The B60's numbers so far: neutral (the dense 27B 23.65
+  -> 23.44 tok/s, within its spread), no fallbacks, bit for bit; the default is the working mechanism the step-waits
+  design builds on (docs/design-step-waits.md). Laptop (not a B-series: the default does not apply there), golden
+  base and short `--dump-logits`, every model:
+
+  | Run | 4B, 9B, 27B, 35B, Inkling, Flash Next |
+  |---|---|
+  | switch unset | = the baselines (12 hashes): no replay, as before |
+  | `ARC_REPLAY=0` | = the baselines |
+  | `ARC_REPLAY=1 ARC_REPLAY_FORCE=1` | = the baselines; 15-16 steps replayed, 0 fell back on each, Flash Next with its expert cache's misses excepted (another kernel count: off after 8 steps, run as without replay) |
+
+  - Speed: the B60 / B70 owners' tg A B B A, the default against `ARC_REPLAY=0`, asked.
+  - Memory: the recorded lists (a few hundred KB) on the B-series.
+
 - **2026-12-02, `ARC_REPLAY=1` (opt-in): one-token generation steps recorded once into mutable command lists and
   replayed, every model** (`zero/replay.h`, `zero/engine.h` `replay_family` / `zrt::RpScope`; the command-list replay
   plan's (b), written 11-24, first run here today). Laptop, correctness only (its launches are cheap): its driver lists

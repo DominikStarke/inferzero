@@ -53,6 +53,15 @@
   // (the four switches above on: either discrete kind)
   bool ink_disc4() const { return ink_alch() || ink_bseries(); }
   const char* ink_kind() const { return ink_alch() ? "Alchemist" : ink_bseries() ? "B-series" : "an integrated GPU"; }
+  // ---- the generation steps replayed from mutable command lists (ARC_REPLAY, zero/replay.h) on by default on the
+  // B-series (Xe2-HPG by PCI id, gemm::kind_of: B580 / B570, Pro B50 / B60 / B65 / B70), 2026-12-03 (the user: "replay
+  // works, we implement and optimize what's the waiting"). A Pro B60 on release 2026.12.02.03 (a Reddit user,
+  // docs/xe2-tuning.md section 20): 127 steps replayed, 2 recorded, 0 fell back on Inkling 2 Mini, the 35B-A3B and the
+  // 27B, speed within the noise (35.37 -> 35.32, 95.71 -> 94.16, 23.65 -> 23.44 tok/s); bit for bit against
+  // ARC_REPLAY=0 (the laptop, every model, ARC_REPLAY_FORCE=1). Off on Alchemist and the iGPUs, whose probes measured
+  // it slower (their launches are cheap), and on Xe-LP, until a form measures faster there. ARC_REPLAY=0 turns it off,
+  // ARC_REPLAY=1 on anywhere the driver allows. Per GPU: an engine's own card, zrt::rp_default_on
+  bool xe2_replay_default() const { return gemm_kind() == gemm::Kind::Xe2HPG; }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 (unreleased): replay on by default on the B-series
+
+- **Generation steps replay from recorded command lists by default on B-series cards** (B580 / B570, Pro B50 / B60 /
+  B65 / B70, known by PCI id). A Pro B60 replayed every step of Inkling 2 Mini, the 35B-A3B and the 27B with none
+  falling back, and the results are bit for bit the same as without it. The speed is within noise for now: most of a
+  step is GPU time, and the host waits left inside a step (docs/design-step-waits.md) are the next work. `ARC_REPLAY=0` turns it off.
+  Alchemist, the iGPUs and Xe-LP stay off, where replay measured slower; `ARC_REPLAY=1` still turns it on anywhere
+  the driver allows. The default is per GPU.
+
 ## 2026-12-03 (unreleased): the contributor kit, faster and resumable
 
 - **The spill scan covers every switch set in minutes.** The kit's step S runs the defaults' scan in full and every

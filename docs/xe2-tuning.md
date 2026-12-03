@@ -1241,12 +1241,14 @@ separate process and agreed within ~1 %.
 | 32,768, `ARC_REPLAY=1` | 280-285 | 30.3 | |
 
 At 4K, a generation step takes 28.3 ms (median) and reads 3,430 MB of weights, which is 121 GB/s, or 27 % of the
-452 GB/s the card measured. The host line reads `routing reads 13030 ms (waiting for the GPU)`.
+452 GB/s the card measured. The host line reads `routing reads 13030 ms (waiting for the GPU)`: that total is
+almost all the 4K prompt, since 128 tokens at 35.3 tok/s take ~3.6 s, and with every expert in VRAM `ARC_XALL`
+skips the routing read in generation (corrected 2026-12-03, [design-step-waits.md](design-step-waits.md)).
 
 The B70 generates at 39.4 tok/s with the four Inkling switches (#122). Its bandwidth is 1.3 times the B60's, but its
 generation speed is only 1.1 times as high, and both cards stay far below their bandwidth. So Inkling's generation
-is bound by the per-layer waits for the router's result and by kernel launches, not by memory. That is the work
-planned for Phase 2's expert route ([plan](plan-2026-11-30.md) item 7).
+is not bound by memory. A launch costs ~2.5 us of host time, overlapped with the GPU, so the step's time is mostly
+in slow kernels (the decode attention, `ink_mix`, the small GEMVs), the work of [plan](plan-2026-11-30.md) item 7.
 
 **`ARC_REPLAY=1`:** it replays cleanly on every model (`127 steps replayed, 2 recorded, 0 fell back`), and the speed
 change is within noise:
@@ -1258,10 +1260,17 @@ change is within noise:
 | Qwen3.8-27B Q4_0 | 23.65 -> 23.44 |
 
 The launch saving that `replay_probe` measured (49 %) doesn't show as speed on this card, as on a B70 under Linux
-(#122). The step still waits on the host for each layer's routing, and each wait cuts the replay into another
-segment. Replay works, bit for bit and with no fallback, so it becomes the default on the B-series, and the waits are
-the work: the per-layer routing reads removed so that a token replays as one segment ([plan](plan-2026-11-30.md)
-item 7, point 6).
+(#122). The launches it saves were overlapped with the GPU's work already, and the dense 27B, which has no host wait
+inside a step, gained nothing either. Replay works, bit for bit and with no fallback, so it becomes the default on
+the B-series. The host waits left inside a step (`fill()` in the MoE combine, Inkling's buffer copies) are measured
+and removed next ([plan](plan-2026-11-30.md) item 7, point 6).
+
+**On by default on the B-series since 2026-12-03** (`zero/xe2/engine_xe2.h`, `xe2_replay_default`): every Xe2-HPG card
+by PCI id (B580 / B570, Pro B50 / B60 / B65 / B70) replays its generation steps unless `ARC_REPLAY=0`. Alchemist,
+the iGPUs and Xe-LP stay off (`ARC_REPLAY=1` turns it on where the driver allows). The default is per GPU, so in a
+process with engines on two kinds only the B-series card's replays. Its lines say `replay (the default here)` where
+the switch was not set. The host waits left inside a step are next
+([design-step-waits.md](design-step-waits.md)).
 
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 

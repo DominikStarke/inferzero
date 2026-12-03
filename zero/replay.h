@@ -72,9 +72,28 @@ struct RpFns {
   ze_result_t(__stdcall* update)(ze_command_list_handle_t, const CmdsDesc*) = nullptr;
   bool ok = false;
 };
-inline bool rp_env() {
-  static const bool on = getenv("ARC_REPLAY") && atoi(getenv("ARC_REPLAY")) != 0;
-  return on;
+// (where ARC_REPLAY is not set: on by default on the B-series (discrete 16-lane XMX, Xe2-HPG), off on Alchemist and
+//  the iGPUs, whose probes measured it slower; the engine sets it from its GPU kind, engine_xe2.h xe2_replay_default.
+//  The user, 2026-12-03, on a Pro B60's runs: 127 steps replayed, 0 fallen back, on every model)
+//  (per GPU, a bit by its index: a process with engines on two kinds replays only on the B-series card's)
+inline std::atomic<uint64_t> rp_default_gpus{0};
+inline int rp_env_set() {  // (1 ARC_REPLAY=1, 0 ARC_REPLAY=0, -1 not set)
+  static const int e = getenv("ARC_REPLAY") ? (atoi(getenv("ARC_REPLAY")) != 0 ? 1 : 0) : -1;
+  return e;
+}
+inline bool rp_env(int gpu) {
+  const int e = rp_env_set();
+  return e >= 0 ? e == 1 : gpu >= 0 && gpu < 64 && ((rp_default_gpus.load(std::memory_order_relaxed) >> gpu) & 1);
+}
+inline void rp_default_on(int gpu) {
+  if (gpu >= 0 && gpu < 64) rp_default_gpus.fetch_or(uint64_t(1) << gpu);
+}
+// (the lines' subject: the switch where it was set, the default where it was not)
+inline const char* rp_who() {
+  return rp_env_set() == 1 ? "ARC_REPLAY=1" : "replay (on by default here; ARC_REPLAY=0 turns it off)";
+}
+inline const char* rp_unused() {
+  return rp_env_set() == 1 ? "ARC_REPLAY=1 set but not used" : "replay (the default here) not used";
 }
 // the driver's calls and extension, looked up once (one line: on, or off and why)
 inline RpFns& rp_fns() {
@@ -112,8 +131,10 @@ inline RpFns& rp_fns() {
     r.ok = !why;
     // (the driver's side only: each GPU's device is checked at its first step, rp_dev_ok, with a line of its own when
     //  it cannot; the exit line counts what was replayed)
-    if (r.ok) zlog::eprintf("inferzero: ARC_REPLAY=1: the driver has mutable command lists; generation steps recorded once and replayed\n");
-    else zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used: %s\n", why);
+    if (r.ok)
+      zlog::eprintf("inferzero: %s: the driver has mutable command lists; generation steps recorded once and replayed\n",
+                    rp_who());
+    else zlog::eprintf("inferzero: %s: %s\n", rp_unused(), why);
     return r;
   }();
   return f;
@@ -423,13 +444,13 @@ inline void rp_flush(Dev& d) {
 // the step of `key` starts on this thread's GPU; false (no step) without ARC_REPLAY, its support, or while another
 // thread holds a step on this GPU
 inline bool rp_begin(int key) {
-  if (!rp_env() || !rp_fns().ok) return false;
   Dev& d = D();
+  if (!rp_env(d.index) || !rp_fns().ok) return false;
   if (!batch_append_for(d)) {
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
-      zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used on GPU %d: its driver cannot append lists to an immediate "
-                    "list\n", d.index);
+      zlog::eprintf("inferzero: %s on GPU %d: its driver cannot append lists to an immediate list\n", rp_unused(),
+                    d.index);
     return false;
   }
   Replay* rp = d.rp.load(std::memory_order_acquire);
@@ -461,9 +482,9 @@ inline bool rp_begin(int key) {
     uint32_t fl = 0, lfl = 0;
     r.dev_ok = rp_dev_ok(d, &fl, &lfl);
     if (!r.dev_ok)
-      zlog::eprintf("inferzero: ARC_REPLAY=1 set but not used on GPU %d: its device cannot update a mutable list's "
-                    "arguments, group counts and sizes (mutable command flags 0x%x, list flags 0x%x; 0xffffffff: not "
-                    "read)\n", d.index, fl, lfl);
+      zlog::eprintf("inferzero: %s on GPU %d: its device cannot update a mutable list's arguments, group counts and "
+                    "sizes (mutable command flags 0x%x, list flags 0x%x; 0xffffffff: not read)\n", rp_unused(), d.index,
+                    fl, lfl);
   }
   if (!r.dev_ok) return false;
   rp_stats_at_exit();
