@@ -31,6 +31,12 @@ For one-token steps alone, the exit line and `ARC_LAUNCH_STATS` give:
 Run every model on the laptop. Ask the B60 / B70 owners for the `host, one-token steps:` line and a `--prof`
 generation run. Each step below is built only where these numbers show its cost.
 
+**Done 2026-12-03** (before-after.md has the laptop's numbers): `ARC_LAUNCH_STATS=1 runz <model> --bench-pp 512 --n
+64 --prof-gen` prints `host waits per token` with its table by cause, `segments per token` and `GPU idle per token`.
+The older `host, one-token steps:` line is **not** the whole routing count: it times only `ensure()`'s path, not the
+split path's routing read before the cached experts run (`engine_moe.h`, `xsplit`), which was 38-85 ms a token on the
+laptop while that line said 1 ms over the run. Read the routing waits from the new table (`MoE routing read`).
+
 ## Step 1: the mid-token waits that cost a sync, bit for bit
 
 - **`fill()` in the MoE combine** (`engine_moe.h` ~603-604: Flash Next, DeepSeek-V4.1 and Gemma 4; Inkling when
