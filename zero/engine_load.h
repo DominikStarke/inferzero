@@ -204,8 +204,10 @@
     return m;
   }
 
-  void fill(cl_mem b, size_t bytes) {
+  // (why: the cause ARC_LAUNCH_STATS counts its wait under, "fill" when none, zrt::Why)
+  void fill(cl_mem b, size_t bytes, const char* why = nullptr) {
     if (!b) return;  // (a dry load)
+    const zrt::WhyDefault why_(why);
     const uint32_t zero = 0;
     CL_CHECK(clEnqueueFillBuffer(cl_.queue, b, &zero, 4, 0, bytes, 0, nullptr, nullptr));
   }

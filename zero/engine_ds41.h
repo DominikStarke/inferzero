@@ -746,7 +746,7 @@
       const bool is_cand = il == d.cand_src && d.cand_k > 0;
       const bool use_cand = !is_cand && d.cand_src >= 0 && il > d.cand_src && d.cand_k > 0 && L.kvs == dsl_[d.cand_src].kvs;
       ds_norm_rope(ds_iq_, ds_iq_, d.ID, T * d.IH, nullptr, ty, d.IH, 1, kDsPad, 1.0f);
-      if (is_cand) fill(ds_cand_, ((size_t)T * ds_nbmax_ + 3) / 4 * 4);
+      if (is_cand) fill(ds_cand_, ((size_t)T * ds_nbmax_ + 3) / 4 * 4, "DS4.1 candidates: fill");
       for (int q0 = 0; q0 < T; q0 += ds_sc_q_) {
         const int Tq = std::min(ds_sc_q_, T - q0);
         if (nrows > 0) {

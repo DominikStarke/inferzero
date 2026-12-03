@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 0 of the step-waits design: a generated token's host waits, segments and GPU idle, measured**
+  (`zero/clrt.h` `zrt::Why` / `WaitNote` / `cut_note`, the causes named in `xcache.h`, `xe2/engine_xcpu.h`,
+  `engine_moe.h`, `engine_ds41.h`, `engine_inkling.h`, `replay.h`; `zero/runz.cpp` `print_step_waits`, `--prof-gen`'s
+  profiled pass then a plain one). Nothing is counted without `ARC_LAUNCH_STATS` / `--prof-gen`; golden base and
+  short `--dump-logits`, every model, with the switch unset and with `ARC_LAUNCH_STATS=1`: 12 of 12 hashes = the
+  baselines each time. The laptop (125H, not a B-series: no replay, `ARC_XALL` off), `ARC_LAUNCH_STATS=1 runz <model>
+  --bench-pp 512 --n 64 --prof-gen`, per generated token:
+
+  | Model | Step | Host waits (ms) | By cause | Segments | GPU idle |
+  |---|---|---|---|---|---|
+  | Qwen3.5 4B | 48.1 ms | 3 (46.2) | the logits read 1, the step's writes 2 | 1 | none (-0.39 ms: within the profile's own cost) |
+  | Qwen3.5 9B | 87.4 | 3 (85.4) | the same | 1 | none (-0.24) |
+  | Qwen3.8 27B | 205.5 | 3 (201.7) | the same | 1 | none (-0.92) |
+  | Qwen3.6 35B-A3B (all cached) | 47.2 | 43 (44.2) | MoE routing read 40 (38.0 ms), logits 1, writes 2 | 41 | none (-0.51) |
+  | Inkling 2 Mini (all cached) | 97.5 | 51 (90.8) | MoE routing read 48 (84.8 ms), logits 1, writes 2; `ink_copy` cuts 11 | 60 | 0.10 ms |
+  | Flash Next (83.7 % hits, misses from the SSD) | 162.3 | 162.9 (102.4) | MoE routing read 48 (74.0), MoE combine fill 48 (15.3), writes 64.9 (5.5), reads 2 (the logits and the PLE history); the expert cache's copies cut 29.5 | 126.5 | **46.1 ms (72 % busy)** |
+
+  - On the 125H a wait is almost always the GPU still working: the dense models and the all-cached MoE models keep it
+    busy through their waits. Flash Next with experts missing is the one with idle time (the misses' SSD reads, the
+    combine's fills, its ~65 blocking writes). The B60 / B70 numbers are the owners' to give (`host waits per token`,
+    `segments per token`, `GPU idle per token`): with `ARC_XALL` on there, the routing reads leave the all-cached models.
+  - The older `host, one-token steps:` line counts the routing reads of `ensure()`'s path only (1 ms over the run
+    here), not the split path's read before the hits run (38-85 ms a token above).
+  - Memory: none.
+
 - **2026-12-03, Phase 1 of the shared GEMM layer: every GEMM call through `linear()` / `linear_gu()` / `experts()`
   behind `ARC_GEMM_SHARED`** (off by default; branches 1-5: `zero/gemm/`, the model files, the encoders, the split
   model's shards, the spill record). Meant to change nothing: the logits bit for bit with the switch off and on (the

@@ -789,6 +789,7 @@
     ink_run1("ink_add", kk, n);
   }
   void ink_copy(cl_mem src, size_t src_off, cl_mem dst, size_t dst_off, size_t bytes) {
+    const zrt::WhyDefault why_("Inkling: ink_copy");  // (ARC_LAUNCH_STATS: its cut by cause)
     CL_CHECK(clEnqueueCopyBuffer(cl_.queue, src, dst, src_off, dst_off, bytes, 0, nullptr, nullptr));
   }
   // out[t][j] = the mix of the blocks (nb of them, each M x E apart in `blocks`) and cur with q's nq queries

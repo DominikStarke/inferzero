@@ -442,8 +442,10 @@
       const bool xcpu = xcpu_layer_ok(L);
       if (xcpu)  // (with the CPU's inputs, one wait: zero/xe2/engine_xcpu.h)
         xcpu_read_tiles(Mp, tl1, q2f && xcpu_q2());  // (two-pass mode: the residual's too, audit 2026-11-20 A2)
-      else
+      else {
+        const zrt::Why why("MoE routing read");  // (ARC_LAUNCH_STATS: its wait by cause)
         CL_CHECK(clEnqueueReadBuffer(cl_.queue, mtiles_, CL_TRUE, 0, tl1.size() * 4, tl1.data(), 0, nullptr, nullptr));
+      }
       xt_hit_h_.assign(1, 0);
       xt_miss_h_.assign(1, 0);
       if (xcpu) {  // (the background fills of this layer from earlier tokens: cached from here on, xcache.h fill_commit_at)
@@ -600,11 +602,11 @@
     } else {
       cl_kernel k = kernel("moe", defs, "moe_combine");
       // (Flash Next, DeepSeek-V4.1: the block output alone, combined into the streams after)
-      if (hp.hc || hp.ds41) fill(hco_, (size_t)T * E * 4);
+      if (hp.hc || hp.ds41) fill(hco_, (size_t)T * E * 4, "MoE combine: fill");
       if (g4) fill(gmoe_, (size_t)T * E * 4);    // (Gemma 4: the experts' sum alone; msh_ stays zero)
       // (Inkling: the experts' sum alone into ink_mo_, zeroed; it is also the shared expert's input, read as 0 times
       //  the zero gate before the same work-item writes it, so no stale buffer enters the sum)
-      if (ink) fill(ink_mo_, (size_t)T * E * 4);
+      if (ink) fill(ink_mo_, (size_t)T * E * 4, "MoE combine: fill");
       set_args(k, 0, ink ? ink_mo_ : g4 ? gmoe_ : hp.hc || hp.ds41 ? hco_ : x_, ink ? ink_mo_ : msh_, sgate_, my_, minv_, E);
       size_t gws[2] = {((size_t)E + 255) / 256 * 256, (size_t)T}, lws[2] = {256, 1};  // (moe_combine checks c < N)
       run("moe_combine", k, 2, gws, lws);
