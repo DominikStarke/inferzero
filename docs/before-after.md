@@ -80,6 +80,37 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, Inkling's copies gone (step 1's follow-up)** (`zero/kernels/ops_inkling.cl` `ink_conv1k` / `ink_convk`,
+  `zero/engine_inkling.h` `ink_conv_push`, `ink_forward`'s loop). Step 1's `wcopy` launches cost the B60 2.8 %: same
+  owner, Inkling IQ3_S, tg 38.88 / 38.88 -> 37.78 / 37.82 tok/s, 1,475 -> 1,498 launches a token, the same GPU time.
+  - What changed: 23 copies a token gone.
+    - A block's first layer: the conv's launch also writes the stream to its block and its output into the stream
+      (two copies each, 8 a token).
+    - The loop's later passes:
+      - the prelude's stream is read in its block (block 1, pushed by the core's first layer in every pass);
+      - the previous pass's output stays in its buffer (the stream and the bank's output swap, twice a token);
+      - the bank's one block is read in the blocks until the pass overwrites it; the overwriting launch moves it to
+        the bank first.
+
+      That is 7 copies a token: one before the loop and three in each later pass.
+    - DSpark, or another loop shape, keeps the copies (`ink_copy`): DSpark's taps read the stream.
+  - Answers: the 12 golden hashes = the baselines; Inkling with `ARC_INK_FUSE=0` = the baselines. Inkling `--snap-test`: device and host snapshots bit-identical. Inkling
+    `--slots-check` fails on main 4bdf3a5f the same way (rows from the first generated one differ), so not this change:
+    a row of its own. DSpark not run (no drafter on the laptop).
+  - Inkling 2 Mini UD-IQ4_XS, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token, main 4bdf3a5f ->
+    the branch, A B B A: launches 1,410 -> **1,387** (`tests/launch_budget.txt`'s row again), segments 1 = 1, host waits
+    1 = 1; a 512-row prompt chunk 3,822 -> 3,776 launches (`--bench-pp 512 --n 1 --prof`). `test_launch_budget`: every
+    model's token count = its row. tg 11.07 / 10.83 (main) against 10.77 / 11.02 (the branch): the laptop's run to run spread. The B60 owner's
+    A B B A against 2026.12.03.01 is to come.
+  - Kernels: `ink_conv1k` / `ink_convk` are `ink_conv1` / `ink_conv` with the pushes added, no spills on the laptop; no
+    scratch messages with ocloc 26.40 on mtl-h, dg2-g10 and bmg.
+  - Memory: none (views of the blocks).
+  - `tests/test_launch_budget.ps1` ran runz in the folder it was started from, so runz read that folder's kernels. From
+    the main checkout, the branch's runz failed (`zeKernelCreate(ink_convk)`). It now starts its runs in its own root.
+    Its 512-chunk rows are behind main on every model (main 4bdf3a5f: the 4B 964 against 538, the 27B 2,359 against
+    1,522, the 35B 1,864 against 1,232, Inkling 3,822 against 2,341; the prompt's H8R path since the rows were
+    measured): not changed here.
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
   one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.

@@ -13,6 +13,13 @@
   change is the same swap of the fill for the kernel).
 - **Inkling 2's buffer copies inside a token by a kernel.** They no longer break the token's work into separate
   pieces (11 a token fewer), which replay on the B-series records and runs as one; bit for bit the same.
+- **Inkling 2's buffer copies removed.** The copy kernels above cost a B60 2.8 % of its generation speed (23 more
+  launches a token, each waiting for the one before). The copies are gone instead:
+  - a block's first layer pushes the stream to its block in the launch that computes the new stream;
+  - the loop's later passes read the earlier pass's values where they already are.
+
+  Launches a token are 1,387 again (1,410 with the copy kernels), still in one piece for replay, bit for bit the same.
+  `tests/test_launch_budget.ps1` now runs the checkout's own kernels whatever folder it starts in.
 - **No host wait to copy the expert table of a layer whose experts are part cached, part not** (Flash Next and the
   other MoE models when the expert cache misses). The table is copied in order with the GPU's work, without waiting:
   Flash Next with misses went from 65.5 host waits a token for writes to 6. Bit for bit the same. `ARC_XLIST_SYNC=1`
