@@ -46,7 +46,40 @@ laptop while that line said 1 ms over the run. Read the routing waits from the n
   `clEnqueueCopyBuffer`, so no cut and no change to replay.
 - **`ARC_XCPU`'s result copy into `my_`** (`xe2/engine_xcpu.h` ~236) and the expert cache's `fill()` /
   `commit_front()` barriers (`xcache.h` ~705, ~733): appended on the copy engine or as kernels, so they don't cut.
+- **The split layer's expert table** (`engine_moe.h` ~545, `ARC_XSPLIT_TAB=1`, the default): the row of `xaddr` that
+  the missed experts' kernels read was copied into `xt_tab_` by a blocking write, two waits a split layer (most of
+  Flash Next's ~65 writes a token with misses). Now through pinned host staging with a slot per layer and an appended
+  copy, as `write_lists` does: a slot is written again only at its layer's next split, after that layer's routing read
+  has waited for the queue. `zrt::gpu_writes` still counted; on an error appending the copy, a sync before it goes on.
+  `ARC_XLIST_SYNC=1` gives the blocking write as before.
 - **Gemma 4** is out of scope: it waits for its rebuild on the shared layer.
+
+**Done 2026-12-03:**
+
+- The combine's `fill()` and DeepSeek-V4.1's `fill(ds_cand_)` / `fill(ds_nsel_)`: a zero-fill kernel (`zfill_w`).
+- `ink_copy`: a copy kernel (`wcopy_w`).
+- `ARC_XCPU`'s copy into `my_`: the copy kernel reading the CPU's rows in host USM, opt-in as `ARC_XCPU_KCOPY=1`.
+  It can't run on the laptop, since an iGPU has no RAM tier, and a kernel reading a host pointer that is not
+  device-readable host USM would be a device-lost. So:
+  - `copy_from_host_k` checks the source with `zeMemGetAllocProperties` / `zeMemGetAddressRange`: host USM whose
+    allocation covers the range. Anything else gets the appended copy and one warning.
+  - It becomes the default in a commit of its own, once a B60 / B70 owner's `--dump-logits` with
+    `ARC_XCPU_KCOPY=0` and `=1` hash equal on Flash Next, with the `ARC_LAUNCH_STATS` lines.
+- The split layer's expert table: as above.
+
+**Held: the expert cache's `fill()` barrier.** `commit_front()`'s barrier (`xcache.h` ~756) costs no cut: it comes
+right after `fill_commit_at`'s event wait, which follows the routing read's sync, with no kernel since. `fill()`'s
+`AppendBarrier(imm, F.start)` (~712) is the only real cut: one per layer that queues a fill, after `moe_combine`.
+
+- Why it could go: the slot a fill overwrites holds another layer's expert (`fill()` skips this layer's). Every kernel
+  that read it was queued either at an earlier layer of this token or in an earlier token. Either way it was queued
+  before this layer's routing read, which waited for the queue, so the kernel has finished. A later layer sees the
+  slot as not cached (`where` set to -1), so it never reads the slot mid-copy.
+- Why it stays: if that ordering is ever wrong (a path that skips the routing read's wait, a drafter's layer), the
+  result is a silent race on expert weights: wrong logits now and then, never a crash. It can't be tested on the
+  laptop, and it saves one cut per filling layer, on discrete cards only.
+- Revisit only if the owners' `ARC_LAUNCH_STATS` show `expert cache: fill` cuts as a real share of a token's
+  segments. Then as an opt-in, with a stress test: a cold cache and many fills, bit for bit against the barrier.
 
 Each change is a commit of its own: `--dump-logits` bit for bit, then the waits and segments per token before and
 after.

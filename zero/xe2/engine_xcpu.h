@@ -234,9 +234,17 @@ void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int 
       }
     }
   }
-  // (each slot row by a copy kernel reading xcpu_y_ where it is, not an appended copy: no cut of the immediate list,
-  //  the same words; design-step-waits.md step 1)
-  for (const auto& [e, slot] : miss) copy_from_host_k(xcpu_y_ + (size_t)slot * E, my_, (size_t)slot * E * 4, (size_t)E * 4);
+  // (ARC_XCPU_KCOPY=1, opt-in until a B60 / B70 hashes it equal to =0 (the Researcher, 2026-12-03): each slot row by
+  //  a copy kernel reading xcpu_y_ where it is, not an appended copy: no cut of the immediate list, the same words;
+  //  design-step-waits.md step 1. Off: the appended copies as before)
+  static const bool kcopy = getenv("ARC_XCPU_KCOPY") && atoi(getenv("ARC_XCPU_KCOPY")) != 0;
+  for (const auto& [e, slot] : miss) {
+    if (kcopy)
+      copy_from_host_k(xcpu_y_ + (size_t)slot * E, my_, (size_t)slot * E * 4, (size_t)E * 4);
+    else
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), my_->ptr + (size_t)slot * E * 4, xcpu_y_ + (size_t)slot * E,
+                                             (size_t)E * 4, nullptr, 0, nullptr));
+  }
   xcpu_n_ += NM;
   xcpu_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }

@@ -192,6 +192,23 @@ struct ze_driver_properties_t {
 };
 typedef ze_result_t(__stdcall* PFN_zeDriverGetProperties)(ze_driver_handle_t, ze_driver_properties_t*);
 inline PFN_zeDriverGetProperties zeDriverGetProperties = nullptr;
+// (optional too: what kind of memory a pointer is and its allocation's range, the copy kernel's check that it reads
+//  host USM, Engine::copy_from_host_k; ze_api.h's ze_memory_allocation_properties_t,
+//  ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES, ZE_MEMORY_TYPE_HOST)
+#define ZE_STYPE_MEMORY_ALLOCATION_PROPERTIES 0x15u
+#define ZE_MEMORY_TYPE_HOST_ 1u
+struct ze_memory_allocation_properties_t {
+  ze_structure_type_t stype;
+  void* pNext;
+  uint32_t type;  // (ze_memory_type_t: 0 unknown, 1 host, 2 device, 3 shared)
+  uint64_t id;
+  uint64_t pageSize;
+};
+typedef ze_result_t(__stdcall* PFN_zeMemGetAllocProperties)(ze_context_handle_t, const void*,
+                                                            ze_memory_allocation_properties_t*, ze_device_handle_t*);
+inline PFN_zeMemGetAllocProperties zeMemGetAllocProperties = nullptr;
+typedef ze_result_t(__stdcall* PFN_zeMemGetAddressRange)(ze_context_handle_t, const void*, void**, size_t*);
+inline PFN_zeMemGetAddressRange zeMemGetAddressRange = nullptr;
 // a GPU's PCI address "dddd:bb:dd.f", or "" when the loader or the driver does not say
 inline void ze_pci_address(ze_device_handle_t d, char* out, size_t n) {
   if (n) out[0] = 0;
@@ -215,6 +232,8 @@ inline bool ze_load() {
       (PFN_zeCommandListAppendMemoryRangesBarrier)plat::dl_sym(m, "zeCommandListAppendMemoryRangesBarrier");
   zeDevicePciGetPropertiesExt = (PFN_zeDevicePciGetPropertiesExt)plat::dl_sym(m, "zeDevicePciGetPropertiesExt");
   zeDriverGetProperties = (PFN_zeDriverGetProperties)plat::dl_sym(m, "zeDriverGetProperties");
+  zeMemGetAllocProperties = (PFN_zeMemGetAllocProperties)plat::dl_sym(m, "zeMemGetAllocProperties");
+  zeMemGetAddressRange = (PFN_zeMemGetAddressRange)plat::dl_sym(m, "zeMemGetAddressRange");
   return true;
 }
 

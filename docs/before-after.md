@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 1 of the step-waits design: `ARC_XCPU`'s rows by the copy kernel, opt-in as
+  `ARC_XCPU_KCOPY=1`** (`zero/xe2/engine_xcpu.h`; `zero/engine_load.h` `copy_from_host_k`: `wcopy_w` reading the CPU's
+  rows in host USM where they are, instead of an appended copy a miss; off: the appended copies as before).
+  `copy_from_host_k` reads only host USM whose allocation covers the range (`zeMemGetAllocProperties` /
+  `zeMemGetAddressRange`, optional in `zero/ze_min.h`); anything else gets the appended copy and one warning.
+  - Answers: off by default, so nothing changes; the 12 golden hashes = the baselines. On: not run on the laptop (an
+    iGPU has no RAM tier, so `ARC_XCPU` takes no miss there).
+  - The owners' check: Flash Next on a B60 / B70, `--dump-logits` with `ARC_XCPU_KCOPY=0` and `=1`, hashes equal, and
+    the `ARC_LAUNCH_STATS` lines (cuts a token). Then it becomes the default in a commit of its own.
+  - Memory: none.
+
 - **2026-12-03, step 1 of the step-waits design: the split layer's expert table without a host wait**
   (`zero/engine_moe.h`, `ARC_XSPLIT_TAB=1`, the default: the `xaddr` row the missed experts' kernels read, copied into
   `xt_tab_` from pinned host staging with a slot per layer and an appended copy, as `write_lists` does, instead of a
