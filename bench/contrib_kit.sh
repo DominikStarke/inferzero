@@ -35,7 +35,8 @@
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
 # the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model.
-# MoE models run their passes: the host reads their routing (runz says so).
+# MoE models run their passes: the host reads their routing (runz says so). On a big one every set takes the full pass
+# time, a minute or more each: not a hang (said on the console).
 # A line a step on the console: where the kit is, the time so far and an estimate of what is left (from the model's
 # size at the start, then from step A's run: a run's time on this card). The file is written as the kit goes.
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
@@ -575,7 +576,7 @@ spill_scan() {  # MODEL
     [ -n "$name" ] && add "skipped: $name ($why)"
   done <<< "$skips"
   : > "$forms"
-  local si=0 sa2
+  local si=0 sa2 moe_said=0
   while IFS=$'\t' read -r name envs; do
     [ -n "$name" ] || continue
     si=$((si + 1))
@@ -611,6 +612,11 @@ spill_scan() {  # MODEL
       continue
     fi
     add "set $name : $sum"
+    # (a MoE model's sets run their passes, a minute or more each on a big one: said once, so it is not taken for a hang)
+    #  (the defaults' run is not dry, so the first dry set's runz line says it)
+    if [ "$moe_said" = 0 ] && printf '%s\n' "$o" | grep -q 'not with a MoE model'; then
+      moe_said=1; echo "  (a MoE model: every set runs its passes, a minute or more each on a big model; not a hang)"
+    fi
     while IFS= read -r l; do
       { [ "$name" = defaults ] || [[ "$l" != "not reached"* ]]; } && add "  $l"
     done < <(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ((not reached|depth pass|passes run).*)$/\1/p')
