@@ -62,7 +62,9 @@ laptop while that line said 1 ms over the run. Read the routing waits from the n
   It can't run on the laptop, since an iGPU has no RAM tier, and a kernel reading a host pointer that is not
   device-readable host USM would be a device-lost. So:
   - `copy_from_host_k` checks the source with `zeMemGetAllocProperties` / `zeMemGetAddressRange`: host USM whose
-    allocation covers the range. Anything else gets the appended copy and one warning.
+    allocation covers the range. Anything else gets the appended copy and one warning. `runz --host-usm-check`
+    checks it on a driver without `ARC_XCPU`: passed on the laptop (driver 32.0.101.9175), 6 of 6 cases (host USM, whole
+    and in part: true; malloc, device memory, two ranges past the end: false). The owners run it first.
   - It becomes the default in a commit of its own, once a B60 / B70 owner's `--dump-logits` with
     `ARC_XCPU_KCOPY=0` and `=1` hash equal on Flash Next, with the `ARC_LAUNCH_STATS` lines.
 - The split layer's expert table: as above.

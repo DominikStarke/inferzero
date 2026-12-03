@@ -80,6 +80,13 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, `runz --host-usm-check`: `ARC_XCPU_KCOPY`'s host-memory check tested on the driver**
+  (`zrt::host_usm`, moved from the engine to `zero/clrt.h`; the merge of fix/step-waits-1b fixed its structure type,
+  0x15 -> 0x17, with which the driver would have refused every query and the copy kernel never run).
+  - The laptop (driver 32.0.101.9175): 6 of 6 cases right, both loader calls found. `host_alloc(4096)` whole and its
+    last 1,024 bytes: true. Malloc'd memory, device memory, 4,100 bytes from the start, 8 bytes from the last 4: false.
+  - Answers: no engine path changes (the check moved, the same code).
+
 - **2026-12-03, step 2 of the step-waits design: a one-token step's first writes without a round trip**
   (`zero/engine_load.h` `write_nowait`: pinned staging per call site and an appended copy, reused only once
   `zrt::sync()` has finished since its copy (`Dev::sync_gen`, `zero/clrt.h`), else the blocking write; `zero/engine.h`:
