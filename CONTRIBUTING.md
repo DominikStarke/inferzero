@@ -25,16 +25,35 @@ The open work, in order, is in [QUEUE.md](QUEUE.md) ("Open now" at the top) and
 This is the most useful thing most people can do: we can only tune for a card someone has measured.
 
 1. Download the latest release ([Windows zip or Linux tar.gz](https://github.com/rizagp/inferzero/releases/latest))
-   and a model with the launcher (or `setup.cmd`).
-2. Run the benchmark script. Windows: `run-tests.cmd quick` (about an hour; `run-tests.cmd` alone runs overnight). It
-   writes one zip to the Desktop with the paths' user names taken out. Linux: `bench/website_bench.sh`.
-   A single model by hand: `bin\runz.exe <model.gguf> --bench-pp 4096 --n 128 --prof`.
-3. Open an issue with the **Hardware results** template and attach the zip or paste the output: the GPU, the driver
-   version, the OS, the PCIe slot, the release.
+   and a model with the launcher (or `setup.cmd`). Close the server or anything else using the GPU.
+2. Run the contributor kit. On Windows, open the release folder, type `powershell` in File Explorer's address bar and
+   press Enter, then run (with your model's path):
+   ```
+   powershell -ExecutionPolicy Bypass -File bench\contrib_kit.ps1 -Model C:\models\your-model.gguf
+   ```
+   On Linux, from the release folder in a terminal: `bash bench/contrib_kit.sh --model ~/models/your-model.gguf`.
+   It writes a file named `inferzero-kit-<date>.txt` in the folder, with user and computer names and paths taken out.
+   With more than one card, add `-Device 0`, `-Device 1` and so on (`--device N` on Linux), one run per card.
+3. Several cards running one model: run these one after another, twice each, alternating, and copy the lines with
+   tok/s (`--gpus 3` and `--gpus 4` too if you have the cards; `bin/runz` on Linux):
+   ```
+   bin\runz.exe C:\models\your-model.gguf --gpus 2 --bench-pp 4096 --n 128
+   bin\runz.exe C:\models\your-model.gguf --gpus 1 --bench-pp 4096 --n 128
+   ```
+4. Post the file in your card's thread, with the card, OS, driver and release, and anything unusual (a VM, a
+   container, other programs on the GPU). One thread per card kind: [#121](https://github.com/rizagp/inferzero/issues/121)
+   Pro B60, [#122](https://github.com/rizagp/inferzero/issues/122) Pro B70,
+   [#123](https://github.com/rizagp/inferzero/issues/123) B580 / B570, [#124](https://github.com/rizagp/inferzero/issues/124)
+   Pro B50, [#125](https://github.com/rizagp/inferzero/issues/125) Alchemist (A770, A750, A580, A380),
+   [#126](https://github.com/rizagp/inferzero/issues/126) B390 / Panther Lake,
+   [#127](https://github.com/rizagp/inferzero/issues/127) 140T / Arrow Lake-H,
+   [#128](https://github.com/rizagp/inferzero/issues/128) 140V / Lunar Lake,
+   [#129](https://github.com/rizagp/inferzero/issues/129) Meteor Lake and other Xe-LPG iGPUs,
+   [#130](https://github.com/rizagp/inferzero/issues/130) Iris Xe / UHD, [#131](https://github.com/rizagp/inferzero/issues/131)
+   several cards (step 3). Bugs and crashes go in an issue of their own.
 
-Results for discrete cards go in [issue #4](https://github.com/rizagp/inferzero/issues/4) or a new issue of their
-own. When a switch is asked for on an issue, a run with it and one without, alternated, is worth more than a single
-number.
+Don't set `ARC_GEMM_SHARED` or use the kit's `-Shared` unless a test ask says so. When a switch is asked for in a
+thread, a run with it and one without, alternated, is worth more than a single number.
 
 ## 2. Code
 
