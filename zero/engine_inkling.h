@@ -75,6 +75,12 @@
   cl_mem ink_msgs_ = nullptr, ink_cg_ = nullptr, ink_lo_ = nullptr, ink_gain_ = nullptr, ink_fgt_ = nullptr;
   cl_mem ink_rl_ = nullptr, ink_ids_ = nullptr, ink_w_ = nullptr, ink_gu_ = nullptr, ink_act_ = nullptr, ink_de_ = nullptr;
   cl_mem ink_mo_ = nullptr, ink_blocks_ = nullptr, ink_bank_ = nullptr, ink_bank_out_ = nullptr, ink_prelude_ = nullptr;
+  // (the loop without copies, ink_forward: block b's view of ink_blocks_; the stream as a later pass's first layer
+  //  starts, when not ink_cur_; the block whose old value moves to the bank at its overwrite (-2 moved, -1 none);
+  //  the stream / bank-output swaps this forward)
+  std::vector<cl_mem> ink_blockv_;
+  cl_mem ink_sin_ = nullptr;
+  int ink_chain_nb_ = -1, ink_swaps_ = 0;
   cl_mem ink_kv_ = nullptr, ink_dummy_ = nullptr;
   int ink_maxb_ = 0;  // (blocks the chunk buffer holds)
 
@@ -554,6 +560,9 @@
     ink_bank_ = f((size_t)ink_maxb_ * E);
     ink_bank_out_ = f(E);
     ink_prelude_ = f(E);
+    ink_blockv_.assign(ink_maxb_, nullptr);
+    for (int b = 0; b < ink_maxb_; ++b) ink_blockv_[b] = ink_sub(ink_blocks_, (size_t)b * M * E * 4, M * E * 4);
+    ink_swaps_ = 0, ink_sin_ = nullptr, ink_chain_nb_ = -1;
     ink_dummy_ = buf(64);
     if (dsp_) dsp_alloc();  // (DSpark: its buffers and caches, zero/engine_dspark.h)
     // (I1.7 step 4: the shared MoE kernels' tables where a layer's file has none: the gate-up / down scales 1, the
@@ -843,6 +852,35 @@
     ink_run1("ink_conv_state", ks, C);
     if (add) ink_add(add, out, add, C * T);
   }
+  // a block's first layer (2026-12-03): the conv into out, the new stream, and the stream as the layer started (sin)
+  // pushed to its block (keep), after the block's old value is moved to chain (the loop's bank) when chain is given.
+  // One launch where the copies were three (ink_conv1k / ink_convk); DSpark's verification pass (save) by the copies
+  // and ink_conv. The same words either way
+  void ink_conv_push(cl_mem cur, cl_mem w, cl_mem state, cl_mem out, int C, int T, cl_mem sin, cl_mem keep,
+                     cl_mem chain, cl_mem save) {
+    if (save) {
+      if (chain) ink_copy(keep, 0, chain, 0, (size_t)C * T * 4);
+      ink_copy(sin, 0, keep, 0, (size_t)C * T * 4);
+      ink_conv(cur, w, nullptr, state, out, C, T, nullptr, save);
+      return;
+    }
+    int has = 0, nh = hp.n_head_kv, NC = ink_.nc, mode = chain ? 2 : 1;
+    float sc = 1.0f / std::sqrt((float)(NC + 1));
+    static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;
+    cl_mem ch = chain ? chain : ink_dummy_;
+    if (T == 1 && !unfused) {
+      cl_kernel k1 = ink_k("ink_conv1k");
+      set_args(k1, 0, cur, w, ink_dummy_, has, nh, state, out, C, NC, sc, sin, keep, ch, mode);
+      ink_run1("ink_conv1", k1, C);  // (the same profile name: --prof compares them directly)
+      return;
+    }
+    cl_kernel kk = ink_k("ink_convk");
+    set_args(kk, 0, cur, w, ink_dummy_, has, nh, state, out, C, T, NC, sc, sin, keep, ch, mode);
+    ink_run1("ink_conv", kk, (size_t)C * T);
+    cl_kernel ks = ink_k("ink_conv_state");
+    set_args(ks, 0, cur, state, C, T, NC);
+    ink_run1("ink_conv_state", ks, C);
+  }
   // the controller of input c (0..3: q, k, v, ffn) on x: x - tanh(forget) x + tanh(gain) message
   void ink_control(const InkLayer& L, cl_mem x, int c, int T, int Mp) {
     const int E = hp.n_embd;
@@ -1019,20 +1057,22 @@
     const InkHp& k = ink_;
     const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head, HKV = hp.n_head_kv, KG = HKV * D;
     const size_t rowE = (size_t)E * 4;
+    // (the stream as the layer starts: ink_sin_ in a later pass's first layer, the prelude's block, without restoring it)
+    cl_mem const cur_in = ink_sin_ ? ink_sin_ : ink_cur_;
     // the attention inputs: a mix (one query, SWA; three, global) of the blocks and the stream, from layer 1 on
-    cl_mem in[3] = {ink_cur_, ink_cur_, ink_cur_};
+    cl_mem in[3] = {cur_in, cur_in, cur_in};
     if (L.res_q) {
       // (I2 step 1: the mix writes the rows the layer reads, where ink_take copied them out of ink_mix_ before)
       if (L.nq == 1 && !msgs) {
-        ink_mix(ink_blocks_, nb, ink_cur_, L.res_q, 1, ink_in_[0], T);  // ([T][1][E] is [T][E])
+        ink_mix(ink_blocks_, nb, cur_in, L.res_q, 1, ink_in_[0], T);  // ([T][1][E] is [T][E])
         in[0] = in[1] = in[2] = ink_in_[0];
       } else {
-        ink_mix(ink_blocks_, nb, ink_cur_, L.res_q, L.nq, ink_in_[0], T, L.nq == 1 ? 2 : 1, ink_in_[1], ink_in_[2]);
+        ink_mix(ink_blocks_, nb, cur_in, L.res_q, L.nq, ink_in_[0], T, L.nq == 1 ? 2 : 1, ink_in_[1], ink_in_[2]);
         for (int j = 0; j < 3; ++j) in[j] = ink_in_[j];
       }
     } else if (msgs) {  // (layer 0 is never a loop layer: the loop core starts after a block)
       for (int j = 0; j < 3; ++j) {
-        ink_copy(ink_cur_, 0, ink_in_[j], 0, rowE * T);
+        ink_copy(cur_in, 0, ink_in_[j], 0, rowE * T);
         in[j] = ink_in_[j];
       }
     }
@@ -1211,12 +1251,20 @@
     // a block's first layer: the stream before it joins the blocks, the attention output starts a new one; else the
     // output is added to the stream (in the conv's launch, ink_conv's add)
     const bool bstart = ip % k.block == 0;
-    ink_conv(ink_ao_, L.post_conv, nullptr, S.conv[2], ink_tmp_, E, T, bstart ? nullptr : ink_cur_, dsp_save(S, 2));
-    ink_dump("ao", ip, ink_tmp_, (size_t)T * E, T);
     if (bstart) {
-      ink_copy(ink_cur_, 0, ink_blocks_, (size_t)nb * max_chunk * rowE, rowE * T);
+      // (2026-12-03: the stream pushed to block nb and the conv's output made the stream in the conv's launch, where
+      //  two copies followed it; a later pass's bank block moved out before its first overwrite, ink_chain_nb_)
+      const bool chain = nb == ink_chain_nb_;
+      ink_conv_push(ink_ao_, L.post_conv, S.conv[2], ink_cur_, E, T, cur_in, ink_blockv_[nb], chain ? ink_bank_ : nullptr,
+                    dsp_save(S, 2));
+      if (chain) ink_chain_nb_ = -2;  // (the bank is in ink_bank_ from here on)
+      ink_sin_ = nullptr;
+      ink_dump("ao", ip, ink_cur_, (size_t)T * E, T);
       ++nb;
-      ink_copy(ink_tmp_, 0, ink_cur_, 0, rowE * T);
+    } else {
+      if (ink_sin_) throw std::logic_error("inkling2: the stream's start outside a block's first layer");
+      ink_conv(ink_ao_, L.post_conv, nullptr, S.conv[2], ink_tmp_, E, T, ink_cur_, dsp_save(S, 2));
+      ink_dump("ao", ip, ink_tmp_, (size_t)T * E, T);
     }
     // the MoE: its input a mix over the blocks (with the new one) and the stream, the controller, ffn_norm
     ink_mix(ink_blocks_, nb, ink_cur_, L.ffn_res_q, 1, ink_xm_, T);
@@ -1290,6 +1338,9 @@
     ink_ring_guard(T);  // (a snapshot's window copied before this pass overwrites it)
     const int E = hp.n_embd;
     const size_t rowE = (size_t)E * 4, blockB = (size_t)max_chunk * rowE;
+    // (a forward that stopped midway (an exception) may have left the loop's stream swapped, or its start set)
+    if (ink_swaps_ & 1) std::swap(ink_cur_, ink_bank_out_);
+    ink_swaps_ = 0, ink_sin_ = nullptr, ink_chain_nb_ = -1;
     ink_rmsnorm(x_, E, ink_tok_norm_, ink_cur_, T);
     // (I1.7 step 2: the expert cache follows the execution order, not the layer index. ink_next_il_ is the physical
     //  layer that runs after the one about to run (-1 after the last): the prefetch reads its missing experts, and after
@@ -1312,22 +1363,42 @@
     for (int il = 0; il < k.start; ++il) run_layer_at(il, false);
     if (k.start < k.end) {
       const int np = nb;
-      ink_copy(ink_cur_, 0, ink_prelude_, 0, rowE * T);
+      // (2026-12-03: the loop without copies where its shape allows, Inkling 2 Mini's (start 6, end 18, block 6, three
+      //  passes). The prelude's stream is block np, pushed by the core's first layer, a block start, in every pass: a
+      //  later pass reads it there (ink_sin_). The previous pass's output stays in its buffer, the bank's output: the
+      //  stream and ink_bank_out_ swap (an even number of times a forward, so they end where they began). The bank's
+      //  one block is read in the blocks until the pass's second block start overwrites it, which moves it to
+      //  ink_bank_ first (ink_chain_nb_). Otherwise, and with DSpark (its taps read ink_cur_), the copies of before.
+      //  The same words: 23 launches a token fewer than the copies, design-step-waits.md step 1's follow-up)
+      int cb = 0;
+      for (int ip = k.start; ip < k.end; ++ip) cb += ip % k.block == 0;
+      const bool direct = !dsp_ && k.start % k.block == 0 && cb >= 1 && cb <= 2 && (k.passes - 1) % 2 == 0;
+      if (!direct) ink_copy(ink_cur_, 0, ink_prelude_, 0, rowE * T);
       for (int pass = 0; pass < k.passes; ++pass) {
         int nbank = 0;
         if (pass > 0) {  // the bank: the previous pass's blocks after the first core one, and its output
           nbank = nb - (np + 1);
-          for (int b = 0; b < nbank; ++b) ink_copy(ink_blocks_, (size_t)(np + 1 + b) * blockB, ink_bank_, (size_t)b * blockB, rowE * T);
-          ink_copy(ink_cur_, 0, ink_bank_out_, 0, rowE * T);
-          ink_copy(ink_prelude_, 0, ink_cur_, 0, rowE * T);
+          if (direct) {
+            std::swap(ink_cur_, ink_bank_out_);
+            ++ink_swaps_;
+            ink_sin_ = ink_blockv_[np];
+            ink_chain_nb_ = nbank ? np + 1 : -1;
+          } else {
+            for (int b = 0; b < nbank; ++b) ink_copy(ink_blocks_, (size_t)(np + 1 + b) * blockB, ink_bank_, (size_t)b * blockB, rowE * T);
+            ink_copy(ink_cur_, 0, ink_bank_out_, 0, rowE * T);
+            ink_copy(ink_prelude_, 0, ink_cur_, 0, rowE * T);
+          }
           nb = np;
         }
         for (int ip = k.start; ip < k.end; ++ip) {
           const int slot = pass == 0 ? ip : hp.n_layer + (pass - 1) * (k.end - k.start) + (ip - k.start);
-          if (pass > 0) ink_mix(nbank ? ink_bank_ : nullptr, nbank, ink_bank_out_, inkl_[ip].msg_q, 4, ink_msgs_, T);
+          cl_mem bank = !nbank ? nullptr : direct && ink_chain_nb_ != -2 ? ink_blockv_[np + 1] : ink_bank_;
+          if (pass > 0) ink_mix(bank, nbank, ink_bank_out_, inkl_[ip].msg_q, 4, ink_msgs_, T);
           run_layer_at(slot, pass > 0);
         }
+        ink_chain_nb_ = -1;
       }
+      if (ink_swaps_ & 1) throw std::logic_error("inkling2: the stream left in the bank's output buffer");
     }
     for (int il = k.end; il < hp.n_layer; ++il) run_layer_at(il, false);
     ink_next_il_ = -1;

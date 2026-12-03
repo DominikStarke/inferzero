@@ -78,6 +78,9 @@ $under = 0
 $errors = 0
 $checked = 0
 try {
+  # (runz reads its kernels from zero\kernels under the current folder: the runs start in this checkout's root, so its
+  #  bin\runz.exe runs its own kernels, not those of the folder the test was started from, 2026-12-03)
+  Push-Location $root
   $env:ARC_XSPLIT = "0"  # (the pinned expert path, above; put back with the rest after)
   foreach ($m in $Models) {
     $name = [IO.Path]::GetFileName($m)
@@ -116,6 +119,7 @@ try {
     }
   }
 } finally {
+  Pop-Location
   Remove-Item Env:ARC_XSPLIT -ErrorAction SilentlyContinue
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }  # (the caller's shell as it was)
 }
