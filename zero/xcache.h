@@ -308,6 +308,7 @@ struct XCache {
   }
   bool in_shrink_ = false;  // (shrink's own copies out of memory: imm() -> flush -> the hook -> not again)
   bool shrink() {
+    const zrt::WhyDefault why_("expert cache: shrink");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     if (in_shrink_) return false;
     struct Guard { bool& b; explicit Guard(bool& x) : b(x) { b = true; } ~Guard() { b = false; } } guard(in_shrink_);
     // (called from a kernel launch that ran out of memory: a failed prefetch's experts are dropped by join(), its
@@ -538,6 +539,7 @@ struct XCache {
     saved_at = std::chrono::steady_clock::now();
   }
   void warm() {
+    const zrt::WhyDefault why_("expert cache: warm");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     const auto t0 = std::chrono::steady_clock::now();
     // (the saved pools' key lists, any number of them: the grouping follows the cache size, so it may differ from
     // the saving run's; pool p takes the saved list p's keys first, then the other lists', each key into its pool)
@@ -667,6 +669,7 @@ struct XCache {
   }
   // layer l's experts ids[0..n): those in the RAM tier copied into victim slots in the background
   void fill(int l, const int* ids, size_t n, uint64_t tok = 0) {
+    const zrt::WhyDefault why_("expert cache: fill");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     if (pool_of.empty() || pool_of[l] < 0 || fills_.size() >= kFillMax) return;
     // (self audit 2026-11-20 A4: not while a deep prefetch runs on its thread: the least recent slot taken below could
     //  be one it is writing. A fill is only a head start for later tokens; the miss is computed by the CPU either way)
@@ -725,6 +728,7 @@ struct XCache {
   }
   // every batch in flight finished and committed (shrink, the destructor: no copy may still write a slot then)
   void fill_drain() {
+    const zrt::WhyDefault why_("expert cache: fill");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     for (const Fill& F : fills_) zrt::event_wait(F.done);  // (guarded, as fill_commit_at)
     fill_commit();
   }
@@ -739,12 +743,14 @@ struct XCache {
   // on the tokens before it. The batches are queued in (token, layer) order, each one at least a token old when its
   // layer comes again: the wait is for copies that have nearly always finished
   void fill_commit_at(int l, uint64_t tok) {
+    const zrt::WhyDefault why_("expert cache: fill commit");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     while (!fills_.empty() && fills_.front().tok < tok && fills_.front().layer <= l) {
       zrt::event_wait(fills_.front().done);  // (guarded: a split model's abort ends it, the Researcher's review)
       commit_front();
     }
   }
   void commit_front() {
+    const zrt::WhyDefault why_("expert cache: fill commit");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     {
       Fill& F = fills_.front();
       ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &F.done));
@@ -816,6 +822,7 @@ struct XCache {
     return d;
   }
   void prefetch_deep(int X) {
+    const zrt::WhyDefault why_("expert cache: prefetch");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     if (pf_.joinable()) {
       if (pf_layer_ == X) return;  // (layer-major prompts: started for an earlier chunk)
       join();
@@ -1040,6 +1047,7 @@ struct XCache {
   //  I1.7 step 2; false for every other model, so their order is as before)
   bool keep_front = false;
   void ensure(int l, const int* ids, size_t n, bool prompt, bool dummy_rest) {
+    const zrt::WhyDefault why_("expert cache: ensure");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     trace_ensure(l, ids, n, prompt);
     // (a deep prefetch of another layer keeps running, unless it uses this layer's staging half)
     if (pf_layer_ < 0 || pf_layer_ == l || pf_layer_ % 2 == l % 2) join();

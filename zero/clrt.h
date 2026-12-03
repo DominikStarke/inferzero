@@ -143,6 +143,9 @@ struct Dev {
   int integ = -1, xehpc_dev = -1;
   int64_t hw_thr = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
+  // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
+  //  prefetch thread waits on this GPU too)
+  std::atomic<uint32_t> ls_k{0};
   ze_command_list_handle_t cl_tp = nullptr;  // (see tp_copy_list)
   ze_event_handle_t tp_ev[32] = {};          // (see tp_event)
   std::vector<ze_event_handle_t> ev_free;  // (see ev_get)
@@ -411,8 +414,92 @@ inline void flush(Dev& d) {
   ZE_CHECK(e);
   r.used = true;
 }
+// ARC_LAUNCH_STATS=1: the host's waits and the immediate list's cuts, by cause (docs/design-step-waits.md, step 0).
+// A cut: a command that is not a kernel (imm()) or a host wait after at least one kernel; the kernels between two cuts
+// are one segment, what ARC_REPLAY records and replays as one list. The cause: the Why in scope on this thread (the
+// cl* calls below name theirs: read, write, fill, copy, map, finish; the engine names its own around them), "other"
+// when none. Counted only with ARC_LAUNCH_STATS: nothing changes otherwise, not even a clock read
+inline bool launch_stats_on();
+inline thread_local const char* why_cur = nullptr;
+// (the thread-local is not touched without the switch: on = false, nothing else)
+struct Why {
+  bool on;
+  const char* was = nullptr;
+  explicit Why(const char* w) : on(launch_stats_on()) {
+    if (on) was = why_cur, why_cur = w;
+  }
+  ~Why() { if (on) why_cur = was; }
+  Why(const Why&) = delete;
+  Why& operator=(const Why&) = delete;
+};
+// (an inner Why that is only a default: the outer one, the engine's, wins)
+struct WhyDefault {
+  bool on;
+  const char* was = nullptr;
+  explicit WhyDefault(const char* w) : on(launch_stats_on()) {
+    if (on && (was = why_cur) == nullptr) why_cur = w;
+  }
+  ~WhyDefault() { if (on) why_cur = was; }
+  WhyDefault(const WhyDefault&) = delete;
+  WhyDefault& operator=(const WhyDefault&) = delete;
+};
+struct WhyRow {
+  std::atomic<const char*> name{nullptr};
+  std::atomic<uint64_t> waits{0}, wait_ns{0}, cuts{0};
+};
+inline constexpr int why_max = 32;
+inline WhyRow why_rows[why_max];  // (in the order first seen; the last row takes any past it)
+inline WhyRow& why_row(const char* w) {
+  if (!w) w = "other";
+  for (WhyRow& r : why_rows) {
+    const char* n = r.name.load(std::memory_order_acquire);
+    if (!n) {
+      const char* e = nullptr;
+      if (r.name.compare_exchange_strong(e, w)) return r;
+      n = e;  // (another thread took the row first)
+    }
+    if (n == w || !strcmp(n, w)) return r;
+  }
+  return why_rows[why_max - 1];
+}
+// the immediate list is cut here: the kernels since the last cut end a segment
+inline void cut_note(Dev& d) {
+  if (!launch_stats_on() || !d.ls_k.exchange(0, std::memory_order_relaxed)) return;
+  why_row(why_cur).cuts.fetch_add(1, std::memory_order_relaxed);
+}
+// one host wait, timed from here to the end of the scope
+struct WaitNote {
+  bool on;
+  std::chrono::steady_clock::time_point t0;
+  // (its cut noted by the caller first, before a replayed segment's own wait inside rp_flush, a wait of its own)
+  WaitNote() : on(launch_stats_on()) {
+    if (on) t0 = std::chrono::steady_clock::now();
+  }
+  ~WaitNote() {
+    if (!on) return;
+    WhyRow& r = why_row(why_cur);
+    r.waits.fetch_add(1, std::memory_order_relaxed);
+    r.wait_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                        std::memory_order_relaxed);
+  }
+  WaitNote(const WaitNote&) = delete;
+  WaitNote& operator=(const WaitNote&) = delete;
+};
+struct WhySnap {
+  std::string name;
+  uint64_t waits, wait_ns, cuts;
+};
+inline std::vector<WhySnap> why_snap() {
+  std::vector<WhySnap> v;
+  for (WhyRow& r : why_rows)
+    if (const char* n = r.name.load(std::memory_order_acquire))
+      v.push_back({n, r.waits.load(), r.wait_ns.load(), r.cuts.load()});
+  return v;
+}
 // d's immediate list, for a command that is not a kernel: what was recorded goes first
-inline ze_command_list_handle_t imm(Dev& d) { flush(d); return d.cl; }
+inline ze_command_list_handle_t imm(Dev& d) { cut_note(d); flush(d); return d.cl; }
+// (the same for a kernel: no cut)
+inline ze_command_list_handle_t imm_k(Dev& d) { flush(d); return d.cl; }
 inline ze_command_list_handle_t imm() { return imm(D()); }
 // the list to record d's next kernel into: a free one of the pool (64 lists; one whose earlier recording has not run
 // yet is waited for, which only happens when the GPU is 64 lists behind)
@@ -517,6 +604,7 @@ inline void wait_plain(const Dev& d, W w, const char* what) {
 inline void sync() {
   Dev& d = D();
   if (launch_stats_on()) ++sync_n;
+  cut_note(d);
   // (ARC_REPLAY: the step's taken commands are not on d.cl until their segment ends: it ends here, so the wait covers
   //  them and "after sync() the GPU is idle" holds; the Researcher's review of ede9772, 2)
   if (d.rp.load(std::memory_order_acquire)) rp_flush(d);
@@ -524,6 +612,7 @@ inline void sync() {
     flush(d);
     d.rec_cap = 0;  // (the GPU will be idle: the next lists start small again)
   }
+  const WaitNote wn;
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
     wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "the work it was given");
@@ -553,7 +642,9 @@ inline void sync() {
 template <class W>
 inline void wait_guarded(W w) {
   Dev& d = D();
+  cut_note(d);
   if (d.rp.load(std::memory_order_acquire)) rp_flush(d);  // (ARC_REPLAY: as sync(), the step's taken commands first)
+  const WaitNote wn;
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
     wait_plain(d, w, "a list or event it was given");
@@ -579,9 +670,11 @@ inline void wait_guarded(W w) {
   }
 }
 inline void event_wait(ze_event_handle_t e) {
+  const WhyDefault why("event wait");
   wait_guarded([e](uint64_t t) { return zeEventHostSynchronize(e, t); });
 }
 inline void list_wait(ze_command_list_handle_t l) {
+  const WhyDefault why("list wait");
   wait_guarded([l](uint64_t t) { return zeCommandListHostSynchronize(l, t); });
 }
 // A second immediate command list for copies that run while `cl` executes kernels (the expert cache's prompt
@@ -1050,7 +1143,7 @@ inline bool device_for(const char* want_name, uint32_t want_id, void*& d, void*&
 }  // namespace zrt
 
 // ---- the OpenCL calls of the engine
-inline cl_int clFinish(cl_command_queue) { zrt::sync(); return CL_SUCCESS; }
+inline cl_int clFinish(cl_command_queue) { const zrt::WhyDefault why("finish"); zrt::sync(); return CL_SUCCESS; }
 inline cl_int clFlush(cl_command_queue) { return CL_SUCCESS; }
 namespace zrt {
 // (counts the enqueued commands that can write a GPU buffer: a kernel, a write, a copy, a fill, an unmap; the host CPU
@@ -1072,6 +1165,7 @@ inline cl_int clEnqueueCopyBuffer(cl_command_queue, cl_mem src, cl_mem dst, size
             n, so, n, src->size, doff, n, dst->size);
     return -30;
   }
+  const zrt::WhyDefault why("copy");
   ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), dst->ptr + doff, src->ptr + so, n, nullptr, 0, nullptr));
   return CL_SUCCESS;
 }
@@ -1099,6 +1193,7 @@ inline cl_int clEnqueueReadBuffer(cl_command_queue, cl_mem b, cl_bool, size_t of
   zrt::dry_read_note("read", b, n);
   if (ev) *ev = nullptr;
   if (out_of_bounds("read", b, off, n)) return -30;
+  const zrt::WhyDefault why("read");
   char* s = zrt::staging(n);
   ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), s, b->ptr + off, n, nullptr, 0, nullptr));
   zrt::sync();
@@ -1110,6 +1205,7 @@ inline cl_int clEnqueueWriteBuffer(cl_command_queue, cl_mem b, cl_bool, size_t o
   zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (a GPU buffer may change: the host CPU path's input copy is stale, engine_hostcpu.h)
   if (ev) *ev = nullptr;
   if (out_of_bounds("write", b, off, n)) return -30;
+  const zrt::WhyDefault why("write");
   char* s = zrt::staging(n);
   zrt::sync();  // (the bounce buffer may still be read by an earlier copy)
   memcpy(s, host, n);
@@ -1122,6 +1218,7 @@ inline cl_int clEnqueueFillBuffer(cl_command_queue, cl_mem b, const void* patter
   zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (a GPU buffer may change: the host CPU path's input copy is stale, engine_hostcpu.h)
   if (ev) *ev = nullptr;
   if (out_of_bounds("fill", b, off, n)) return -30;
+  const zrt::WhyDefault why("fill");
   ZE_CHECK(zeCommandListAppendMemoryFill(zrt::imm(), b->ptr + off, pattern, ps, n, nullptr, 0, nullptr));
   zrt::sync();  // (the pattern is the caller's)
   return CL_SUCCESS;
@@ -1135,6 +1232,7 @@ inline void* clEnqueueMapBuffer(cl_command_queue, cl_mem b, cl_bool, cl_map_flag
     return nullptr;
   }
   void* h = zrt::host_alloc(n);
+  const zrt::WhyDefault why("map");
   if (flags & CL_MAP_READ) {
     zrt::dry_read_note("map", b, n);
     ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), h, b->ptr + off, n, nullptr, 0, nullptr));
@@ -1152,6 +1250,7 @@ inline cl_int clEnqueueUnmapMemObject(cl_command_queue, cl_mem b, void* p, cl_ui
       // (written back only for a map that may have been written, as OpenCL does: audit 2026-11-14 L2; the one caller,
       //  engine_load.h, maps for writing)
       if (zrt::maps()[i].flags & (CL_MAP_WRITE | (1 << 2) /* CL_MAP_WRITE_INVALIDATE_REGION */)) {
+        const zrt::WhyDefault why("map");
         ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), b->ptr + zrt::maps()[i].off, p, zrt::maps()[i].n, nullptr, 0, nullptr));
         zrt::sync();
       }
@@ -1421,6 +1520,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     return -54;  // (CL_INVALID_WORK_GROUP_SIZE)
   }
   if (zrt::launch_dry.load(std::memory_order_relaxed)) return CL_SUCCESS;  // (runz --spill-dry: made, not run)
+  if (zrt::launch_stats) zrt::D().ls_k.fetch_add(1, std::memory_order_relaxed);  // (a segment has a kernel: the next cut ends it)
   zrt::last_k = k;
   gpufail::last_kernel.store(k->name.c_str(), std::memory_order_relaxed);  // (the failsafe's messages)
   for (int d = 0; d < 3; ++d) zrt::last_gs[d] = gs[d], zrt::last_ls[d] = ls[d];
@@ -1439,7 +1539,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     }
     // (a recording that failed: what the list holds goes now, and this kernel through the immediate list below)
   }
-  ze_result_t r = zeCommandListAppendLaunchKernel(zrt::imm(), k->k, &gc, sig, 0, nullptr);
+  ze_result_t r = zeCommandListAppendLaunchKernel(zrt::imm_k(zrt::D()), k->k, &gc, sig, 0, nullptr);
   static const long fake_oom = getenv("ARC_FAKE_OOM") ? atol(getenv("ARC_FAKE_OOM")) : 0;  // (test: launch N "fails")
   static std::atomic<long> launches{0};  // (several threads launch: a split shard's main list and its sum thread)
   const long nth = fake_oom ? ++launches : 0;
@@ -1449,7 +1549,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     if (zrt::oom_hook && zrt::oom_hook()) return CL_SUCCESS;
   }
   for (int i = 0; r == (ze_result_t)0x70000003 && i < 8 && zrt::oom_hook && zrt::oom_hook(); ++i)  // (out of device memory)
-    r = zeCommandListAppendLaunchKernel(zrt::imm(), k->k, &gc, sig, 0, nullptr);
+    r = zeCommandListAppendLaunchKernel(zrt::imm_k(zrt::D()), k->k, &gc, sig, 0, nullptr);
   if (r != ZE_RESULT_SUCCESS) {
     LOG_ERR("Level Zero error 0x%x%s launching %s (global %u x %u x %u, local %u x %u x %u)\n", r, ze_result_text(r), k->name.c_str(),
             gs[0], gs[1], gs[2], ls[0], ls[1], ls[2]);
@@ -1480,7 +1580,7 @@ inline cl_int clGetDeviceInfo(cl_device_id, cl_device_info p, size_t sz, void* v
   if (p == CL_DEVICE_GLOBAL_MEM_SIZE && sz >= 8) { *(cl_ulong*)v = zrt::D().global_mem; if (ret) *ret = 8; return CL_SUCCESS; }
   return -30;
 }
-inline cl_int clWaitForEvents(cl_uint, const cl_event*) { zrt::sync(); return CL_SUCCESS; }
+inline cl_int clWaitForEvents(cl_uint, const cl_event*) { const zrt::WhyDefault why("finish"); zrt::sync(); return CL_SUCCESS; }
 inline cl_int clGetEventProfilingInfo(cl_event, cl_profiling_info, size_t sz, void* v, size_t*) {
   if (v && sz >= 8) *(cl_ulong*)v = 0;
   return CL_SUCCESS;

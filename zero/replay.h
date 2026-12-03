@@ -415,7 +415,11 @@ inline void rp_flush(Dev& d) {
     if (r.cmd != g.cmds.size()) { rp_break(d, RpKernel); return; }  // (fewer launches than recorded: those taken one by one)
     // (its previous run first; the event reset only after the update went through, so a refused update leaves it
     //  signalled and rp_drop's wait returns: the Researcher's review of ede9772, 1)
-    if (g.used) wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
+    if (g.used) {  // (ARC_LAUNCH_STATS: a wait of its own, under its own cause; its cut is the caller's)
+      const Why why("replay: the segment's last run");
+      const WaitNote wn;
+      wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
+    }
     const size_t n = r.argd.size() + r.cntd.size() + r.sized.size();
     if (n) {  // (one chain of every kind of change, built now: the vectors no longer move)
       std::vector<const void*> chain;

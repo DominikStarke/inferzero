@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-03 (unreleased): where a generated token's host waits go
+
+- **`ARC_LAUNCH_STATS=1 runz <model> --bench-pp 512 --n 64` names each host wait of a generated token.** Under the
+  launches line, a table gives per token, by cause, the host's waits, their milliseconds and the segments they end
+  (a segment: the kernels between two commands that are not kernels or host waits, what replay records as one list).
+  The causes: the reads, writes, fills, copies and maps of the GPU's memory, and by name the MoE combine's fill,
+  DeepSeek-V4.1's candidate fill, Inkling's buffer copies, the MoE routing read, the expert cache, `ARC_XCPU` and
+  replay's own wait. Waits on events and other command lists are counted now too. Only the generated tokens are
+  counted, never the prompt. With `--prof-gen`, the tokens are generated once without the profile and once with it,
+  and a line gives the GPU's idle time per token: the plain step's time less its kernels' own times. Nothing is
+  counted or timed without the switches, and results are unchanged with or without them (docs/design-step-waits.md,
+  step 0).
+
 ## 2026-12-03 (unreleased): replay on by default on the B-series
 
 - **Generation steps replay from recorded command lists by default on B-series cards** (B580 / B570, Pro B50 / B60 /

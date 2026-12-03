@@ -110,6 +110,7 @@ bool xcpu_layer_ok(const Layer& L) {
 // The routing read of a layer the CPU may help: the tiles, the activations and the slots' weights in one wait (three
 // small copies more into host memory than the split's read alone; two-pass mode (q2): two more, the residual's)
 void xcpu_read_tiles(int Mp, std::vector<int>& tl, bool q2) {
+  const zrt::WhyDefault why_("XCPU: tiles read");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
   const auto t0 = std::chrono::steady_clock::now();
   const int E = hp.n_embd, NB = E / 32, NU = hp.n_expert_used;
   const size_t nt = (tl.size() * 4 + 63) / 64 * 64, na = (size_t)(E + 63) / 64 * 64, ns = (size_t)NB * Mp * 4, nw = (size_t)NU * 4;
@@ -144,6 +145,7 @@ void xcpu_read_tiles(int Mp, std::vector<int>& tl, bool q2) {
 // (pinned, the expert file's layout) when it is there, else from the GGUF's mapping (whose pages may still have to be
 // read). One parallel region: gate / up rows, then SwiGLU and the down input's quantization per miss, then down rows.
 void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int Mp, bool q2) {
+  const zrt::WhyDefault why_("XCPU: misses on the CPU");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
   const auto t0 = std::chrono::steady_clock::now();
   const XcpuLayer& X = xcpu_l_[L.il];
   const int E = hp.n_embd, F = hp.n_ff_exp, Fp = padded_k(F), NB = E / 32, NM = (int)miss.size();

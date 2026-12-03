@@ -257,6 +257,25 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   return b;
 }
 
+// ARC_LAUNCH_STATS: the generated tokens' host waits and the immediate list's cuts by cause, per token (zrt::Why,
+// zero/clrt.h; docs/design-step-waits.md step 0). Segments per token: the cuts, each ending a run of kernels
+static void print_step_waits(const std::vector<zrt::WhySnap>& before, int n) {
+  std::vector<zrt::WhySnap> d = zrt::why_snap();
+  for (zrt::WhySnap& r : d)
+    for (const zrt::WhySnap& b : before)
+      if (b.name == r.name) r.waits -= b.waits, r.wait_ns -= b.wait_ns, r.cuts -= b.cuts;
+  std::sort(d.begin(), d.end(), [](const zrt::WhySnap& a, const zrt::WhySnap& b) { return a.wait_ns > b.wait_ns; });
+  uint64_t w = 0, ns = 0, c = 0;
+  for (const zrt::WhySnap& r : d) w += r.waits, ns += r.wait_ns, c += r.cuts;
+  printf("host waits per token: %.1f, %.3f ms (by cause: waits, ms per token, segments ended per token)\n", (double)w / n,
+         ns / 1e6 / n);
+  for (const zrt::WhySnap& r : d)
+    if (r.waits || r.cuts)
+      printf("  %-34s %7.2f  %8.3f ms  %7.2f\n", r.name.c_str(), (double)r.waits / n, r.wait_ns / 1e6 / n,
+             (double)r.cuts / n);
+  printf("segments per token: %.1f (a run of kernels between two cuts: a command that is not a kernel, or a host wait)\n",
+         (double)c / n);
+}
 // (--prof / --prof-gen on a split model, 2026-11-23: the split paths took no profile flags, so they printed nothing
 //  (MaineTim's B60 pair, #44; the dual A770, #45). One table per GPU (a layer split's stage, a tensor split's shard):
 //  its kernels' GPU time in the last profiled prompt pass or over the profiled generation steps)
@@ -660,7 +679,8 @@ static int run_main(int argc, char** argv) {
             "  --prof                time to first token and per-kernel profile of the prompt\n"
             "  --driver-reserve-gb N GPU memory left to the driver, GiB (default 0.5; ARC_DRIVER_RESERVE_GB too)\n"
             "  --prof-gen            per-kernel profile of generation (ARC_PROF_LAYERS=8: per group of 8 layers); with\n"
-            "                        --bench-batch: each kernel's GPU time of a step alone and batched, side by side\n"
+            "                        --bench-pp: the tokens profiled, then again plain for tg and the GPU's idle per\n"
+            "                        token; with --bench-batch: each kernel's GPU time of a step alone and batched\n"
             "accuracy:\n"
             "  --kl-ref F            KL of the next-token distributions against an f32 reference (tools\\ref_forward)\n"
             "  --kl-decode           with --kl-ref: through the token-by-token generation path\n"
@@ -853,7 +873,9 @@ static int run_main(int argc, char** argv) {
   // (audit 2026-11-12 #1: 0 divided the text into chunks by zero, a negative value gave 0 chunks; a chunk needs a
   //  scored position: j from ppl_ctx / 2 up to ppl_ctx - 1, so at least 3; 2 printed nan)
   if (!ppl_file.empty() && ppl_ctx < 3) throw std::runtime_error("--ppl-ctx must be at least 3");
-  const int need = std::max((bench_pp > 0 ? bench_pp : (int)toks.size()) + n_gen + 16 + (bench_batch > 1 ? 1024 : 0),
+  // (--bench-pp with --prof-gen: the tokens generated twice, profiled then plain)
+  const int need = std::max((bench_pp > 0 ? bench_pp : (int)toks.size()) + n_gen * (bench_pp > 0 && prof_gen ? 2 : 1) +
+                                16 + (bench_batch > 1 ? 1024 : 0),
                             ppl_file.empty() ? 0 : ppl_ctx + 16);
   if (!ppl_file.empty() && chunk == 0) chunk = std::min(ppl_ctx, 8192);  // (longer chunks: fed in pieces of 8192)
   // (--spill-scan: room for its longest pass, one chunk of the largest the engine picks on its own and a token after
@@ -1733,12 +1755,28 @@ static int run_main(int argc, char** argv) {
       double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       printf("pp%d run %d: %.1f ms  ->  %.1f tokens/s\n", bench_pp, r, ms, bench_pp / ms * 1000.0);
     }
-    eng.profile = prof_gen;  // (--prof-gen: the per-kernel profile below is of generation instead)
-    if (prof_gen) { eng.prof_clear(); prof = true; }
     int tok = 1000;
+    // (--prof-gen: the per-kernel profile below is of generation instead. Its steps carry an event a kernel and a wait
+    //  each, so the tokens are generated twice: first profiled, for the table and the kernels' sum, then plain, timed
+    //  and counted as without it (tg, ARC_LAUNCH_STATS' lines, GPU idle = the plain step less the kernels); the
+    //  Researcher's review of step 0, design-step-waits.md)
+    double prof_k_ms = 0;
+    if (prof_gen && n_gen > 0) {
+      eng.prof_clear();
+      prof = true;
+      eng.profile = true;
+      for (int i = 0; i < n_gen; ++i) {
+        const auto& lg = eng.forward(&tok, 1);
+        tok = (int)(std::max_element(lg.begin(), lg.end()) - lg.begin());
+      }
+      eng.profile = false;
+      for (auto& [nm, kms] : eng.prof_ms)
+        if (nm.size() < 6 || nm.compare(nm.size() - 6, 6, " (CPU)") != 0) prof_k_ms += kms;  // (the host CPU's rows: not GPU)
+    }
     const uint64_t b0 = eng.rd_bytes;
     std::vector<double> step_ms;
     const uint64_t ln0 = zrt::launch_n, lt0 = zrt::launch_ns, sa0 = zrt::setarg_ns, sy0 = zrt::sync_n;
+    const std::vector<zrt::WhySnap> why0 = zrt::why_snap();
     auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < n_gen; ++i) {
       const auto ts = std::chrono::steady_clock::now();
@@ -1758,6 +1796,12 @@ static int run_main(int argc, char** argv) {
         printf("launches: %.0f per token, host waits %.1f; host %.2f ms appending + %.2f ms setting arguments per token (%.1f us per launch)\n",
                (double)(zrt::launch_n - ln0) / n_gen, (double)(zrt::sync_n - sy0) / n_gen, (zrt::launch_ns - lt0) / 1e6 / n_gen, (zrt::setarg_ns - sa0) / 1e6 / n_gen,
                (zrt::launch_ns - lt0 + zrt::setarg_ns - sa0) / 1e3 / std::max<uint64_t>(1, zrt::launch_n - ln0));
+      if (zrt::launch_stats) print_step_waits(why0, n_gen);
+      if (prof_gen)  // (GPU idle per token: the plain step against its kernels' own times, from the profiled pass)
+        printf("GPU idle per token: %.2f ms of a %.2f ms step (the plain tg%d above; its kernels %.2f ms in the profiled "
+               "pass before it, %.0f %% busy%s)\n",
+               (ms - prof_k_ms) / n_gen, ms / n_gen, n_gen, prof_k_ms / n_gen, ms > 0 ? 100.0 * prof_k_ms / ms : 0.0,
+               prof_k_ms > ms ? "; below 0: no idle to measure, a profiled kernel runs a little longer than a plain one" : "");
       {  // (a whole slow run or single slow steps)
         std::vector<double> st = step_ms;
         std::sort(st.begin(), st.end());
