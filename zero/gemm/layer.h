@@ -10,14 +10,10 @@ static bool gemm_shared() {
   static const bool on = getenv("ARC_GEMM_SHARED") && atoi(getenv("ARC_GEMM_SHARED")) != 0;
   return on;
 }
-// this engine's GPU kind (design 6.0a point 4's list), from the traits the engine already reads
+// this engine's GPU kind (design 6.0a point 4's list): the hardware, by PCI device ID (zero/gemm/kind.h), not by the
+// XMX switch or the driver's extensions (cl_.xmx is a filter on the XMX routes, not the kind)
 gemm::Kind gemm_kind() const {
-  if (zrt::xehpc()) return gemm::Kind::XeHPC;
-  if (!zrt::integrated()) return cl_.sg8 ? gemm::Kind::XeHPG : gemm::Kind::Xe2HPG;
-  if (zrt::panther_lake()) return gemm::Kind::Xe3LPG;
-  if (!cl_.sg8) return gemm::Kind::Xe2LPG;  // (Lunar Lake: 16 / 32 lanes only)
-  if (cl_.xmx) return gemm::Kind::XeLPGPlus;  // (Arrow Lake-H: 8-lane XMX)
-  return zrt::xe_lpg() ? gemm::Kind::XeLPG : gemm::Kind::XeLP;
+  return gemm::kind_of(zrt::pci_device_id(), zrt::integrated(), zrt::xehpc(), cl_.sg8);
 }
 const gemm::Catalog& gemm_catalog() const { return gemm::catalog(gemm_kind()); }
 // the route of the product running now, set by the branches of today's code as the layer takes them over (gemm_op.h)

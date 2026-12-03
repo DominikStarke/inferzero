@@ -7,6 +7,7 @@
 // The planner that chooses a route from the catalog comes with Phase 2.
 #pragma once
 #include "../clrt.h"  // (cl_mem)
+#include "kind.h"     // (Kind, kind_name, kind_of)
 #include <cstddef>
 #include <cstdint>
 #include <source_location>
@@ -14,32 +15,6 @@
 struct GpuWeight;
 
 namespace gemm {
-
-// The GPU kinds, one list everywhere (design 6.0a point 4); the names are the kit's and scripts/options.tsv's labels
-enum class Kind : int {
-  XeLP,       // Iris Xe / UHD (Tiger, Alder, Raptor Lake; DG1)
-  XeLPG,      // Meteor Lake, Arrow Lake-S / U without XMX (the laptop's 125H)
-  XeLPGPlus,  // Arrow Lake-H's Arc 140T / 130T: 8-lane XMX
-  Xe2LPG,     // Lunar Lake's Arc 140V / 130V
-  Xe3LPG,     // Panther Lake's Arc B390 / B370
-  XeHPG,      // Alchemist (A770, A750, A380, A-series Pro)
-  Xe2HPG,     // Battlemage (B580, B570, Pro B50 / B60 / B65 / B70)
-  XeHPC,      // Data Center GPU Max
-  Count
-};
-inline const char* kind_name(Kind k) {
-  switch (k) {
-    case Kind::XeLP: return "igpu-xe-lp";
-    case Kind::XeLPG: return "igpu-xe-lpg";
-    case Kind::XeLPGPlus: return "igpu-140t";
-    case Kind::Xe2LPG: return "igpu-xe2";
-    case Kind::Xe3LPG: return "igpu-xe3";
-    case Kind::XeHPG: return "alchemist";
-    case Kind::Xe2HPG: return "b-series";
-    case Kind::XeHPC: return "xe-hpc";
-    default: return "?";
-  }
-}
 
 // What a product is (design 3.1's helpers): a dense layer's matrix, a stacked or fused gate and up, one MoE part, or
 // one of the f32 / bf16 products, or an encoder's f16 GEMM
