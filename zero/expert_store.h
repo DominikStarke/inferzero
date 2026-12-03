@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -525,6 +526,51 @@ struct ExpertStore {
     return m && m != kPending ? m : nullptr;
   }
 
+  // ---- the tier as the GPU cache's complement (ARC_XTIER_COMP=1, opt-in, issue #133). Without it the tier keeps the
+  // records read first and never replaces one: on a B580 with the 35B (13.75 GiB of experts, a 6.90 GiB cache and a
+  // 6.9 GiB tier) it filled with copies of experts the cache held, and the ones the cache dropped were read from the
+  // SSD again and again (758 GB over 35 requests). With it, xcache.h decides what the tier holds: an expert the cache
+  // drops is copied from its GPU slot into a record (demote), and one the cache takes from the tier leaves it, its
+  // record free for the next (unhook / give_back). The SSD's reads then never enter the tier (read() with keep false,
+  // no reserve()). Records are reused only once nothing still reads them (xcache.h keeps that order), and every
+  // decision is made on the caller's thread at fixed points: run to run the same.
+  bool complement() const { return comp_ && ram_rec_; }
+  void set_complement(bool on) { comp_ = on; }
+  // a record of `rec` bytes for a demotion, not yet in the tier: a free one, else a new one; nullptr: full
+  char* comp_new(uint64_t rec) {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    auto it = comp_free_.find(rec);
+    if (it != comp_free_.end() && !it->second.empty()) {
+      char* p = it->second.back();
+      it->second.pop_back();
+      return p;
+    }
+    return ram_bump(rec);
+  }
+  // record p (of rec bytes) free again: nothing reads or writes it any more
+  void give_back(uint64_t rec, char* p) {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    comp_free_[rec].push_back(p);
+  }
+  // expert e of layer l's record taken out of the tier (the cache holds the expert now): the record, or nullptr
+  char* unhook(int l, int e) {
+    if (!ram_rec_) return nullptr;
+    std::atomic<char*>& slot = ram_rec_[(size_t)l * n_expert + e];
+    char* m = slot.load(std::memory_order_acquire);
+    if (!m || m == kPending) return nullptr;
+    slot.store(nullptr, std::memory_order_release);
+    return m;
+  }
+  // a demoted record of expert e of layer l, copied: in the tier now (false: the key has one already, p is free)
+  bool publish(int l, int e, char* p) {
+    std::atomic<char*>& slot = ram_rec_[(size_t)l * n_expert + e];
+    char* exp = nullptr;
+    if (slot.compare_exchange_strong(exp, p, std::memory_order_acq_rel)) return true;
+    give_back(layers[l].rec, p);
+    return false;
+  }
+  std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0}, comp_evicted{0};
+
   // ---- reads: up to kQD unbuffered reads in flight. dst must be 4 KB aligned (host USM is). set: which of the two
   // sets of read slots (0: the caller's thread, 1: the expert cache's prefetch thread; two threads may read at once).
   // src (out): where the record is now, for the GPU copy: dst, or its place in the RAM tier (to_dst: always dst)
@@ -588,7 +634,14 @@ struct ExpertStore {
   // a new record of `rec` bytes in the tier for `slot` (marked pending), or nullptr: full, or another call has it
   char* ram_take(std::atomic<char*>& slot, uint64_t rec) {
     std::lock_guard<std::mutex> g(ram_mu_);
-    if (slot.load(std::memory_order_relaxed) || ram_used_ + rec > ram_cap_) return nullptr;
+    if (slot.load(std::memory_order_relaxed)) return nullptr;
+    char* r = ram_bump(rec);
+    if (r) slot.store(kPending, std::memory_order_relaxed);
+    return r;
+  }
+  // a new record of `rec` bytes from the tier's pieces (ram_mu_ held), or nullptr: the tier is full
+  char* ram_bump(uint64_t rec) {
+    if (ram_used_ + rec > ram_cap_) return nullptr;
     if (ram_left_ < rec) {  // (pieces of 1 GiB)
       const size_t piece = std::max<size_t>(rec, 1ull << 30);
       char* p = ram_alloc ? ram_alloc(piece) : nullptr;
@@ -598,9 +651,10 @@ struct ExpertStore {
     }
     char* r = ram_next_;
     ram_next_ += rec, ram_left_ -= rec, ram_used_ += rec;
-    slot.store(kPending, std::memory_order_relaxed);
     return r;
   }
+  bool comp_ = false;
+  std::map<uint64_t, std::vector<char*>> comp_free_;  // (record size -> free records, complement mode)
   std::unique_ptr<std::atomic<char*>[]> ram_rec_;  // (layer * n_expert + expert -> its record in RAM, kPending, null)
   // (key -> the record reserve() set aside, until read() claims it: written before the prefetch thread starts, then
   //  only by that thread for its own keys)

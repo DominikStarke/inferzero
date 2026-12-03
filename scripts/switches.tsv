@@ -393,6 +393,7 @@ ARC_XSPLIT	the expert cache and its file	no	docs	registry row
 ARC_XSPLIT_TAB	the expert cache and its file	no	kind	registry row
 ARC_XSPLIT_TP	the expert cache and its file	no	docs	stays hidden: test / log / profile
 ARC_XSTAGE	the expert cache and its file	no	docs	registry row
+ARC_XTIER_COMP	the expert cache and its file	no	docs	decide after the owner's check: the default once a B580 run reads less from the SSD
 ARC_XTMP_DAYS	the expert cache and its file	no	docs	registry row
 ARC_XTRACE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_XVERIFY	tests	no	none	stays hidden: test / log / profile

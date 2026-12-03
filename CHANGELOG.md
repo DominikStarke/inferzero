@@ -2,6 +2,18 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts
+  model whose experts fit in neither the GPU's cache nor the RAM tier kept, in the tier, whatever the SSD read while
+  the tier had room: mostly the same experts the GPU's cache already held, so a miss that left the cache went back to
+  the SSD. With the switch, an expert the cache drops is copied into the tier on the GPU's own command list (no SSD
+  read), an expert the cache takes from the tier leaves it and its record is reused, and the SSD's reads stay out of
+  the tier. A full tier gives the record of the expert it took in longest ago to the next one the cache drops (never
+  a record a copy or the CPU may still read). `ARC_XRAM_FILL=1` is ignored with the switch (a line says so): the
+  cache's own experts never enter the tier. Routing is not touched; answers are the same bit for bit. The expert
+  line at exit counts the experts demoted, reused, evicted and not kept. `bench\xtrace_sim trace --tier 0.3,0.5
+  [--cache 0.5]` compares the policies' SSD reads on a recorded trace (`ARC_XTRACE`), after warm-up and re-reads
+  apart. Off by default until a B580 run shows fewer SSD reads.
+
 - **Fixed: JSON output (`response_format` `json_schema` / `json_object`) broke on indented JSON four levels deep**
   (#132). Whitespace was limited to 8 characters in a row, the line break included, so the model couldn't write a
   new line and 8 spaces of indent. It wrote 7, and in an object that takes any key this could turn into a key
