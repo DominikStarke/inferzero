@@ -18,6 +18,10 @@
   `ARC_HOST_WEIGHTS_GB=N` still decides it by hand. iGPUs are unchanged.
 - **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
   models (the CPU reads the activations there), and says so.
+- **serverz `--ctx auto` says when the room kept for the image / audio encoders moves weights to host memory.** On a
+  card the model nearly fills, that room (1.39 GiB for the 27B's encoders) leaves less of the GPU for the weights, so
+  more of them are read from host memory and text is slower. A line now gives how much more and that `--mmproj -`
+  (no images or audio) keeps them on the GPU. The room itself is kept as it was, so images always work.
 
 - **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
   only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
