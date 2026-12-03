@@ -108,8 +108,10 @@ a step cut short by an exception costs one blocking write later, never a staging
 
 Left:
 - DeepSeek-V4.1's `ds_prepare` writes: not on the laptop to check bit for bit.
-- Flash Next's `ple_sync()` read: kept, since the rollback paths (drafts, a session's restore) change the GPU's PLE
-  history without the host seeing it.
+- ~~Flash Next's `ple_sync()` read~~: done 2026-12-03. The host knows the GPU's PLE token pair after its own writes
+  (a one-token step, a draft's rollback) and after a read (`ple_sync`: a session's restore, a snapshot); anything else
+  that may change it (a reset, a batched pass, a cancelled block, a slot bound) marks it unknown, and the next step
+  reads it back as before. `ARC_PLE_CHECK=1` reads and compares it every step (exit 9 on a difference).
 - ~~Flash Next's last write per token (2 waits)~~: its hc_n-wide embedding row, done the same way (2026-12-03). Flash
   Next's token now has no write waits: 48 routing reads and 2 reads.
 

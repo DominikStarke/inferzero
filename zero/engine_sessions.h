@@ -237,6 +237,7 @@
   // back to p0, the start of the block being processed, then throw Cancelled
   [[noreturn]] void cancel_block(int p0) {
     clFinish(cl_.queue);
+    ple_known_ = false;  // (the conv states, the PLE pair with them, written back below)
     size_t k = 0;
     for (auto& L : layers_)
       if (hp.recurrent(L.il)) {
@@ -833,6 +834,10 @@
   std::vector<cl_mem> ple_views_;
   const GgufTensor* ple_table_ = nullptr;
   int ple_prev_[2] = {-1, -1};
+  // (ple_prev_ known to equal the GPU's pair: set by ple_sync and by the host's own writes of the pair; cleared by
+  //  anything else that may change it (reset, a cancelled block, a batched pass, a slot bound). forward() reads the
+  //  pair back only when false: design-step-waits.md step 2, ARC_PLE_CHECK=1 reads and compares it anyway)
+  bool ple_known_ = false;
   // QSA: indexer rows of the pass, normed / rotated queries, block scores of up to 256 rows, the selection masks
   cl_mem qsa_ixo_ = nullptr, qsa_qx_ = nullptr, qsa_sc_ = nullptr, qsa_mask_ = nullptr;
   int qsa_n_ = 0;

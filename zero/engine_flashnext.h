@@ -147,6 +147,21 @@
                                  nullptr));
     ple_prev_[0] = v[0] - 1;  // (stored + 1: a reset state of zeros reads as "no token")
     ple_prev_[1] = v[1] - 1;
+    ple_known_ = true;
+  }
+  // forward()'s refresh of the token ids before pos: the read only when the host's pair may be stale (ple_known_).
+  // ARC_PLE_CHECK=1 (a test): the read every time, compared with the host's pair; a difference ends the run
+  void ple_refresh() {
+    static const bool check = getenv("ARC_PLE_CHECK") && atoi(getenv("ARC_PLE_CHECK")) != 0;
+    if (!ple_known_) return ple_sync();
+    if (!check) return;
+    const int was[2] = {ple_prev_[0], ple_prev_[1]};
+    ple_sync();
+    if (was[0] != ple_prev_[0] || was[1] != ple_prev_[1]) {
+      LOG_ERR("ARC_PLE_CHECK: the host's PLE token ids (%d, %d) differ from the GPU's (%d, %d) at position %d\n", was[0],
+              was[1], ple_prev_[0], ple_prev_[1], pos);
+      std::exit(9);
+    }
   }
   // n-gram rows of the chunk's tokens (host hash, rows read from the table in the GGUF) into ple_emb_; advances the
   // token history (host and the PLE layer's state). llama.cpp qwen4exp: predecessors that are missing (sequence
@@ -172,6 +187,7 @@
         CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0,
                                       nullptr, nullptr));
       }
+      ple_known_ = false;  // (the slots' pairs went to their records, not to ple_prev_; the next forward reads)
       return;
     }
     ple_rows(tokens, T, ple_prev_[0], ple_prev_[1], 0);
@@ -188,6 +204,7 @@
     else
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
                                     nullptr));
+    ple_known_ = true;  // (the pair just queued is the host's: in order before any later read)
   }
   // the n-gram rows of tokens[0 .. T) after the token ids p0 (just before) and p1 into ple_host_ rows r0 ..
   void ple_rows(const int* tokens, int T, int p0, int p1, int r0) {
@@ -330,6 +347,7 @@
     const int32_t v[2] = {ple_prev_[0] + 1, ple_prev_[1] + 1};
     CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
                                   nullptr));
+    ple_known_ = true;  // (the pair rolled back is the host's own)
   }
   // the mean of the residual streams of rows 0 .. T into hco_ (the DFlash2 features of Flash Next)
   void hc_mean(int T) {
