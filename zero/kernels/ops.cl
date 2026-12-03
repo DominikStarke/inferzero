@@ -1071,4 +1071,17 @@ __kernel void gated_norm_h8r(__global const float* o, __global const float* z, _
 }
 #endif  // H8NORM
 
+// A buffer's 32-bit words zeroed (zfill_w) or copied (wcopy_w), n of them from word offsets: the kernels that stand in
+// for clEnqueueFillBuffer / clEnqueueCopyBuffer inside a step, which cut the immediate list and, for a fill, wait on
+// the host (docs/design-step-waits.md step 1). The same words written: bit for bit. One work-item a word, launched
+// with an explicit local size of 256 (Engine::zero_k / copy_k), bounds-checked, no local memory
+__kernel void zfill_w(__global uint* b, ulong off, ulong n) {
+  const ulong i = get_global_id(0);
+  if (i < n) b[off + i] = 0u;
+}
+__kernel void wcopy_w(__global const uint* s, ulong so, __global uint* d, ulong doff, ulong n) {
+  const ulong i = get_global_id(0);
+  if (i < n) d[doff + i] = s[so + i];
+}
+
 

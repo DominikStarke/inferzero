@@ -2,6 +2,10 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **No host wait in Flash Next's and DeepSeek-V4.1's MoE layers to zero a buffer.** The buffer the experts' outputs
+  are summed into is zeroed by a small kernel instead of a fill that waited for the GPU, 48 waits a Flash Next token
+  fewer. The answers are bit for bit the same.
+
 - **`ARC_LAUNCH_STATS=1 runz <model> --bench-pp 512 --n 64` names each host wait of a generated token.** Under the
   launches line, a table gives per token, by cause, the host's waits, their milliseconds and the segments they end
   (a segment: the kernels between two commands that are not kernels or host waits, what replay records as one list).

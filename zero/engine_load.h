@@ -211,6 +211,33 @@
     const uint32_t zero = 0;
     CL_CHECK(clEnqueueFillBuffer(cl_.queue, b, &zero, 4, 0, bytes, 0, nullptr, nullptr));
   }
+  // Inside a step: the same zeros / the same copy as fill() / clEnqueueCopyBuffer, by a kernel, so the immediate list
+  // is not cut and the host does not wait (docs/design-step-waits.md step 1; bit for bit). Whole 32-bit words in a
+  // buffer's bounds; anything else (none today) through fill() / the copy, which refuse what is out of bounds
+  cl_kernel k_zfill_ = nullptr, k_wcopy_ = nullptr;
+  void zero_k(cl_mem b, size_t bytes, const char* why = nullptr) {
+    if (!b || !bytes) return;  // (a dry load; nothing to zero)
+    if (bytes % 4 || bytes > b->size || !b->absent.empty()) return fill(b, bytes, why);
+    if (!k_zfill_) k_zfill_ = kernel("ops", "", "zfill_w");
+    const cl_ulong off = 0, n = bytes / 4;
+    set_args(k_zfill_, 0, b, off, n);
+    size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
+    run("zfill", k_zfill_, 1, gws, lws);
+  }
+  void copy_k(cl_mem src, size_t src_off, cl_mem dst, size_t dst_off, size_t bytes) {
+    if (!bytes) return;
+    if (!src || !dst || (src_off | dst_off | bytes) % 4 || src_off + bytes > src->size || dst_off + bytes > dst->size ||
+        !src->absent.empty() || !dst->absent.empty() ||
+        (src == dst && src_off < dst_off + bytes && dst_off < src_off + bytes)) {  // (overlap: the copy's own refusal)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, src, dst, src_off, dst_off, bytes, 0, nullptr, nullptr));
+      return;
+    }
+    if (!k_wcopy_) k_wcopy_ = kernel("ops", "", "wcopy_w");
+    const cl_ulong so = src_off / 4, doff = dst_off / 4, n = bytes / 4;
+    set_args(k_wcopy_, 0, src, so, dst, doff, n);
+    size_t gws[1] = {(size_t)(n + 255) / 256 * 256}, lws[1] = {256};
+    run("wcopy", k_wcopy_, 1, gws, lws);
+  }
 
   // Uploads a matrix: raw rows always, plus its prompt-processing form when resident.
   // (view: the raw rows already on the GPU, a sub-buffer of a stacked upload)
