@@ -445,14 +445,16 @@ class AudioQwen3A : public GemmaAudioEncoder {
       return;
     }
     // (16 rows per work-item: 8 (-DVTM=8) was 36 % slower on this encoder's GEMMs, 2026-10-30; no spills either way)
-    cl_kernel k = e_.kernel("ops", "-DVIT -cl-intel-256-GRF-per-thread", "vit_gemm_f16");
-    int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
-    set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
-    const int tiles = M / 16;
-    int wgy = 8;
-    while (tiles % wgy) wgy /= 2;
-    size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {16, (size_t)wgy};
-    e_.run("q3a_gemm", k, 2, g, lw);
+    e_.gemm_body(gemm::OpKind::F16, "q3a_gemm", gemm::Route::VitF16, [&] {  // (the shared layer, zero/gemm/layer.h)
+      cl_kernel k = e_.kernel("ops", "-DVIT -cl-intel-256-GRF-per-thread", "vit_gemm_f16");
+      int ld = lda, K = w.K, lc = ldc, co = c_off, ac = acc ? 1 : 0, mv = n;
+      set_args(k, 0, A, ld, w.w, K, C, lc, co, ac, mv);
+      const int tiles = M / 16;
+      int wgy = 8;
+      while (tiles % wgy) wgy /= 2;
+      size_t g[2] = {(size_t)w.N, (size_t)tiles}, lw[2] = {16, (size_t)wgy};
+      e_.run("q3a_gemm", k, 2, g, lw);
+    });
   }
   void ln(cl_mem x, cl_mem w, cl_mem b, int n, cl_mem out, int E) {
     cl_kernel k = kern("vit_ln");

@@ -30,8 +30,10 @@ struct Catalog {
   {Route::GemvGu, "decode.cl gemv / gemv_v -DGU2"},                                                                    \
   {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v"},                                                                     \
   {Route::ExpertSmall, "decode_moe.cl moe_gateup_q, moe_down_q"},                                                      \
+  {Route::ExpertTile, "moe.cl moe_gateup, moe_down (GSQ experts)"},                                                    \
   {Route::ExpertCpu, "the CPU (zero/xe2/engine_xcpu.h)"},                                                              \
-  {Route::F32, "decode.cl gemv_bf16, gemv_f32; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32"}
+  {Route::F32, "decode.cl gemv_bf16, gemv_f32; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32"},                   \
+  {Route::VitF16, "ops_vit.cl vit_gemm_f16"}
 
 // ---- Xe-LP: Iris Xe / UHD (no XMX, no 256-register mode)
 inline const Entry kXeLP[] = {
