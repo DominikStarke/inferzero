@@ -12,6 +12,10 @@
   address could take that copy for its own, so the CPU computed with the wrong weights. Any run that frees matrices
   and makes new ones could hit it (unloading a model and loading another, gemm_check's test matrices); gemm_check
   showed it, one row 99 % off. The copy now goes with its matrix.
+- **runz on a card the model nearly fills sizes its load as serverz does.** Where its plan would overflow the card's
+  memory (an Arc B580's 27B: 11.43 GiB on an 11.33 GiB card, "does not fit"), a trial load without the GPU finds by
+  how much, and that much more of the weights (plus a 0.25 GiB margin) goes to host memory, said in one line.
+  `ARC_HOST_WEIGHTS_GB=N` still decides it by hand. iGPUs are unchanged.
 - **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
   models (the CPU reads the activations there), and says so.
 

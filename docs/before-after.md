@@ -104,6 +104,12 @@ That property is what every speed change is held to:
     with MoE models, and says so. `gemm_check --chunk N` sets the prompt chunk (the B580 ran at 1,024).
   - Speed and the model's answers: unchanged (gemm_check and runz's scan only; `free_buf`'s erase touches no live
     matrix).
+  - runz's tight plan sized by a dry load (`zero/runz.cpp`, before the load): on a discrete card where plan_tight puts
+    weights in host memory and the load it plans is over the card (`fits_share`), the host share is raised by the
+    overflow and 0.25 GiB (not past the RAM free less 4 GiB at 4 bytes a byte). The B580's 27B (#123): 0.52 GiB in
+    host memory, 11.43 GiB on an 11.33 GiB card, "does not fit"; serverz fitted only with its 1.39 GiB encoder reserve
+    (its room grows by it). Not run on a discrete card yet (the laptop's iGPU skips it): the B580 owner's run, with
+    `ARC_FIT_PARTS=1` asked on #123 to calibrate plan_tight's room itself.
 
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the

@@ -1013,6 +1013,29 @@ static int run_main(int argc, char** argv) {
     const double room = (double)probe.device_mem() - Engine::driver_slack();
     if (probe.w8_resident_bytes() > 0 && probe.device_mem() > 0 && (double)probe.gpu_bytes <= room) eo.w8_budget_gb = 1e9;
   }
+  // (a discrete card the model nearly fills, plan_tight with weights in host memory: the plan's room is an estimate,
+  //  and where the load it gives does not fit the share, more of the weights go to host memory: a dry load, as
+  //  serverz's --ctx auto sizes its load, then the share in host memory raised by the overflow and 0.25 GiB. A B580's
+  //  27B: runz planned 0.52 GiB there and needed 11.43 GiB of an 11.33 GiB card ("does not fit", paging) where serverz
+  //  fitted with its encoders' reserve; #123, 2026-12-03. Not past the RAM free less 4 GiB at ~4 bytes of RAM a byte
+  //  (the raw bytes and the CPU's int8 copy, ARC_HOST_CPU); ARC_HOST_WEIGHTS_GB=N decides it instead)
+  if (!eo.dry && eo.host_weights_gb < 0 && !getenv("ARC_HOST_WEIGHTS_GB")) {
+    EngineOptions e2 = eo;
+    e2.dry = true;
+    Engine probe(model, e2);
+    if (!zrt::integrated() && probe.tight() && probe.host_weight_bytes() > 0 && !probe.fits_share()) {
+      const double GiB = 1073741824.0, over = (double)probe.gpu_bytes - (double)probe.device_mem();
+      const double host = (double)probe.host_weight_bytes() + std::max(0.0, over) + 0.25 * GiB;
+      const double ram = (double)plat::ram_available() - 4.0 * GiB;
+      if (host * 4.0 <= ram) {
+        eo.host_weights_gb = host / GiB;
+        zlog::eprintf("inferzero: the tight plan needs %.2f GiB of GPU memory, over the %.2f GiB card: %.2f GiB of the "
+                      "weights in host memory instead of %.2f (a dry load, as serverz's --ctx auto; ARC_HOST_WEIGHTS_GB=N "
+                      "sets it)\n", probe.gpu_bytes / GiB, probe.device_mem() / GiB, host / GiB,
+                      probe.host_weight_bytes() / GiB);
+      }
+    }
+  }
   Engine eng(model, eo);
   if (const double w8b = eng.w8_resident_bytes(); w8b > 0)
     zlog::eprintf("inferzero: W8 resident for faster prompts: %.2f GiB of %s hold the decoded weights (a speed choice, not "
