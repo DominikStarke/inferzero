@@ -854,6 +854,20 @@ inline void* host_alloc(size_t n) {
   ZE_CHECK(zeMemAllocHost(C(), &hd, n, 4096, &p));
   return p;
 }
+// [p, p + bytes) inside one host USM allocation of this GPU's context (zeMemAllocHost: host_alloc), which its kernels
+// can read through a raw pointer (Engine::copy_from_host_k). Anything else is false: malloc / new, a GPU's or shared
+// allocation, a range past its allocation's end, or a loader without the two calls (ze_min.h, optional).
+// runz --host-usm-check checks it on the driver (the Researcher's review of ze_min.h's type value, 2026-12-03)
+inline bool host_usm(const void* p, size_t bytes) {
+  if (!zeMemGetAllocProperties || !zeMemGetAddressRange) return false;
+  ze_memory_allocation_properties_t pr{};
+  pr.stype = ZE_STYPE_MEMORY_ALLOCATION_PROPERTIES;
+  if (zeMemGetAllocProperties(C(), p, &pr, nullptr) != ZE_RESULT_SUCCESS || pr.type != ZE_MEMORY_TYPE_HOST_) return false;
+  void* base = nullptr;
+  size_t size = 0;
+  if (zeMemGetAddressRange(C(), p, &base, &size) != ZE_RESULT_SUCCESS || !base) return false;
+  return (const uint8_t*)p >= (const uint8_t*)base && (const uint8_t*)p + bytes <= (const uint8_t*)base + size;
+}
 inline char* staging(size_t n) {
   if (n > D().stage_n) {
     // (the new one first, through host_alloc: a split model's shard short of memory throws (oom_throws) and leaves

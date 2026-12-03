@@ -243,21 +243,11 @@
   // read waits first). A raw pointer as the argument: clSetKernelArg passes what is not one of the GPU's buffers as is
   // Only host USM (zeMemAllocHost: zrt::host_alloc) is read so: anything else (malloc / new, a GPU's or shared
   // allocation, a range past its allocation's end) is refused, the appended copy as before, with one warning; a raw
-  // pointer the GPU cannot read would be a device-lost (the Researcher, 2026-12-03). A loader without the two calls:
-  // refused too
-  static bool host_usm(const void* p, size_t bytes) {
-    if (!zeMemGetAllocProperties || !zeMemGetAddressRange) return false;
-    ze_memory_allocation_properties_t pr{};
-    pr.stype = ZE_STYPE_MEMORY_ALLOCATION_PROPERTIES;
-    if (zeMemGetAllocProperties(zrt::C(), p, &pr, nullptr) != ZE_RESULT_SUCCESS || pr.type != ZE_MEMORY_TYPE_HOST_) return false;
-    void* base = nullptr;
-    size_t size = 0;
-    if (zeMemGetAddressRange(zrt::C(), p, &base, &size) != ZE_RESULT_SUCCESS || !base) return false;
-    return (const uint8_t*)p + bytes <= (const uint8_t*)base + size;
-  }
+  // pointer the GPU cannot read would be a device-lost (the Researcher, 2026-12-03); zrt::host_usm, checked on the
+  // driver by runz --host-usm-check
   void copy_from_host_k(const void* src, cl_mem dst, size_t dst_off, size_t bytes) {
     if (!bytes) return;
-    const bool usm = host_usm(src, bytes);
+    const bool usm = zrt::host_usm(src, bytes);
     if (!usm) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true)) LOG_WRN("inferzero: a copy kernel's source is not host USM: the appended copy instead\n");

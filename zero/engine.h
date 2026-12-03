@@ -2154,7 +2154,12 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         for (int t = 0; t < T; ++t)
           if (med[t])
             for (int c = 0; c < hp.hc_n; ++c) std::copy(med[t], med[t] + E, &x_host_[(size_t)t * W + (size_t)c * E]);
-      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * W * 4, x_host_.data(), 0, nullptr, nullptr));
+      // (Flash Next's one-token step: from staging, no round trip, as below (design-step-waits.md step 2). Not
+      //  DeepSeek-V4.1's yet: its ds_prepare writes wait anyway, and it is not on the laptop to check bit for bit)
+      if (T == 1 && !hp.ds41)
+        write_nowait(nw_x_, x_, 0, x_host_.data(), (size_t)Mp * W * 4);
+      else
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * W * 4, x_host_.data(), 0, nullptr, nullptr));
       if (hp.ds41) ds_prepare(tokens, T);
       if (hp.ple_layer >= 0) {
         if (med) {  // (an image's rows: <|image_pad|> in the n-gram hash, as forward_embd)

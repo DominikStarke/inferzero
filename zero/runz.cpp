@@ -622,6 +622,38 @@ static int run_main(int argc, char** argv) {
     else printf("no GPU hang marker (%s)\n", p.c_str());
     return 0;
   }
+  if (argc >= 2 && std::string(argv[1]) == "--host-usm-check") {  // (zrt::host_usm on this driver: no kernel runs)
+    ClRt rt;
+    if (!rt.init()) { zlog::eprintf("error: no GPU\n"); return 1; }
+    const size_t n = 4096;
+    void* h = zrt::host_alloc(n);
+    std::vector<uint8_t> m(n);
+    void* dv = nullptr;
+    ze_device_mem_alloc_desc_t dd{ZE_STYPE_DEVICE_MEM_ALLOC_DESC, nullptr, 0, 0};
+    const bool have_dev = zeMemAllocDevice(zrt::C(), &dd, n, 4096, zrt::D().dev, &dv) == ZE_RESULT_SUCCESS;
+    struct Case { const char* what; bool got, want; };
+    const Case cs[] = {
+        {"host_alloc(4096), the whole of it", zrt::host_usm(h, n), true},
+        {"host_alloc(4096), its last 1024 bytes", zrt::host_usm((uint8_t*)h + n - 1024, 1024), true},
+        {"malloc'd memory (std::vector)", zrt::host_usm(m.data(), n), false},
+        {"host_alloc(4096), 4100 bytes from its start", zrt::host_usm(h, n + 4), false},
+        {"host_alloc(4096), 8 bytes from its last 4", zrt::host_usm((uint8_t*)h + n - 4, 8), false},
+        {"device memory (zeMemAllocDevice)", have_dev && zrt::host_usm(dv, n), false},
+    };
+    int bad = 0;
+    printf("host-usm-check: the loader's zeMemGetAllocProperties %s, zeMemGetAddressRange %s\n",
+           zeMemGetAllocProperties ? "found" : "MISSING", zeMemGetAddressRange ? "found" : "MISSING");
+    for (const Case& c : cs) {
+      printf("  %-46s %-5s (want %s)%s\n", c.what, c.got ? "true" : "false", c.want ? "true" : "false",
+             c.got == c.want ? "" : "  WRONG");
+      bad += c.got != c.want;
+    }
+    if (!have_dev) printf("  (no device allocation made: its case is not a check)\n");
+    if (dv) zrt::mem_free(zrt::C(), dv);
+    zrt::mem_free(zrt::C(), h);
+    printf("host-usm-check: %s\n", bad ? "FAILED" : "passed");
+    return bad ? 1 : 0;
+  }
   const bool help = argc >= 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h");
   if (argc < 2 || help) {
     fprintf(stderr,
@@ -629,6 +661,8 @@ static int run_main(int argc, char** argv) {
             "       runz model.gguf --bench-pp N [--n N] prompt processing of N tokens, then generation speed\n"
             "       runz --clear-hang     delete the GPU hang marker (after a GPU hang, GPU programs refuse to start until the\n"
             "                             computer restarts; docs/gpu-failsafe.md)\n"
+            "       runz --host-usm-check  check that the driver tells host USM from other memory (ARC_XCPU_KCOPY's\n"
+            "                             check: host_alloc true, malloc / device memory / a range past the end false)\n"
             "prompt:\n"
             "  --tokens 1,2,3        token ids               --tokens-file F   token ids from a file (comma separated)\n"
             "  --text-file F         text, tokenized with the model's vocabulary (special tokens such as <|im_start|> parsed)\n"
