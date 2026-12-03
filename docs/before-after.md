@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, the prompt chunk's launch count measured alone, and the MoE combine's zeroing folded into it**
+  (`zero/runz.cpp` `--bench-pp --prof`; `zero/kernels/moe.cl` `moe_combine`'s `z`, `zero/engine_moe.h`).
+  - The measurement: `--bench-pp 512 --n 1 --prof` left the profile on after the prompt, so its table counted the
+    generated token's launches too (and timed that token with an event a kernel). Every chunk count read was the row
+    plus the model's token count: 4B / 9B 964 = 538 + 426, the 27B 2,359 = 1,522 + 837, the 35B 1,864 = 1,232 + 632.
+    The profile now stops after the prompt runs; the rows were right.
+  - Inkling's 48 real extra a chunk: the unfused `ink_mo_` combine of the prompt was zeroed by `zero_k` before
+    `moe_combine` in each of its 48 MoE layer visits. `moe_combine` now takes `z` (bit 1: x read as 0, bit 2: the
+    shared expert's input read as 0) and the zeroing launch is gone: Inkling z 3, Flash Next / DeepSeek-V4.1's block
+    output z 1 (their `zero_k(hco_)` of 2026-12-03 gone too: 48 launches a Flash Next token fewer, outside the budget's
+    models). The sum is the same, 0 + (v + g * 0), whatever the buffer held.
+  - `test_launch_budget` (the laptop): every token and chunk count = its row, 0 over, 0 under; Inkling's chunk 3,776
+    -> **2,341** (the row; 3,776 was 2,341 + 48 + 1,387).
+  - Answers: the 12 golden hashes = the baselines (Flash Next and Inkling included). `moe_combine`: no scratch on
+    ocloc 26.40 mtl-h / dg2-g10 / bmg.
+  - Memory: none.
+
 - **2026-12-03, Inkling's copies gone (step 1's follow-up)** (`zero/kernels/ops_inkling.cl` `ink_conv1k` / `ink_convk`,
   `zero/engine_inkling.h` `ink_conv_push`, `ink_forward`'s loop). Step 1's `wcopy` launches cost the B60 2.8 %: same
   owner, Inkling IQ3_S, tg 38.88 / 38.88 -> 37.78 / 37.82 tok/s, 1,475 -> 1,498 launches a token, the same GPU time.
