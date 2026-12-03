@@ -198,8 +198,10 @@ inline std::atomic<bool> launch_dry{false};
 // (a self-check runs for real under --spill-dry: the checks that run at their path's first use, inside a forward
 //  (xw_check, x16_check, attnx_check, the MoE XMX first use, ...), compare what their kernels wrote; dry, nothing is
 //  written, so the check passes or fails by what the buffers held, and a failed check drops its path for the process:
-//  the scan would record other forms than a real run. At the top of every self-check; the Researcher's review of
-//  fix/kit-fast, 2026-12-03)
+//  the scan would record other forms than a real run. At the top of every self-check that launches; the Researcher's
+//  review of fix/kit-fast, 2026-12-03)
+//  (launch_dry is one flag for the process: right while the spill scan runs on one GPU, one thread. Not for a split
+//  model's shard threads: if runz --gpus ever reaches the scan, the flag and this guard become per device)
 struct LaunchReal {
   bool was;
   LaunchReal() : was(launch_dry.exchange(false)) {}

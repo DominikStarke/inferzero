@@ -35,7 +35,8 @@
 # Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
 # passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
 # the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model.
-# MoE models run their passes: the host reads their routing (runz says so).
+# MoE models run their passes: the host reads their routing (runz says so). On a big one every set takes the full pass
+# time, a minute or more each: not a hang (said on the console).
 # A line a step on the console: where the kit is, the time so far and an estimate of what is left (from the model's
 # size at the start, then from step A's run: a run's time on this card). The file is saved after every step.
 # Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
@@ -591,6 +592,7 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
   $eap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   $si = 0
+  $moeSaid = $false
   foreach ($s in $sets.Keys) {
     $si++
     Write-Host "  [step S, set $si of $($sets.Count): $s]"
@@ -622,6 +624,9 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
       continue
     }
     Add-Line "set $s : $($sum.Groups[1].Value)"
+    # (a MoE model's sets run their passes, a minute or more each on a big one: said once, so it is not taken for a hang)
+    #  (the defaults' run is not dry, so the first dry set's runz line says it)
+    if (-not $moeSaid -and $o -match 'not with a MoE model') { $moeSaid = $true; Write-Host "  (a MoE model: every set runs its passes, a minute or more each on a big model; not a hang)" }
     foreach ($x in [regex]::Matches($o, '(?m)^spill-scan: ((?:not reached|depth pass|passes run).*?)\r?$')) {
       if ($s -eq "defaults" -or $x.Groups[1].Value -notlike "not reached*") { Add-Line "  $($x.Groups[1].Value)" }
     }

@@ -89,9 +89,11 @@ kernel form the process creates, with the driver's own spill and private bytes, 
   are the same; the passes take a fraction of a second instead of up to a minute on a big model (the 27B's chunk of
   4,096 rows). The kit runs the defaults' scan in full and every other set dry. Not with a MoE model: the host reads
   its routing from the GPU (the expert cache's hits, Inkling's per-layer routing, the prompt's expert lists), so its
-  passes run, its experts resident or streamed (runz says so). Checked against the full scan, set by set, on the laptop (125H): the 4B's eight sets and the 27B's defaults and `ARC_H8=0` gave the
-  same forms with the same spill and private bytes, row for row (the 27B's 86 forms: a set's run 55 s, the defaults'
-  101 s, dry 15-16 s); the 35B with its expert cache ran its passes, as it should. The self-checks that run at a
+  passes run, its experts resident or streamed (runz says so). So on a big MoE model every set takes the full pass
+  time, a minute or more each, and step S that many times longer: not a hang (the kit says so on the console).
+  Checked against the full scan, set by set, on the laptop (125H): the 4B's eight sets and the 27B's defaults and
+  `ARC_H8=0` gave the same forms with the same spill and private bytes, row for row (the 27B's 86 forms: a set's run
+  55 s, the defaults' 101 s, dry 15-16 s); the 35B with its expert cache ran its passes, as it should. The self-checks that run at a
   path's first use, inside a pass (`xw_check`, `xw_gu_check`, `x16_check`, `attnx_check`, `gdnx_check`, the MoE XMX
   first use, `xmx_check`, `gemm_self_check`, the H8 checks), run for real even in a dry pass (`zrt::LaunchReal` at
   their top, `zero/clrt.h`): run dry, a check would compare buffers nothing wrote, and a failed check drops its path,
