@@ -110,7 +110,8 @@ Left:
 - DeepSeek-V4.1's `ds_prepare` writes: not on the laptop to check bit for bit.
 - Flash Next's `ple_sync()` read: kept, since the rollback paths (drafts, a session's restore) change the GPU's PLE
   history without the host seeing it.
-- Flash Next's last write per token (2 waits).
+- ~~Flash Next's last write per token (2 waits)~~: its hc_n-wide embedding row, done the same way (2026-12-03). Flash
+  Next's token now has no write waits: 48 routing reads and 2 reads.
 
 ## Step 3: replay's segments
 
