@@ -80,6 +80,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, step 1 of the step-waits design: Inkling's `ink_copy` by a kernel, no cut** (`zero/kernels/ops.cl`
+  `wcopy_w`, `zero/engine_load.h` `copy_k`: the same words as `clEnqueueCopyBuffer`; whole words in bounds and no
+  overlap, else the copy as before, which no call takes today). `wcopy_w`: local size 256, spill 0 / private 0.
+  - Answers: the 12 golden hashes = the baselines; Flash Next with a cold small cache the same on main and the branch.
+  - Inkling 2 Mini UD-IQ4_XS, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token: segments 60 -> 49
+    (`ink_copy`'s 11 cuts gone), launches 1,387 -> 1,410 (23 `wcopy` a token, 0.13 ms of GPU time), host waits 51
+    as before (the routing reads: the laptop has no `ARC_XALL`). tg 10.26 -> 10.93 tok/s, within the laptop's run to run
+    spread today (8.09-10.93 with the same code). On the B-series replay now keeps a step in fewer segments.
+  - Memory: none.
+
 - **2026-12-03, step 1 of the step-waits design: the MoE combine's zeroing by a kernel, no host wait** (`zero/kernels/ops.cl`
   `zfill_w`, `zero/engine_load.h` `zero_k`: the same zero words as `clEnqueueFillBuffer`, which waited on the host;
   `engine_moe.h`: Flash Next's and DeepSeek-V4.1's `hco_`, Inkling's unfused `ink_mo_`; `engine_ds41.h`: `ds_cand_`,
