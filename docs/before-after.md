@@ -128,6 +128,37 @@ That property is what every speed change is held to:
     1,522, the 35B 1,864 against 1,232, Inkling 3,822 against 2,341; the prompt's H8R path since the rows were
     measured): not changed here.
 
+- **2026-12-03, gemm_check's 12 FAIL rows on a B580 (#123): the CPU's one-token GEMV, checked against its own form**
+  (`zero/gemm_check.h`, `zero/engine_load.h` `free_buf`, `tools/gemm_check.cpp` `--chunk`, `zero/runz.cpp`
+  `--spill-dry`).
+  - The cause: gemm_check loads the model without its matrices, so plan_tight's share of the weights in host memory
+    (0.52 GiB on the B580's 27B) was left over, and gemm_check's own case matrices took it. With `ARC_HOST_CPU` (on by
+    default on discrete cards) a one-token GEMV of such a matrix runs on the CPU from its int8 copy (one scale per 32):
+    no kernel, so the kernels column showed only `rmsnorm_quant`, and the reference took the raw rows: 2e-3 - 9e-3, the
+    copy's rounding.
+  - A second bug, found with it: a freed matrix's CPU copy (`host_mat_` / `host_raw_`) stayed keyed by its buffer, and
+    a later buffer at the same address used it: on the laptop one Q3_K row read another matrix's copy (error 0.989).
+    `free_buf` now drops them.
+  - Now: those rows say form "host CPU", kernel "host_cpu_gemv (CPU)", reference "the CPU's int8 copy x int8".
+  - The laptop as the B580 (the 27B, `ARC_GPU_MEM_GB=11.5 ARC_HOST_CPU=1 ARC_H8=1`, `gemm_check --quick --seed 1`):
+
+    | build | ok | not ok | host CPU rows |
+    |---|---|---|---|
+    | main 4bdf3a5f | 1,242 | 41 (one-token rows of Q8_0 / Q4_0 / Q4_1 / Q5_0 / Q5_1, 1e-3 - 1e-2; Q3_K 0.989) | - |
+    | the branch | 1,284 | **0** | 46, errors ~1e-7 |
+    | the branch, no cap (no host memory) | 1,272 | 0 | 0 (as before) |
+
+  - `runz --spill-scan --spill-dry` with weights in host memory runs its passes (the CPU reads the activations), as
+    with MoE models, and says so. `gemm_check --chunk N` sets the prompt chunk (the B580 ran at 1,024).
+  - Speed and the model's answers: unchanged (gemm_check and runz's scan only; `free_buf`'s erase touches no live
+    matrix).
+  - runz's tight plan sized by a dry load (`zero/runz.cpp`, before the load): on a discrete card where plan_tight puts
+    weights in host memory and the load it plans is over the card (`fits_share`), the host share is raised by the
+    overflow and 0.25 GiB (not past the RAM free less 4 GiB at 4 bytes a byte). The B580's 27B (#123): 0.52 GiB in
+    host memory, 11.43 GiB on an 11.33 GiB card, "does not fit"; serverz fitted only with its 1.39 GiB encoder reserve
+    (its room grows by it). Not run on a discrete card yet (the laptop's iGPU skips it): the B580 owner's run, with
+    `ARC_FIT_PARTS=1` asked on #123 to calibrate plan_tight's room itself.
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
   one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.

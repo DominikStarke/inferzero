@@ -7,6 +7,23 @@
   had run two conversations on one shared state. Conversation slots now refuse Inkling 2 for every caller. Answers
   are unchanged.
 
+- **`gemm_check` on a card too small for the model checks the CPU's one-token products against the CPU's own form.**
+  On such a card (an Arc B580 with the 27B), part of the weights live in host memory and the CPU computes their
+  one-token products from an 8-bit copy. gemm_check's own test matrices could land there too, and their rows were
+  checked against the original weights, so 12 rows failed by the copy's rounding. They now say "host CPU" and are
+  checked against that copy. `--chunk N` sets the prompt chunk.
+- **Fixed: a new matrix could be computed with an old one's weights on a card too small for the model.** When a
+  matrix kept in host memory was freed, the CPU's copy of it stayed behind, and a buffer made later at the same
+  address could take that copy for its own, so the CPU computed with the wrong weights. Any run that frees matrices
+  and makes new ones could hit it (unloading a model and loading another, gemm_check's test matrices); gemm_check
+  showed it, one row 99 % off. The copy now goes with its matrix.
+- **runz on a card the model nearly fills sizes its load as serverz does.** Where its plan would overflow the card's
+  memory (an Arc B580's 27B: 11.43 GiB on an 11.33 GiB card, "does not fit"), a trial load without the GPU finds by
+  how much, and that much more of the weights (plus a 0.25 GiB margin) goes to host memory, said in one line.
+  `ARC_HOST_WEIGHTS_GB=N` still decides it by hand. iGPUs are unchanged.
+- **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
+  models (the CPU reads the activations there), and says so.
+
 - **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
   only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
   holds every expert of the Qwen3.6 35B-A3B and of Inkling 2 Mini: the host stops waiting once a layer (41 and 49

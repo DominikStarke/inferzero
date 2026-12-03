@@ -94,6 +94,10 @@
       clReleaseMemObject(v->second);
       v = views_.erase(v);
     }
+    // (and the CPU's copy of a matrix in host memory, zero/xe2/engine_hostcpu.h: a later buffer at the same address
+    //  took it for its own before 2026-12-03, gemm_check's cases freeing and making weights one after another)
+    host_mat_.erase(m);
+    host_raw_.erase(m);
     auto it = std::find(mems_.begin(), mems_.end(), m);
     if (it != mems_.end()) mems_.erase(it);
     gpu_bytes -= std::min<size_t>(gpu_bytes, m->size);
