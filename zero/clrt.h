@@ -188,6 +188,10 @@ struct SpillScanRow {
 };
 inline std::atomic<bool> spill_scan_on{false};
 inline std::atomic<int> spill_scan_phase{0};
+// (runz --spill-scan --spill-dry: the passes' kernels are made, which records their forms, but not run: a form's spill
+//  bytes are the build's, not the run's. Set after the load, whose self-checks need their results. Every launch's sizes
+//  are still checked; a null event is what clWaitForEvents / clReleaseEvent already take)
+inline std::atomic<bool> launch_dry{false};
 inline std::mutex spill_scan_mu;
 inline std::vector<SpillScanRow> spill_scan_rows;
 inline void spill_scan_note(const char* name, const std::string& opts, uint32_t priv, uint32_t spill) {
@@ -1362,6 +1366,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
             k->name.c_str(), gs[0], gs[1], gs[2], ls[0], ls[1], ls[2]);
     return -54;  // (CL_INVALID_WORK_GROUP_SIZE)
   }
+  if (zrt::launch_dry.load(std::memory_order_relaxed)) return CL_SUCCESS;  // (runz --spill-dry: made, not run)
   zrt::last_k = k;
   gpufail::last_kernel.store(k->name.c_str(), std::memory_order_relaxed);  // (the failsafe's messages)
   for (int d = 0; d < 3; ++d) zrt::last_gs[d] = gs[d], zrt::last_ls[d] = ls[d];

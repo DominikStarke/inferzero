@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-03 (unreleased): the contributor kit, faster and resumable
+
+- **The spill scan covers every switch set in minutes.** The kit's step S runs the defaults' scan in full and every
+  other set with `runz --spill-scan --spill-dry`: after the load, the passes' kernels are made but not run. Each form is
+  recorded when its kernel is made, with the driver's spill bytes, so the forms and their spill numbers are the same
+  as the full scan's (docs/spills.md has the check); a set costs a load instead of a minute of passes on a big model.
+  Models with streamed experts still run their passes, and runz says so.
+- **Only the switch sets that apply to the model are scanned.** The kit picks them with the launcher's rules (the
+  model's words, which runz now prints as `model words: ...`, the GPU kind, one GPU, an option's needs) and lists each
+  set it left out with the reason.
+- **A step that hangs ends after 10 minutes** (`-StepLimit` / `--step-limit`, default 600 s; it was 30 minutes). The
+  runs at depth keep their own limits.
+- **A stopped kit picks up where it stopped.** Run it again on the same release: the newest unfinished kit file in the
+  folder keeps its finished steps and only the others run (a step that failed runs again). `-NoResume` /
+  `--no-resume` starts a new file. The file is saved after every step.
+- **Progress and `-Only`.** A line per step shows where the kit is, the time so far and an estimate of what is left.
+  `-Only S,E` / `--only S,E` runs just those steps (A, P, S, E, G, F, D).
+- **No more spill-scan rows cut by other output.** `gpu_guard.ps1` copies only whole lines while a program runs, and
+  runz writes each scan row at once; a load message could land inside a row and the kit lost that kernel form.
+
 ## 2026-12-03 (unreleased): the shared GEMM layer, Phase 1 begins
 
 - **The shared GEMM layer's interface, behind `ARC_GEMM_SHARED=1` (off by default).** `zero/gemm/` holds the

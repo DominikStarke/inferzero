@@ -78,9 +78,20 @@ kernel form the process creates, with the driver's own spill and private bytes, 
   passes, not a build-only path, so each form is the one the engine picks; what it could not reach is named ("not
   reached: ...");
 - the switches read once a process are a run each: the kit's step S (`bench/contrib_kit`) runs the scan once for the
-  defaults, each env option of `scripts/options.tsv` that applies to the PC's kind (as the launcher reads it) at its
-  other value, and `scripts/best-setups.tsv`'s rows for that kind (18 runs on a 125H); with `-Full` / `--full` also the
-  tuner's forms (`bench/gpu_sweep`'s lists, ~185 runs: for fitting kernels, not a merge gate);
+  defaults, each env option of `scripts/options.tsv` that applies to this model and PC at its other value, and
+  `scripts/best-setups.tsv`'s rows for that kind; with `-Full` / `--full` also the tuner's forms (`bench/gpu_sweep`'s
+  lists, ~185 runs: for fitting kernels, not a merge gate). Which options apply is the launcher's rule
+  (`scripts/launcher-switches.ps1`, `Get-SwReason`): the model's words that runz prints ("model words: dense mtp h8",
+  as `serverz --list-models` gives them), the PC's kind, one GPU, an option's `needs:` / `not:` by the defaults. Each
+  set left out is named with its reason (the 125H's 4B: 8 sets, 13 left out);
+- `--spill-dry` (2026-12-03): after the load, which runs as always (its self-checks need their results), the passes'
+  kernels are made but not run. A form is recorded when its kernel is made, with the build's spill bytes, so the forms
+  are the same; the passes take a fraction of a second instead of up to a minute on a big model (the 27B's chunk of
+  4,096 rows). The kit runs the defaults' scan in full and every other set dry. Not with streamed experts: the host
+  reads their routing from the GPU to pick the expert cache's hits, so those passes run (runz says so). Checked against
+  the full scan, set by set, on the laptop (125H): the 4B's eight sets and the 27B's defaults and `ARC_H8=0` gave the
+  same forms with the same spill and private bytes, row for row (the 27B's 86 forms: a set's run 55 s, the defaults'
+  101 s, dry 15-16 s); the 35B with its expert cache ran its passes, as it should;
 - the laptop's own forms are a budget, `tests/spill_budget.txt` with `tests/test_spill_budget.ps1` (in `run_tests`): a
   new spilling form, or one that spills more, fails; one that spills less or no more is lowered or removed in the same
   commit. Its rows are this table's laptop rows;

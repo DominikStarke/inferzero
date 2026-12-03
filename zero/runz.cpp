@@ -674,7 +674,9 @@ static int run_main(int argc, char** argv) {
             "                        GPU, each with the driver's spill bytes and its build options, worst first, and\n"
             "                        what it could not reach; no text made, exit 0 (docs/spills.md). The memory plan\n"
             "                        leaves out the depth pass and the second slot where they do not fit (said);\n"
-            "                        --spill-no-batch leaves the second slot out\n"
+            "                        --spill-no-batch leaves the second slot out; --spill-dry: the passes' kernels made\n"
+            "                        (their forms recorded) but not run, seconds instead of a minute on a big model;\n"
+            "                        not with streamed experts, whose routing the host reads (said, the passes run)\n"
             "  --slots-check        two conversations (the prompt's halves) alone, then held at once in slots 0 and 1\n"
             "                        with their steps interleaved and batched: every logit must be bit for bit the same\n"
             "  --bench-batch N       time of a batched decoding step over 1..N slots against one slot alone; with --gpus,\n"
@@ -739,6 +741,7 @@ static int run_main(int argc, char** argv) {
   bool spill_scan = false;      // (--spill-scan: every kernel form a load and short passes create, with its spill bytes)
   int spill_depth = 20000;      // (--spill-depth N: the scan's passes at position N too, the forms past 16K; 0: none)
   bool spill_batch = true;      // (--spill-no-batch: the scan without its second slot and batched pass)
+  bool spill_dry = false;       // (--spill-dry: the passes' kernels made, not run; zrt::launch_dry)
   std::string dump_logits;  // every generation step's logits (f32), to compare two builds / settings bitwise
   for (int i = 2; i < argc; ++i) {
     std::string a = argv[i];
@@ -799,6 +802,7 @@ static int run_main(int argc, char** argv) {
     else if (a == "--spill-scan") spill_scan = true;
     else if (a == "--spill-depth") spill_depth = std::max(0, atoi(next()));
     else if (a == "--spill-no-batch") spill_batch = false;  // (the kit's retry after a scan that did not load)
+    else if (a == "--spill-dry") spill_dry = true;
     else if (a == "--kl-decode") kl_decode = true;  // with --kl-ref of every position: feed the prompt token by token
     else if (a == "--perplexity") ppl_file = next();
     else if (a == "--ppl-dump") ppl_dump = next();
@@ -1021,6 +1025,14 @@ static int run_main(int argc, char** argv) {
   // bench/contrib_kit's step S runs this once per set
   if (spill_scan) {
     zrt::spill_scan_phase = 1;
+    // (--spill-dry: from here on kernels are made, not run. The load above ran as always: its self-checks read their
+    //  results. Streamed experts: the host reads the routing to pick the cache's hits, so their passes run)
+    const bool dry = spill_dry && !eng.expert_cache();
+    if (spill_dry && !dry) printf("spill-scan: passes run (--spill-dry: not with streamed experts, the host reads their routing)\n");
+    if (dry) {
+      zrt::sync();  // (the load's last work done first)
+      zrt::launch_dry = true;
+    }
     const int vmax = (int)std::min<size_t>(VK, 50000);
     auto ids = [&](int T) {
       std::vector<int> t(T);
@@ -1077,7 +1089,7 @@ static int run_main(int argc, char** argv) {
         const std::vector<float>& lg = eng.forward(&tok, 1);
         size_t bad = 0;
         for (size_t i = 0; i < std::min(lg.size(), VK); ++i) bad += !std::isfinite(lg[i]);
-        if (bad) printf("spill-scan: depth pass: non-finite values (%zu of the last token's %zu logits)\n", bad, std::min(lg.size(), VK));
+        if (bad && !dry) printf("spill-scan: depth pass: non-finite values (%zu of the last token's %zu logits)\n", bad, std::min(lg.size(), VK));
       } catch (const std::exception& e) {
         not_reached.push_back("position " + std::to_string(spill_depth) + " (" + e.what() + ")");
       }
@@ -1095,15 +1107,20 @@ static int run_main(int argc, char** argv) {
       return a.spill != b.spill ? a.spill > b.spill : a.name < b.name;
     });
     int nspill = 0;
+    // (a row a write: to a pipe or a file stdout goes in blocks that can end inside a row, and the kit reads stdout and
+    //  stderr merged (gpu_guard, 2>&1), so a message between the two halves cut the row and lost its form)
+    fflush(stdout);
     for (const zrt::SpillScanRow& r : rows) {
       nspill += r.spill > 0;
       printf("spill-scan: %s | spill %u | private %u | %s | %s\n", r.name.c_str(), r.spill, r.priv,
              r.phase ? "forward" : "load", r.opts.c_str());
+      fflush(stdout);
     }
     printf("spill-scan: %zu kernel forms (chunk %d; passes of", rows.size(), eng.max_chunk);
     for (int T : Ts)
       if (T <= eng.max_chunk && T + 2 <= eng.ctx) printf(" %d", T);
-    printf(" rows%s%s%s, %.1f s): %d of them spill\n", eng.has_mtp ? ", drafting" : "",
+    zrt::launch_dry = false;
+    printf(" rows%s%s%s%s, %.1f s): %d of them spill\n", dry ? ", not run (--spill-dry)" : "", eng.has_mtp ? ", drafting" : "",
            scan_slots && eng.batch_ok() ? ", 2 slots batched" : "", spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx
                ? (", from position " + std::to_string(spill_depth)).c_str() : "", s, nspill);
     for (const std::string& n : not_reached) printf("spill-scan: not reached: %s\n", n.c_str());

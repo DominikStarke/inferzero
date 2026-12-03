@@ -11,10 +11,22 @@
 #   F  what --ctx auto picks and the GPU memory the server reports for it;
 #   E at depth (--depth): generation after long prompts, the prompt's speed at their length.
 #   bash bench/contrib_kit.sh --model <a.gguf>[,<b.gguf>] [--device N] [--out <file>] [--quick] [--depth] [--full]
-#       [--step-limit S] [--self-test]
+#       [--step-limit S] [--only A,P,S,E,G,F,D] [--no-resume] [--self-test]
 # --device N: which GPU (ZE_AFFINITY_MASK). --quick: one speed run each instead of two. Measured on a Core Ultra 5
 # 125H (Windows): the 4B with --quick 282 s in all, step S about 1.5 minutes of it (18 sets); more for larger models
 # (one load a set).
+# Step S runs the defaults' scan in full (its passes run, the depth pass too) and every other set with --spill-dry: the
+# passes' kernels are made, which records each form and its spill bytes, but not run (the same forms, measured against
+# the full scan on a 125H: docs/spills.md), so a set costs a load, not a minute of passes on a big model. Streamed
+# experts (the expert cache) run their passes: the host reads their routing (runz says so).
+# A line a step on the console: where the kit is, the time so far and an estimate of what is left (from the model's
+# size at the start, then from step A's run: a run's time on this card). The file is written as the kit goes.
+# Resume: a kit run that did not finish (stopped, an error, the PC off) is taken up by the next one on the same release
+# and commit: the newest unfinished inferzero-kit-*.txt in this folder (or --out's file) keeps its finished steps, and
+# only the others run, below them. A step that failed (an exit code, a scan that failed, a server that never listened)
+# runs again. --no-resume: a new file whatever is there.
+# --only A,P,S,E,G,F,D: those steps only (D: the depth runs, as --depth). S needs step A's lines and D needs F's
+# context: when no earlier run of this file has them, A or F runs too (said).
 # --full: step S also over the tuner's forms (bench/gpu_sweep.sh's lists, one value a run): for fitting kernels, many
 # more runs (an hour or more a model).
 # --depth: after F, a prompt of 4,096, 32,768 and 131,072 tokens and the model's limit (the context --ctx auto chose in
@@ -36,7 +48,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNZ="$ROOT/bin/runz" SERVERZ="$ROOT/bin/serverz" GUARD="$ROOT/bench/gpu_guard.sh"
-MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0 STEP_LIMIT=600
+MODELS="" DEVICE="" OUT="" QUICK=0 DEPTH=0 FULL=0 SELFTEST=0 STEP_LIMIT=600 ONLY="" NO_RESUME=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODELS="${MODELS:+$MODELS,}$2"; shift 2;;
@@ -46,10 +58,17 @@ while [ $# -gt 0 ]; do
     --depth) DEPTH=1; shift;;
     --full) FULL=1; shift;;
     --step-limit) STEP_LIMIT=$2; shift 2;;
+    --only) ONLY="$ONLY $(printf '%s' "$2" | tr 'a-z,' 'A-Z ')"; shift 2;;
+    --no-resume) NO_RESUME=1; shift;;
     --self-test) SELFTEST=1; shift;;
-    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--step-limit S] [--self-test])" >&2; exit 1;;
+    *) echo "unknown option: $1 (--model a.gguf[,b.gguf] [--device N] [--out F] [--quick] [--depth] [--full] [--step-limit S] [--only A,P,S,E,G,F,D] [--no-resume] [--self-test])" >&2; exit 1;;
   esac
 done
+for x in $ONLY; do case "$x" in A|P|S|E|G|F|D) ;; *) echo "--only takes the steps A, P, S, E, G, F and D (not $x)" >&2; exit 1;; esac; done
+ONLY=$(printf '%s' "$ONLY" | xargs)
+[ -n "$ONLY" ] && ONLY=" $ONLY "
+case "$ONLY" in *" D "*) DEPTH=1; QUICK=0;; esac
+OUT_GIVEN=$OUT
 TMP=$(mktemp -d)
 GPID="" DONE=0 STOPPED_BY=""
 # (on any exit: the server this kit started, if it still runs, and the temporary folder; a file the kit began but did
@@ -123,6 +142,58 @@ hide() { LC_ALL=C sed -E -f "$HIDE_SED"; }
 #  fragment of output in front of one)
 dropped() { case "$1" in *"gpu_guard: "*) return 0;; esac; return 1; }
 
+# Resume (as the .ps1's Read-KitFile): an earlier kit file of the same release that did not finish. Writes DIR/kept.txt
+# (its header and, per model, the steps that finished, as written), DIR/done.tsv (model file, title, the section's file
+# DIR/s<N>.txt) and prints "ok", or why not ("another release", "finished"). A step is not kept when it failed (a run's
+# "(exit code N)" line, the proof's "not made (exit code N)", gemm_check's, a set whose scan and its retry failed, the
+# memory step's server) or may have been the one running when the kit stopped (the last before "the kit ended here",
+# and the file's last step: this script writes as it goes, so a kill -9 leaves that step cut short and unsaid)
+read_kit() {  # FILE RELEASE_LINE DIR
+  mkdir -p "$3"
+  LC_ALL=C awk -v rel="$2" -v dir="$3" '
+    { L[NR] = $0; sub(/\r$/, "", L[NR]) }
+    L[NR] == rel { okrel = 1 }
+    L[NR] ~ /^# end: the kit finished/ { fin = 1 }
+    function trim(s) { sub(/\n+$/, "", s); return s }
+    END {
+      if (!okrel) { print "another release"; exit }
+      if (fin) { print "finished"; exit }
+      mf = ""; ns = 0; cur = 0; head = ""
+      for (i = 1; i <= NR; i++) {
+        l = L[i]
+        if (l ~ /^# model: .* \([0-9.]+ GB\)/) { mf = l; sub(/^# model: /, "", mf); sub(/ \([0-9.]+ GB\).*$/, "", mf); ml = l; cur = 0; continue }
+        if (l ~ /^# the kit ended here/) { if (cur) cut[cur] = 1; cur = 0; continue }
+        if (l ~ /^# resumed /) continue
+        if (l ~ /^## / && mf != "") { cur = ++ns; smf[cur] = mf; sml[cur] = ml; st[cur] = substr(l, 4); body[cur] = l; bad[cur] = 0; continue }
+        if (cur) {
+          body[cur] = body[cur] "\n" l
+          if (l ~ /^\(exit code [0-9]+\)$/ || l ~ /not made \(exit code [0-9]+\)/ || l ~ /\(gemm_check exit code/ ||
+              l ~ /^set .* : the scan failed \(exit code [0-9]+\)$/ || l ~ /\(the server ended before listening/ || l ~ /\(no "listening on"/) bad[cur] = 1
+        } else if (mf == "") head = head l "\n"
+      }
+      if (ns) cut[ns] = 1  # (the file'\''s last step runs again in any case: a kill -9 leaves it cut short, unsaid)
+      kept = dir "/kept.txt"; idx = dir "/done.tsv"
+      printf "%s\n", trim(head) > kept
+      printf "" > idx
+      last = ""
+      for (k = 1; k <= ns; k++) {
+        if (cut[k] || bad[k]) continue
+        if (sml[k] != last) { printf "\n%s\n", sml[k] > kept; last = sml[k] }
+        b = trim(body[k])
+        printf "\n%s\n", b > kept
+        f = dir "/s" k ".txt"
+        printf "%s\n", b > f
+        close(f)
+        printf "%s\t%s\t%s\n", smf[k], st[k], f > idx
+      }
+      print "ok"
+    }' "$1"
+}
+kit_done() {  # DIR MODEL_FILE KEY: the kept section's file of that model whose title starts with KEY ("": none)
+  [ -f "$1/done.tsv" ] || return 0
+  awk -F'\t' -v mf="$2" -v k="$3" '$1 == mf && index($2, k) == 1 { print $3; exit }' "$1/done.tsv"
+}
+
 if [ $SELFTEST = 1 ]; then
   HIDE_SED="$TMP/self.sed"
   E=$'\xc3\xa9' EU=$'\xc3\x89'  # (é, É)
@@ -166,6 +237,25 @@ if [ $SELFTEST = 1 ]; then
     if [ "$ns" = "$cs" ] && [ "$nk" = "$ck" ]; then echo "ok    step S's sets, $cn ($cw): $ns sets, $nk skipped"
     else bad=$((bad + 1)); echo "WRONG step S's sets, $cn ($cw): $ns sets, $nk skipped (expected $cs, $ck)"; fi
   done
+  # (resume, as the .ps1's case: a file stopped in its second model's step E keeps A and S of the first model, A and
+  #  the recovered S of the second; not P (exit code), not the E it stopped in; another release or a finished file not)
+  kf="$TMP/kit-sample.txt"
+  printf '%s\n' "# inferzero contributor kit, 2026-12-03 08:00" "release: 2026.12.03.01, commit abc1234" "step limit: 600 s" "" \
+    "# model: a.gguf (2.5 GB)" "" "## A. kernels (ARC_GEMM_PLAN=1)" "model words: dense h8" "" "## P. proof: the golden" \
+    "logits base: not made (exit code 1)" "(exit code 1)" "" "## S. spill scan (runz; 8 sets)" "set defaults : 61 kernel forms" \
+    "" "# model: b.gguf (15.1 GB)" "" "## A. kernels (ARC_GEMM_PLAN=1)" "loaded: 64 layers" "" \
+    "## S. spill scan (runz; 3 sets)" "set ARC_H8=0 : the scan failed (exit code 1); again without the depth pass" "set ARC_H8=0 : 48 kernel forms" "" \
+    "## E. speed, prompt 512 + generation 128 (run 1)" "pp512 run 0" "" "# the kit ended here, not finished (stopped or an error)" > "$kf"
+  st=$(read_kit "$kf" "release: 2026.12.03.01, commit abc1234" "$TMP/rk")
+  got=$(cut -f1,2 "$TMP/rk/done.tsv" | tr '\t\n' '|~')
+  want="a.gguf|A. kernels (ARC_GEMM_PLAN=1)~a.gguf|S. spill scan (runz; 8 sets)~b.gguf|A. kernels (ARC_GEMM_PLAN=1)~b.gguf|S. spill scan (runz; 3 sets)~"
+  okr=0
+  if [ "$st" = ok ] && [ "$got" = "$want" ] && [ -n "$(kit_done "$TMP/rk" a.gguf "S. spill scan")" ] && [ -z "$(kit_done "$TMP/rk" a.gguf "P. proof")" ] &&
+     grep -q '^# model: b\.gguf' "$TMP/rk/kept.txt" && ! grep -q 'not made\|pp512\|ended here' "$TMP/rk/kept.txt" &&
+     grep -q '^model words: dense h8$' "$(kit_done "$TMP/rk" a.gguf "A. kernels")" &&
+     [ "$(read_kit "$kf" "release: 2026.12.04.01" "$TMP/rk2")" = "another release" ] &&
+     { cat "$kf"; echo "# end: the kit finished, x"; } > "$kf.2" && [ "$(read_kit "$kf.2" "release: 2026.12.03.01, commit abc1234" "$TMP/rk3")" = finished ]; then okr=1; fi
+  if [ $okr = 1 ]; then echo "ok    resume: kept $(printf '%s' "${got%\~}" | sed 's/~/, /g')"; else bad=$((bad + 1)); echo "WRONG resume: $st, kept $got"; fi
   if [ $bad = 0 ]; then echo "self-test: all ok"; else echo "self-test: $bad WRONG"; exit 1; fi
   exit 0
 fi
@@ -182,13 +272,33 @@ BUSY=$(pgrep -l -x 'runz|serverz|attn_bench|xw_peak|gpu_bench|ref_forward|gemm_c
 if [ -n "$BUSY" ]; then echo "Another GPU job runs: $BUSY. Close it (a server of yours too) and start the kit again." >&2; exit 2; fi
 [ -n "$OUT" ] || OUT="$PWD/inferzero-kit-$(date '+%Y%m%d-%H%M').txt"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac  # (where it was started, before the cd below)
-: > "$OUT"
 HIDE_SED="$TMP/hide.sed"
 MDIRS="" MFILES=""
 for m in "${MODEL_LIST[@]}"; do MDIRS="$MDIRS;$(cd "$(dirname "$m")" && pwd)"; MFILES="$MFILES;$(basename "$m")"; done
 TEMPS="${TMPDIR:-}"; [ -d /tmp ] && TEMPS="$TEMPS;/tmp"; [ -d /var/tmp ] && TEMPS="$TEMPS;/var/tmp"
 HOSTS="$(hostname 2>/dev/null || uname -n);$(hostname -f 2>/dev/null)"
 build_hide "$HIDE_SED" "$MDIRS" "$ROOT" "$TEMPS" "${HOME:-}" "${USER:-$(id -un 2>/dev/null)}" "$HOSTS" "$MFILES"
+REL="(not a package)"
+[ -f "$ROOT/bin/PREBUILT.txt" ] && REL=$(head -1 "$ROOT/bin/PREBUILT.txt")
+COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)
+REL_LINE=$(printf '%s\n' "release: $REL${COMMIT:+, commit $COMMIT}" | hide)
+# resume: --out's file, or the newest kit file in this folder, when it is this release's and did not finish
+RK="$TMP/resume" RESUME=0
+if [ $NO_RESUME = 0 ]; then
+  if [ -n "$OUT_GIVEN" ]; then cand=""; [ -f "$OUT" ] && cand="$OUT"
+  else cand=$(ls -t "$PWD"/inferzero-kit-*.txt 2>/dev/null | head -1); fi
+  if [ -n "$cand" ]; then
+    st=$(read_kit "$cand" "$REL_LINE" "$RK")
+    if [ "$st" = ok ]; then RESUME=1; OUT="$cand"
+    elif [ -n "$OUT_GIVEN" ]; then echo "Not resumed from $(basename "$cand"): $st; a new file."; fi
+  fi
+fi
+if [ $RESUME = 1 ]; then
+  cp "$RK/kept.txt" "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+  echo "Resumed: $OUT keeps $(grep -c . "$RK/done.tsv") finished step(s) of an earlier run of this release; the others run now (--no-resume: a new file)."
+else
+  : > "$OUT"
+fi
 # (runz, serverz and gemm_check read their kernels from zero/kernels under the folder they start in: started from
 #  elsewhere, every run failed with "cannot open zero/kernels/gemm.cl")
 cd "$ROOT" || { echo "cannot enter $ROOT" >&2; exit 1; }
@@ -408,10 +518,15 @@ spill_scan() {  # MODEL
     [ -n "$name" ] && add "skipped: $name ($why)"
   done <<< "$skips"
   : > "$forms"
+  local si=0 sa2
   while IFS=$'\t' read -r name envs; do
     [ -n "$name" ] || continue
-    # (the depth pass, the forms past 16K, with the defaults only: a switch set's run is the load and the short passes)
-    if [ "$name" = defaults ]; then sa=(--spill-scan); else sa=(--spill-scan --spill-depth 0); fi
+    si=$((si + 1))
+    echo "  [step S, set $si of $n: $name]"
+    # (the depth pass, the forms past 16K, with the defaults only: a switch set's run is the load and the short passes.
+    #  The other sets --spill-dry: their passes' kernels made, not run)
+    if [ "$name" = defaults ]; then sa=(--spill-scan); sa2=(--spill-scan --spill-depth 0 --spill-no-batch)
+    else sa=(--spill-scan --spill-depth 0 --spill-dry); sa2=(--spill-scan --spill-depth 0 --spill-no-batch --spill-dry); fi
     if [ "$envs" = - ]; then
       o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa[@]}" 2>&1); code=$?
     else
@@ -425,10 +540,10 @@ spill_scan() {  # MODEL
       add "set $name : the scan failed (exit code $code); again without the depth pass and the second slot"
       while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | grep -v '^[[:space:]]*$' | tail -4)
       if [ "$envs" = - ]; then
-        o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+        o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa2[@]}" 2>&1); code=$?
       else
         # shellcheck disable=SC2086
-        o=$(env $envs bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" --spill-scan --spill-depth 0 --spill-no-batch 2>&1); code=$?
+        o=$(env $envs bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa2[@]}" 2>&1); code=$?
       fi
       sum=$(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([0-9]+ kernel forms .*)$/\1/p' | head -1)
       [ $code -eq 0 ] && [ -n "$sum" ] && add "set $name : depth pass / batched slots not reached: memory (the first run failed)"
@@ -440,8 +555,8 @@ spill_scan() {  # MODEL
     fi
     add "set $name : $sum"
     while IFS= read -r l; do
-      { [ "$name" = defaults ] || [[ "$l" == "depth pass"* ]]; } && add "  $l"
-    done < <(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ((not reached|depth pass): .*)$/\1/p')
+      { [ "$name" = defaults ] || [[ "$l" != "not reached"* ]]; } && add "  $l"
+    done < <(printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ((not reached|depth pass|passes run).*)$/\1/p')
     # (kernel, spill, private, options, set)
     printf '%s\n' "$o" | sed -n -E 's/^spill-scan: ([^ ]+) \| spill ([0-9]+) \| private ([0-9]+) \| [a-z]+ \| (.*)$/\1\t\2\t\3\t\4/p' |
       awk -F'\t' -v s="$name" '{ sub(/[ \r]+$/, "", $4); print $1 "\t" $2 "\t" $3 "\t" $4 "\t" s }' >> "$forms"
@@ -462,9 +577,33 @@ spill_scan() {  # MODEL
 }
 
 echo "The kit starts a server of its own for its memory step and stops only that one."
-REL="(not a package)"
-[ -f "$ROOT/bin/PREBUILT.txt" ] && REL=$(head -1 "$ROOT/bin/PREBUILT.txt")
-COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)
+# progress: a line a step, the time so far and an estimate of the rest (a run: from the model's size at first, a load
+# at ~1 GB/s and 15 s of passes, then step A's own time)
+gib() { awk -v b="$(stat -L -c %s "$1")" 'BEGIN {printf "%.2f", b / 1073741824}'; }
+declare -A RUN_SEC
+RUNS_LEFT=0 STEP_NO=0 STEP_ALL=0
+for m in "${MODEL_LIST[@]}"; do
+  RUN_SEC[$m]=$(awk -v g="$(gib "$m")" 'BEGIN {printf "%d", 15 + g}')
+  # (A 1, P 3 (two runs and gemm_check), S about 10 sets, E 2 or 4, G 3, F 2 (a server's load), D 4)
+  RUNS_LEFT=$((RUNS_LEFT + 1 + 3 + 10 + (QUICK ? 2 : 4) + 3 + 2 + (DEPTH && !QUICK ? 4 : 0)))
+  STEP_ALL=$((STEP_ALL + 3 + (QUICK ? 2 : 4) + 3 + 1 + (DEPTH && !QUICK ? 4 : 0)))
+done
+span() { if [ "$1" -lt 90 ]; then printf '%d s' "$1"; else printf '%d min' $(($1 / 60)); fi; }
+kit_step() {  # MODEL LETTER KEY [RUNS]: whether to run the step (--only, a resumed file's finished step); its line
+  local m="$1" letter="$2" key="$3" runs="${4:-1}" tag
+  STEP_NO=$((STEP_NO + 1))
+  RUNS_LEFT=$((RUNS_LEFT > runs ? RUNS_LEFT - runs : 0))
+  tag="[kit $STEP_NO/$STEP_ALL, $(span $SECONDS)]"
+  if [ -n "$ONLY" ]; then case "$ONLY" in *" $letter "*) ;; *) return 1;; esac; fi
+  if [ $RESUME = 1 ] && [ -n "$(kit_done "$RK" "$(basename "$m")" "$key")" ]; then echo "$tag $key : in the file already, kept"; return 1; fi
+  local rs="${RUN_SEC[$m]}"  # (read first: a path as a subscript inside $(( )) is evaluated as arithmetic)
+  echo "$tag $key (about $(span $(((RUNS_LEFT + runs) * rs))) left)"
+  return 0
+}
+if [ $RESUME = 1 ]; then
+  add ""
+  add "# resumed $(date '+%Y-%m-%d %H:%M'): the steps above kept (this release's run that did not finish); the others run below${ONLY:+, only steps$(printf '%s' "$ONLY" | sed 's/ *$//')}"
+else
 add "# inferzero contributor kit, $(date '+%Y-%m-%d %H:%M')"
 add "release: $REL${COMMIT:+, commit $COMMIT}"
 add "OS: $(uname -sr)"
@@ -480,32 +619,64 @@ if [ -n "$DEVICE" ]; then add "device: ZE_AFFINITY_MASK=$DEVICE"; else add "devi
 add "switches cleared for the runs: ${CLEARED:--}"
 add "step limit: $STEP_LIMIT s (a run longer is taken for a hang and stopped; the depth runs have their own)"
 [ -n "$RTVARS" ] && add "warning: driver / runtime variables set (kept for the runs): $RTVARS"
+[ -n "$ONLY" ] && add "steps: only$(printf '%s' "$ONLY" | sed 's/ *$//') (--only)"
+fi
+rs0="${RUN_SEC[${MODEL_LIST[0]}]}"
+echo "[kit] $STEP_ALL steps; about $(span $((RUNS_LEFT * rs0))) by the model's size (refined after step A from its run)"
 RUNS=2; [ $QUICK = 1 ] && RUNS=1
 for m in "${MODEL_LIST[@]}"; do
+  mf=$(basename "$m")
   add ""
   # (stat -L: the file a symbolic link points to; without it a linked model said "(0.00 GB)", MaineTim's B60, #117)
-  add "# model: $(basename "$m") ($(awk -v b="$(stat -L -c %s "$m")" 'BEGIN {printf "%.2f", b / 1073741824}') GB)"
-  # (gemm-plan anywhere in a line: a glued fragment must not hide one)
-  step "A. kernels (ARC_GEMM_PLAN=1)" '(gemm-plan|^inferzero:|^loaded:|^model words:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
-  A_OUT="${STEP_OUT:-}"
+  cont=""; [ $RESUME = 1 ] && awk -F'\t' -v mf="$mf" '$1 == mf { f = 1 } END { exit !f }' "$RK/done.tsv" && cont=" (continued: its kept steps are above)"
+  add "# model: $mf ($(gib "$m") GB)$cont"
+  # A (gemm-plan anywhere in a line: a glued fragment must not hide one). Its run's time is the estimate's pace from
+  # here on. S reads its lines: a kept step A's when it is not run
+  A_KEY="A. kernels (ARC_GEMM_PLAN=1)"
+  A_OUT=""
+  kf=$([ $RESUME = 1 ] && kit_done "$RK" "$mf" "$A_KEY")
+  [ -n "$kf" ] && A_OUT=$(cat "$kf")
+  NEED_A=0; { [ -z "$ONLY" ] || [[ "$ONLY" == *" S "* ]]; } && [ -z "$A_OUT" ] && NEED_A=1
+  if kit_step "$m" A "$A_KEY"; then RUN_A=1; else RUN_A=0; fi
+  if [ $RUN_A = 1 ] || [ $NEED_A = 1 ]; then
+    [ $RUN_A = 0 ] && echo "  (step A runs too: step S reads its lines)"
+    ta=$SECONDS
+    step "$A_KEY" '(gemm-plan|^inferzero:|^loaded:|^model words:)' ARC_GEMM_PLAN=1 "$m" --bench-pp 512 --n 16
+    A_OUT="${STEP_OUT:-}"
+    RUN_SEC[$m]=$((SECONDS - ta > 5 ? SECONDS - ta : 5))
+  fi
   # P: the proof (the logits' hashes, gemm_check --quick)
-  proof "$m"
+  kit_step "$m" P "P. proof" 3 && proof "$m"
   # S: the spill scan (every kernel form on this GPU, the driver's spill count; one run a switch set)
-  spill_scan "$m"
+  kit_step "$m" S "S. spill scan" 10 && spill_scan "$m"
   for i in $(seq 1 $RUNS); do
-    step "E. speed, prompt 512 + generation 128 (run $i)" '^(pp[0-9]|tg[0-9]|prompt:|generation:)' - "$m" --bench-pp 512 --n 128
-    step "E. speed, prompt 4096 (run $i)" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1
+    k="E. speed, prompt 512 + generation 128 (run $i)"
+    kit_step "$m" E "$k" && step "$k" '^(pp[0-9]|tg[0-9]|prompt:|generation:)' - "$m" --bench-pp 512 --n 128
+    k="E. speed, prompt 4096 (run $i)"
+    kit_step "$m" E "$k" && step "$k" '^(pp[0-9]|prompt:)' - "$m" --bench-pp 4096 --n 1
   done
-  step "G. launches a generated token (ARC_LAUNCH_STATS=1)" '^(launches:|tg[0-9])' ARC_LAUNCH_STATS=1 "$m" --bench-pp 512 --n 32
+  k="G. launches a generated token (ARC_LAUNCH_STATS=1)"
+  kit_step "$m" G "$k" && step "$k" '^(launches:|tg[0-9])' ARC_LAUNCH_STATS=1 "$m" --bench-pp 512 --n 32
   # (each kernel's row: its time, launches, bytes a call, GB/s and share of the GPU's measured peak, a GEMM's TOPS; the
   #  table's first lines say the peak and the GPU time in all)
-  step "G. generation profile (--prof-gen)" '(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 32 --prof-gen
-  step "G. prompt profile (--prof)" '(launches\)|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 1 --prof
-  # F: --ctx auto in the server: its memory line, then the server it started is stopped (by process, not by name)
-  add ""
-  add "## F. memory (serverz --ctx auto)"
+  k="G. generation profile (--prof-gen)"
+  kit_step "$m" G "$k" && step "$k" '(launches\)|tg steps|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 32 --prof-gen
+  k="G. prompt profile (--prof)"
+  kit_step "$m" G "$k" && step "$k" '(launches\)|GPU time by kernel|measured [0-9]+ GB/s|int8 TOPS \()' - "$m" --bench-pp 512 --n 1 --prof
+  # F: --ctx auto in the server: its memory line, then the server it started is stopped (by process, not by name).
+  # D needs its context: F runs for it when no earlier run of this file has F
+  F_KEY="F. memory (serverz --ctx auto)"
   LOG="$TMP/serverz.log"
   : > "$LOG"
+  ff=$([ $RESUME = 1 ] && kit_done "$RK" "$mf" "$F_KEY")
+  [ -n "$ff" ] && cp "$ff" "$LOG"  # (a kept F: its "loaded in ... | ctx N |" line for the depth runs)
+  if kit_step "$m" F "$F_KEY" 2; then RUN_F=1; else RUN_F=0; fi
+  NEED_F=0; [ $DEPTH = 1 ] && [ $QUICK = 0 ] && { [ -z "$ONLY" ] || [[ "$ONLY" == *" D "* ]]; } && [ -z "$ff" ] && NEED_F=1
+  if [ $RUN_F = 1 ] || [ $NEED_F = 1 ]; then
+  [ $RUN_F = 0 ] && echo "  (step F runs too: the depth runs take its context)"
+  : > "$LOG"
+  add ""
+  add "## $F_KEY"
   local_t0=$SECONDS
   bash "$GUARD" --timeout 900 -- "$SERVERZ" -m "$m" --port 18999 --ctx auto > "$LOG" 2>&1 &
   GPID=$!
@@ -534,8 +705,9 @@ for m in "${MODEL_LIST[@]}"; do
       add "(no \"listening on\" from the server after $FWAIT s: the kit stopped it; its last lines:)"
       while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail -12);;
   esac
+  fi
   # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens
-  if [ $DEPTH = 1 ] && [ $QUICK = 0 ]; then
+  if [ $DEPTH = 1 ] && [ $QUICK = 0 ] && { [ -z "$ONLY" ] || [[ "$ONLY" == *" D "* ]]; }; then
     # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model list's
     #  line, which a loading server does not print: the first version read that one and a mock printing it passed,
     #  2026-11-30. A mock must print the real program's lines, checked against a real log)
@@ -545,9 +717,10 @@ for m in "${MODEL_LIST[@]}"; do
     if [ "$LIM" -le 0 ]; then add ""; add "## E at depth: skipped (F gave no --ctx auto context)"; fi
     for L in 4096 32768 131072; do
       [ "$L" -lt "$LIM" ] || continue
+      kit_step "$m" D "E at depth, prompt $L +" || continue
       STEP_TIMEOUT=$((600 + L / 20)) step "E at depth, prompt $L + generation 128" '^(pp[0-9]|tg[0-9]|tg steps)' ARC_BENCH_RUNS=1 "$m" --bench-pp "$L" --n 128
     done
-    if [ "$LIM" -gt 0 ]; then
+    if [ "$LIM" -gt 0 ] && kit_step "$m" D "E at depth, prompt $LIM +"; then
       STEP_TIMEOUT=$((600 + LIM / 20)) step "E at depth, prompt $LIM + generation 128 (the limit)" '^(pp[0-9]|tg[0-9]|tg steps)' ARC_BENCH_RUNS=1 "$m" --bench-pp "$LIM" --n 128
     fi
   fi
