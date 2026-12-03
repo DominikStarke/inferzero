@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-03, gemm_check's 12 FAIL rows on a B580 (#123): the CPU's one-token GEMV, checked against its own form**
+  (`zero/gemm_check.h`, `zero/engine_load.h` `free_buf`, `tools/gemm_check.cpp` `--chunk`, `zero/runz.cpp`
+  `--spill-dry`).
+  - The cause: gemm_check loads the model without its matrices, so plan_tight's share of the weights in host memory
+    (0.52 GiB on the B580's 27B) was left over, and gemm_check's own case matrices took it. With `ARC_HOST_CPU` (on by
+    default on discrete cards) a one-token GEMV of such a matrix runs on the CPU from its int8 copy (one scale per 32):
+    no kernel, so the kernels column showed only `rmsnorm_quant`, and the reference took the raw rows: 2e-3 - 9e-3, the
+    copy's rounding.
+  - A second bug, found with it: a freed matrix's CPU copy (`host_mat_` / `host_raw_`) stayed keyed by its buffer, and
+    a later buffer at the same address used it: on the laptop one Q3_K row read another matrix's copy (error 0.989).
+    `free_buf` now drops them.
+  - Now: those rows say form "host CPU", kernel "host_cpu_gemv (CPU)", reference "the CPU's int8 copy x int8".
+  - The laptop as the B580 (the 27B, `ARC_GPU_MEM_GB=11.5 ARC_HOST_CPU=1 ARC_H8=1`, `gemm_check --quick --seed 1`):
+
+    | build | ok | not ok | host CPU rows |
+    |---|---|---|---|
+    | main 4bdf3a5f | 1,242 | 41 (one-token rows of Q8_0 / Q4_0 / Q4_1 / Q5_0 / Q5_1, 1e-3 - 1e-2; Q3_K 0.989) | - |
+    | the branch | 1,284 | **0** | 46, errors ~1e-7 |
+    | the branch, no cap (no host memory) | 1,272 | 0 | 0 (as before) |
+
+  - `runz --spill-scan --spill-dry` with weights in host memory runs its passes (the CPU reads the activations), as
+    with MoE models, and says so. `gemm_check --chunk N` sets the prompt chunk (the B580 ran at 1,024).
+  - Speed and the model's answers: unchanged (gemm_check and runz's scan only; `free_buf`'s erase touches no live
+    matrix).
+
 - **2026-12-03, step 2 of the step-waits design: Flash Next's PLE token pair kept on the host** (`zero/engine_flashnext.h`
   `ple_refresh`: `forward()` reads the pair back only when the host doesn't know it; `ple_known_` set by `ple_sync`, the
   one-token `ple_embed` and `hc_rollback`, cleared by `reset`, a batched `ple_embed`, `cancel_block` and `unpark`.

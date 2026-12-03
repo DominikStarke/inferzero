@@ -1085,9 +1085,14 @@ static int run_main(int argc, char** argv) {
     // (--spill-dry: from here on kernels are made, not run. The load above ran as always: its self-checks read their
     //  results. A MoE model's passes run: the host reads the routing (the expert cache's hits, Inkling's per-layer
     //  routing, the prompt's expert lists), and dry it would read what no kernel wrote; resident or streamed alike)
-    const bool moe = eng.hp.moe || eng.hp.n_expert > 0;
-    const bool dry = spill_dry && !moe && !eng.expert_cache();
-    if (spill_dry && !dry) printf("spill-scan: passes run (--spill-dry: not with a MoE model, the host reads its routing)\n");
+    // (and a model with weights in host memory (a card too small for it, plan_tight): the CPU's one-token GEMVs of
+    //  those read the activations back from the GPU, and pieces of the GPU's own GEMVs follow them; passes run, as the
+    //  B580's 27B needed (#123, 2026-12-03))
+    const bool moe = eng.hp.moe || eng.hp.n_expert > 0, hostw = eng.host_weight_bytes() > 0;
+    const bool dry = spill_dry && !moe && !eng.expert_cache() && !hostw;
+    if (spill_dry && !dry)
+      printf("spill-scan: passes run (--spill-dry: not with %s)\n",
+             moe ? "a MoE model, the host reads its routing" : "weights in host memory, the CPU reads the activations");
     if (dry) {
       zrt::sync();  // (the load's last work done first)
       zrt::launch_dry = true;

@@ -2,6 +2,16 @@
 
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
+- **`gemm_check` on a card too small for the model checks the CPU's one-token products against the CPU's own form.**
+  On such a card (an Arc B580 with the 27B), part of the weights live in host memory and the CPU computes their
+  one-token products from an 8-bit copy. gemm_check's own test matrices could land there too, and their rows were
+  checked against the original weights, so 12 rows failed by the copy's rounding. They now say "host CPU" and are
+  checked against that copy. `--chunk N` sets the prompt chunk.
+- **A freed matrix's CPU copy goes with it.** A buffer made later at the same address could have used it; seen only in
+  gemm_check, which frees and makes test matrices one after another.
+- **`runz --spill-scan --spill-dry` runs its passes when part of the weights is in host memory**, as with MoE
+  models (the CPU reads the activations there), and says so.
+
 - **MoE models whose experts all fit in the GPU's cache skip the per-layer expert check on iGPUs too.** It was on
   only on discrete cards, because an iGPU used to hold too few experts for it to matter. A 32 GB Core Ultra laptop now
   holds every expert of the Qwen3.6 35B-A3B and of Inkling 2 Mini: the host stops waiting once a layer (41 and 49
