@@ -739,16 +739,24 @@
       if (!w.wq) {
         const int Kp = padded_k(K);
         sq0 = e->stage_q_[role], sh0 = e->stage_h_[role], role_ = role;
+        hq0 = e->stage_have_q_[role], hh0 = e->stage_have_h_[role];
         sq = e->buf(w8_bytes_q(N, Kp));
         sh = e->buf(w8_bytes_h(N, Kp) + 64);
         e->stage_q_[role] = sq, e->stage_h_[role] = sh;
+        // (their sizes too, as the single-matrix case since 2026-12-03: matmul checks a weight's W8 form against them.
+        //  Without them the stacked-rows case's prompt rows were an ERROR "larger than the staging buffers of its role
+        //  0" whenever the stacked matrix was larger than the model's role-0 matrices: 2 rows with Gemma 4 26B on a
+        //  B50, #125)
+        e->stage_have_q_[role] = w8_bytes_q(N, Kp), e->stage_have_h_[role] = w8_bytes_h(N, Kp) + 64;
       }
     }
     cl_mem sq = nullptr, sh = nullptr, sq0 = nullptr, sh0 = nullptr;
+    size_t hq0 = 0, hh0 = 0;
     int role_ = -1;
     ~GcW() {
       if (role_ >= 0) {
         e->stage_q_[role_] = sq0, e->stage_h_[role_] = sh0;
+        e->stage_have_q_[role_] = hq0, e->stage_have_h_[role_] = hh0;
         e->free_buf(sq), e->free_buf(sh);
       }
       for (int i = 0; i < kRoles; ++i) e->stage_owner_[i] = nullptr, e->stage_h8_[i] = false, e->stage_packed_[i] = 0;
