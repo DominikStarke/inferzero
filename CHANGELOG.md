@@ -11,6 +11,11 @@
   are summed into is zeroed by a small kernel instead of a fill that waited for the GPU, 48 waits a Flash Next token
   fewer. The answers are bit for bit the same on the models checked; DeepSeek-V4.1 was not run on the laptop (its
   change is the same swap of the fill for the kernel).
+- **No zeroing launch at all before the MoE combine** (Flash Next, DeepSeek-V4.1, and Inkling 2's prompt). The
+  combine kernel reads its output buffer as zero itself, so the small zeroing kernel above is gone: one launch a MoE
+  layer fewer (48 a 512-token Inkling prompt chunk). Bit for bit the same.
+- **`runz --bench-pp --prof` profiles the prompt pass alone.** The profile stayed on for the generated token after
+  it, so its table counted that token's launches too, and the token ran with a timing event on every kernel.
 - **Inkling 2's buffer copies inside a token by a kernel.** They no longer break the token's work into separate
   pieces (11 a token fewer), which replay on the B-series records and runs as one; bit for bit the same.
 - **Inkling 2's buffer copies removed.** The copy kernels above cost a B60 2.8 % of its generation speed (23 more
