@@ -421,8 +421,8 @@
     //  cause is not found yet, QUEUE F30)
     // (ARC_XALL=1: with every expert in the cache, XCache::all_in, checked at each token's first MoE layer, a token's
     //  layers neither read their experts' ids nor call ensure(): ~40 host waits a 35B token fewer, the same kernels
-    //  reading the same addresses. On by default on discrete cards, off on iGPUs: xe2_xall, zero/xe2/engine_xe2.h;
-    //  not multi-GPU)
+    //  reading the same addresses. On by default on every GPU since 2026-12-03 (discrete cards only before):
+    //  xe2_xall, zero/xe2/engine_xe2.h; not multi-GPU)
     const bool xall = xe2_xall();
     // (a pinned layer, the MTP head from a file of its own: every expert resident, its table row fixed, no ensure())
     bool skip_x = xc_ && xc_->pinned(L.il);
