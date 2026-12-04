@@ -394,6 +394,7 @@ static std::vector<ModelInfo> scan_models() {
     m.bytes = gguf_bytes(c.path.string());  // (a split file: all its parts)
     m.arch = "?";
     int64_t nextn = 0;
+    bool qwen4 = false;
     bool gsq = false;  // qwen35moe: only GSQ 2-bit experts (tools/convert_gsq.cpp) have kernels
     try {
       GgufFile g(m.path);
@@ -401,6 +402,9 @@ static std::vector<ModelInfo> scan_models() {
       gsq = g.get_str("inferzero.expert_format", "") == "gsq2-v1";
       m.ctx_train = g.get_int(m.arch + ".context_length", 0);
       nextn = g.get_int(m.arch + ".nextn_predict_layers", 0);
+      // (Qwen4-35B-A3B: qwen4exp at 40 layers of 2048, hp.qwen4's test; below)
+      qwen4 = m.arch == "qwen4exp" && g.get_int(m.arch + ".block_count", 0) - nextn == 40 &&
+              g.get_int(m.arch + ".embedding_length", 0) == 2048;
       m.moe = g.get_int(m.arch + ".expert_count", 0) > 0;
       m.precise_only = !g.get_str("inferzero.autoround.model", "").empty();
       m.flashnext = m.arch == "qwen4exp";
@@ -444,6 +448,13 @@ static std::vector<ModelInfo> scan_models() {
     // (Inkling 2, since the real file's KL against ref_forward, 2026-11-24: 0.0048 prompt / 0.0043 decode, docs/inkling2.md)
     m.supported = m.supported || m.arch == "inkling2" || m.arch == "inkling2_loop";
     m.supported = m.supported || m.arch == "qwen4exp";  // (Qwen3.8 Flash Next: inferzero only, experts streamed)
+    // (Qwen4-35B-A3B: today's Flash Next path runs it only as step 0's reference for the shared GEMM layer
+    //  (docs/design-qwen4.md; the user, 2026-12-04: that path is never released for Qwen4). Listed as unsupported, so
+    //  the web UI offers it nowhere and no request loads it; -m <its file> and runz still load it, for the tests)
+    if (qwen4) {
+      m.supported = false;
+      m.note = "Qwen4-35B-A3B: not supported yet (it comes with the shared GEMM layer)";
+    }
     (void)gsq;
     m.vision = mmproj;  // (Gemma 4 12B: gemma4uv; E2B / E4B: gemma4v)
     m.audio = audio;
