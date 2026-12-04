@@ -172,17 +172,14 @@
     static const bool w = getenv("ARC_X8_W") && atoi(getenv("ARC_X8_W")) != 0;
     return w ? " -DX8W" : "";
   }
-  // ARC_MOE_GRF=128: the same for the MoE expert GEMMs (256 until measured on a B-series card: their 128 build is the
-  // one that spilled on the iGPU)
-  // (128 by default on discrete cards with 16-lane XMX since 2026-11-16: a Pro B70's 35B 8K prompt 5,377 / 5,338 ->
-  //  5,612 tok/s, +4.4-5.1 % (joshdev-de, issue #27, release 2026.11.16.12); the same source, another register file.
-  //  iGPUs keep 256 (the 128 build spilled there). ARC_MOE_GRF=256: as before)
+  // (the MoE expert GEMMs' register file, ARC_MOE_GRF: the expert strategy's, moe_gemm_grf in
+  //  zero/gemm/strategies/expert.h, with the kind's default in zero/gemm/kind_defaults.h, since 2026-12-05)
   // A Data Center GPU Max (Xe-HPC) takes its own defaults where hibagus's one-stack Max 1550 sweeps measured a gain
   // (issue #48, 2026-11-20, main 03c310a; every winner's logits the same as the defaults'): 27B generation
   // ARC_GVROWS=1 (27.77 -> 29.70 tok/s); 27B prompt ARC_H8_NORM=0, ARC_H8_REUSE=0, ARC_GEMM_XW_PF=2, ARC_GEMM_XW_WGX=8
-  // (together 4K 2,645 -> 2,910, +10.0 %); 35B-A3B generation ARC_MOE_GR_GU=4 + ARC_MOE_GR_DN=8 (81.6 -> 88.0);
-  // 35B-A3B prompt ARC_MOE_GRF=256 + ARC_MOE_CG=4 (4K 4,665 -> 5,138). Each switch set by hand decides as before;
-  // other GPUs unchanged. (Kept once per engine: each GPU of a split decides for its own)
+  // (together 4K 2,645 -> 2,910, +10.0 %). Its experts' defaults (the 35B-A3B's ARC_MOE_GR_GU=4 + ARC_MOE_GR_DN=8,
+  // ARC_MOE_GRF=256 + ARC_MOE_CG=4) are its entry's in zero/gemm/kind_defaults.h since 2026-12-05. Each switch set by
+  // hand decides as before; other GPUs unchanged. (Kept once per engine: each GPU of a split decides for its own)
   mutable int xehpc_ = -1;
   bool xehpc_on() const {
     if (xehpc_ < 0) xehpc_ = !zrt::integrated() && !cl_.sg8 && zrt::xehpc() ? 1 : 0;
@@ -272,11 +269,6 @@
       t1280_ = !zrt::integrated() && cl_.xmx && !cl_.sg8 && !xehpc_on() && zrt::hw_threads() > 0 && zrt::hw_threads() <= 1280
                    ? 1 : 0;
     return t1280_ == 1;
-  }
-  std::string xe2_moe_grf() const {
-    static const char* e = getenv("ARC_MOE_GRF");  // (read once)
-    const bool grf128 = e ? std::string(e) == "128" : (!zrt::integrated() && cl_.xmx && !cl_.sg8 && !xehpc_on());
-    return xe2_ && grf128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
   }
   static std::string xe2_cg_defs(int cg) { return cg != 1 ? " -DCG=" + std::to_string(cg) : std::string(); }
   // ARC_XALL (zero/engine_moe.h): a token's MoE layers skip reading their experts' ids and the cache's ensure() when

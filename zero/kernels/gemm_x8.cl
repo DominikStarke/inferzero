@@ -11,7 +11,7 @@
 // column, bit for bit.
 // -DX8_EMU (tests on a GPU without XMX, ARC_XMX_TRY=2): the DPAS as the DP4a dot products the extension's text gives.
 // With -DDBG_NOBCAST (ARC_XMX_TRY=3) a wrong one, which the check must refuse.
-// -DMOE_TILES (ARC_MOE_X8=1, 2026-11-23; zero/engine_setup.h moe_gemm_kernel): gemm.cl's mixture-of-experts tile GEMM
+// -DMOE_TILES (ARC_MOE_X8=1, 2026-11-23; zero/gemm/strategies/expert.h moe_gemm_kernel): gemm.cl's mixture-of-experts tile GEMM
 // (decode_w8's experts stacked, moe_scan's slot tiles, the same arguments and launch shape) on 8-lane DPAS. A 16-slot
 // tile: lane l holds slots l and l + 8 (rows past the tile repeat its last slot, as gemm.cl's lanes do); the activation
 // rows read through each slot's row map, the per-32 activation scales per slot. The same integer sums and the same

@@ -137,8 +137,41 @@ struct F32Params {
   int nb = 1;          // hc_gemm_f32: output columns a work-item (-DHCF_NB, ARC_HCF_NB)
 };
 
+// A MoE layer's experts over one chunk (design-qwen4 item 3, ExpertTiles; zero/gemm/strategies/expert.h): the
+// routes of gate / up and of the down projection, and what their kernels are built with and launched over. Planned
+// once a layer by plan_experts with today's rules (layer_moe's before), so the route functions only read them
+struct ExpertParams {
+  int tm = 16;               // slots a tile (-DTM): 1 one token, 2 / 4 / 8 for 2-8 rows, 16 prompt chunks
+  int n = 0;                 // the slots: tokens x experts used
+  size_t max_tiles = 0;      // the tiles launched for (their count is known on the GPU only: extra work-groups exit)
+  bool q2f = false;          // two passes fused per tile (-DQ2F)
+  bool q2g = false;          // two passes through moe_rg
+  Route gu = Route::None;    // gate / up's route
+  Route dn = Route::None;    // the down projection's
+  bool use_rg = false;       // gate / up on moe_rg
+  bool use_gemm = false;     // gate / up and down through decode + GEMM (the standard experts' form)
+  bool use_gemm_gu = false;  // gate / up through decode + GEMM (that, Inkling's, or the padded experts' gate / up)
+  bool rg_down = false;      // the down projection on moe_rg
+  bool ink_g = false;        // Inkling's gate / up through decode + GEMM (ARC_INK_MOE_GEMM) ...
+  bool ink_dn = false;       // ... and its down projection
+  bool down_tile = false;    // Inkling's prompt down projection per tile (ARC_INK_DOWN_TILE)
+  bool rgx = false;          // the layer's moe_rg on XMX (ARC_MOE_RG_XMX), where decode + GEMM ran
+  int gu_rows = 1;           // the per-tile kernels' rows a sub-group: gate / up (ARC_MOE_GR_GU) ...
+  int dn_rows = 4;           // ... and down at this chunk's rows (ARC_MOE_GR_DN one token, _DN_S 2-8 rows, 1 prompts)
+  bool asct = false;         // the activation scales transposed first (prompt tiles, ARC_MOE_ASCT)
+  bool gu2 = false;          // gate then up in passes over K (-DGU_TWO, ARC_MOE_GU2) ...
+  int gu_mc = 0;             // ... with this many slots a pass (-DGU_MC, ARC_MOE_GU_MC; 0 the kernel's 4)
+  bool gu_grf256 = false;    // the per-tile kernels' register file: gate / up ...
+  bool dn_grf256 = false;    // ... and down (ARC_MOE_GRF=256, or the fused two passes)
+  bool nv_fold = false;      // NVFP4's two scales folded per 32 (ARC_NVFP4_FOLD)
+  int rg_ny = 0;             // moe_rg's tile work-groups (ARC_MOE_RG_NY; 0: max_tiles)
+  bool rg_imul = false;      // moe_rg -DRG_IMUL (ARC_RG_IMUL)
+  int cg = 1;                // moe_gemm: 16-column groups a work-group (ARC_MOE_CG) ...
+  int wy = 1;                // ... and tile rows a work-group (ARC_MOE_WY)
+};
+
 // The planner's pick for one product (design 3.5): the route, the shape class it was chosen for, why, and the route's
-// parameters (the one of gemv / gemv_mt / tile / f32 its route reads). Phase 2 starts with the pick and the values
+// parameters (the one of gemv / gemv_mt / tile / f32 / ex its route reads). Phase 2 starts with the pick and the values
 // today's code makes, so the results stay bit for bit
 struct Plan {
   Route route = Route::None;
@@ -148,6 +181,7 @@ struct Plan {
   GemvMtParams mt;
   TileParams tile;
   F32Params f32;
+  ExpertParams ex;
 };
 
 // The activation bytes of one planned product (design 3.8's activation-bytes budget): the int8 activations with their
@@ -194,6 +228,7 @@ struct GemmOp {
   void (*body)(void*) = nullptr; // Experts / F32 / F16: today's code for the product, unchanged (Phase 1)
   void* ctx = nullptr;           // its captures
   const F32In* f32 = nullptr;    // F32 on the f32 strategy (no body): its operands
+  const Plan* plan = nullptr;    // Experts: the layer's plan (plan_experts), for the check mode's line
   const std::source_location* from = nullptr;  // the model file's line (ARC_GEMM_PLAN)
 };
 

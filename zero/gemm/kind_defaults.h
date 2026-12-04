@@ -1,5 +1,6 @@
 // The shared GEMM layer's per-kind entries (Phase 2's second part, docs/design-qwen4.md section 2 item 1): what each
-// GPU kind's dense GEMM and GEMV parameters are when no switch is set. Before, each default was an expression of the
+// GPU kind's dense GEMM and GEMV parameters are when no switch is set, and since item 3 its MoE experts' (the expert
+// strategy, zero/gemm/strategies/expert.h). Before, each default was an expression of the
 // GPU's traits in zero/xe2/engine_xe2.h (integrated or not, 8-lane sub-groups or not, a Max, the thread count); now the
 // kind (zero/gemm/kind.h) names its entry, and the facts that still vary inside one kind are inputs:
 //  - dpas: the driver offers DPAS (ClRt::xmx). The kind is the hardware; whether XMX is usable is a filter, not a kind;
@@ -26,19 +27,30 @@ struct KindEntry {
   // piece, rows swept together, token tiles a work-group at most. The same on every kind today; the 140T preset's
   // forms (32 tokens, 2 column groups) are its own, where p140_take takes a GEMM
   int tile_tm, tile_cg, tile_split_sb, tile_rgroup, tile_wgy_max;
+  // the experts' defaults (zero/gemm/strategies/expert.h; moved from engine_moe.h and zero/xe2/engine_xe2.h,
+  // 2026-12-05): the per-tile kernels' rows a sub-group, gate / up and one token's down projection; moe_gemm's 16-column
+  // groups a work-group; moe_gemm's tiles in 128 registers where DPAS is offered (else 256).
+  //  - a Data Center GPU Max: 4 / 8 rows and CG 4, hibagus's one-stack Max 1550 sweeps (issue #48, 2026-11-20, main
+  //    03c310a, the same logits as the defaults'): the 35B-A3B's generation ARC_MOE_GR_GU=4 + ARC_MOE_GR_DN=8 81.6 ->
+  //    88.0 tok/s, its 4K prompt ARC_MOE_GRF=256 + ARC_MOE_CG=4 4,665 -> 5,138;
+  //  - B-series, 128 registers since 2026-11-16: a Pro B70's 35B 8K prompt 5,377 / 5,338 -> 5,612 tok/s, +4.4-5.1 %
+  //    (joshdev-de, issue #27, release 2026.11.16.12); the same source, another register file. iGPUs keep 256 (the 128
+  //    build spilled there), Alchemist and the 140T too (32-byte registers), a Max 256 as measured above
+  int moe_gr_gu, moe_gr_dn, moe_cg;
+  bool moe_grf128;
 };
 
 // (one row a kind, in Kind's order)
 inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
-      {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8},
-      {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8},
-      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8},
-      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8},
-      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8},
-      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8},
-      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8},
-      {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8},
+      {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
+      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true},
+      {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false},
   };
   const int i = (int)k;
   return e[i < 0 || i >= (int)Kind::Count ? 0 : i];
@@ -52,6 +64,8 @@ struct GpuDefaults {
   int t1_by_type = 0;       // ... one token unless this says otherwise (KindEntry::t1_by_type, resolved: 0 / 1 / -1)
   bool grf128 = false;      // the GEMMs' and 2-8 rows' GEMVs' default register file (128) where the xe2_ switches are on
   int tile_tm = 16, tile_cg = 1, tile_split_sb = 17, tile_rgroup = 4, tile_wgy_max = 8;
+  int moe_gr_gu = 1, moe_gr_dn = 4, moe_cg = 1;  // the experts' (KindEntry's)
+  bool moe_grf128 = false;  // moe_gemm's tiles in 128 registers: the entry's, where DPAS is offered
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -66,6 +80,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.grf128 = e.lanes16;
   d.tile_tm = e.tile_tm, d.tile_cg = e.tile_cg, d.tile_split_sb = e.tile_split_sb, d.tile_rgroup = e.tile_rgroup;
   d.tile_wgy_max = e.tile_wgy_max;
+  d.moe_gr_gu = e.moe_gr_gu, d.moe_gr_dn = e.moe_gr_dn, d.moe_cg = e.moe_cg;
+  d.moe_grf128 = e.moe_grf128 && dpas;
   return d;
 }
 

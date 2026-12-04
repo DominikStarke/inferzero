@@ -2,6 +2,21 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The shared GEMM layer takes over the MoE experts (Phase 2, Qwen4's item 3, ExpertTiles).** Nothing changes for
+  users: the logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
+  - **New source file** `zero/gemm/strategies/expert.h`. `plan_experts` plans a MoE layer's experts once per chunk
+    with the rules `layer_moe` had inline: the routes of gate / up and down, the tile, the rows a sub-group, the
+    per-tile options, moe_rg's and moe_gemm's launch shapes. The route functions (the per-tile kernels, `moe_rg`,
+    `moe_gemm` and its kernel) only read the plan. `zero/engine_moe.h` keeps the routing, the expert cache's split
+    token, the CPU's share and the combine.
+  - **Each GPU kind's expert defaults** are now columns of its entry in `zero/gemm/kind_defaults.h`: the Data Center
+    GPU Max's 4 / 8 rows a sub-group and 4 column groups, and the B-series' 128-register expert GEMM
+    (`xe2_moe_grf` before, in `zero/xe2/engine_xe2.h`). A switch set by hand still wins. `tests/test_gemm_params.cpp`
+    checks every kind against the old expressions, with the MoE switches among its 37 settings: 10,656 cases, all
+    equal.
+  - **The check mode** (`ARC_GEMM_SHARED=1 ARC_GEMM_PLAN=1`) prints each expert plan with its values.
+  - No switch changed name or meaning.
+
 - **The shared GEMM layer takes over the GEMV, prompt tile and f32 routes (Phase 2, Qwen4's item 2).** Nothing
   changes for users: the logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
   - **New source files** in `zero/gemm/strategies/`: `gemv.h` (one token, 2-8 rows, gate + up), `tile.h` (prompt

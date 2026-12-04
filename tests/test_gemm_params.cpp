@@ -3,7 +3,8 @@
 // every kind with its real hardware's traits; DPAS offered or not (ARC_NO_XMX=1 is "not": the driver's DPAS hidden);
 // dense and MoE; 1,024 / 1,280 / 2,048 threads; two matrix heights; and the switches that override a default, each
 // alone and a few together. The values compared are the ones a GPU gets: the one-token GEMV's reads ahead, the GEMVs'
-// rows by thread count (one token and 2-8 rows), the register files, the W8 tile's values. No GPU needed.
+// rows by thread count (one token and 2-8 rows), the register files, the W8 tile's values, and the experts' (the
+// per-tile rows a sub-group, moe_gemm's column groups and register file; Phase 2 item 3). No GPU needed.
 //   .\build.ps1 tests\test_gemm_params.cpp; .\bin\test_gemm_params.exe   (ALL OK)
 #include "../zero/gemm/kind_defaults.h"
 #include <algorithm>
@@ -35,18 +36,27 @@ struct Env {
   int gemm_cg = 0, gemm_tm = 0;    // ARC_GEMM_CG (1 / 2 / 4 / other), ARC_GEMM_TM (16 / 32 / other)
   int gemm_split = -1, gemm_rg = 0, gemm_wgy = -1;  // ARC_GEMM_SPLIT, ARC_GEMM_RG, ARC_GEMM_WGY (set: >= 0 / > 0)
   bool wgy_set = false;
+  int moe_gr_gu = 0, moe_gr_dn = 0, moe_cg = 0;  // ARC_MOE_GR_GU, ARC_MOE_GR_DN, ARC_MOE_CG (0: unset)
+  std::string moe_grf;                           // ARC_MOE_GRF ("128" / "256")
 };
 
 struct Got {
   int pf, t1_threads, mt_threads;
   bool grf128, mt_grf256, gemm_grf256;
   int tm, cg, split_sb, rgroup, wgy_max;
+  int moe_gu, moe_dn, moe_cg;  // the experts' per-tile rows (gate / up, one token's down) and moe_gemm's CG
+  bool moe_grf256;             // moe_gemm's tiles in 256 registers
   bool operator==(const Got& o) const {
     return pf == o.pf && t1_threads == o.t1_threads && mt_threads == o.mt_threads && grf128 == o.grf128 &&
            mt_grf256 == o.mt_grf256 && gemm_grf256 == o.gemm_grf256 && tm == o.tm && cg == o.cg &&
-           split_sb == o.split_sb && rgroup == o.rgroup && wgy_max == o.wgy_max;
+           split_sb == o.split_sb && rgroup == o.rgroup && wgy_max == o.wgy_max && moe_gu == o.moe_gu &&
+           moe_dn == o.moe_dn && moe_cg == o.moe_cg && moe_grf256 == o.moe_grf256;
   }
 };
+// (the experts' switches' own parts: clamped as plan_experts reads them)
+static int moe_gu_env(const Env& e) { return e.moe_gr_gu ? std::clamp(e.moe_gr_gu, 1, 8) : 0; }
+static int moe_dn_env(const Env& e) { return e.moe_gr_dn ? std::clamp(e.moe_gr_dn, 1, 8) : 0; }
+static int moe_cg_env(const Env& e) { return e.moe_cg ? std::clamp(e.moe_cg, 1, 4) : 0; }
 
 // the switches' own parts, the same before and after (they read the switch, then a default)
 static int cg_env(const Env& e, int N) {  // tile_cg_for with ARC_GEMM_CG set: on any GPU (asked)
@@ -90,6 +100,12 @@ static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env
   g.split_sb = e.gemm_split >= 0 ? std::clamp(e.gemm_split, 0, 4096) : 17;
   g.rgroup = e.gemm_rg ? std::max(1, e.gemm_rg) : 4;
   g.wgy_max = e.wgy_set ? e.gemm_wgy : 8;
+  // (the experts' defaults before 2026-12-05: engine_moe.h's xehpc_on expressions and engine_xe2.h xe2_moe_grf)
+  g.moe_gu = moe_gu_env(e) ? moe_gu_env(e) : xehpc_on ? 4 : 1;
+  g.moe_dn = moe_dn_env(e) ? moe_dn_env(e) : xehpc_on ? 8 : 4;
+  g.moe_cg = moe_cg_env(e) ? moe_cg_env(e) : xehpc_on ? 4 : 1;
+  const bool moe128 = !e.moe_grf.empty() ? e.moe_grf == "128" : (!h.igpu && xmx && !h.sg8 && !xehpc_on);
+  g.moe_grf256 = !(xe2 && moe128);
   return g;
 }
 // After: the kind's entry, read the way the engine's helpers and plan_tile read it now
@@ -114,6 +130,12 @@ static Got after(const Hw& h, bool xmx, bool moe, int threads, int N, const Env&
   const int rg_env = e.gemm_rg ? std::max(1, e.gemm_rg) : 0;
   g.rgroup = rg_env > 0 ? rg_env : d.tile_rgroup;
   g.wgy_max = e.wgy_set ? e.gemm_wgy : d.tile_wgy_max;
+  // (plan_experts and moe_gemm_grf, zero/gemm/strategies/expert.h)
+  g.moe_gu = moe_gu_env(e) ? moe_gu_env(e) : d.moe_gr_gu;
+  g.moe_dn = moe_dn_env(e) ? moe_dn_env(e) : d.moe_gr_dn;
+  g.moe_cg = moe_cg_env(e) ? moe_cg_env(e) : d.moe_cg;
+  const bool moe128 = !e.moe_grf.empty() ? e.moe_grf == "128" : d.moe_grf128;
+  g.moe_grf256 = !(xe2 && moe128);
   return g;
 }
 
@@ -158,6 +180,14 @@ int main() {
   { Env e = env("ARC_GEMM_WGY=0"); e.gemm_wgy = 0, e.wgy_set = true; envs.push_back(e); }
   { Env e = env("ARC_GEMV_WAVE=1 ARC_GEMV_DB=0 ARC_GEMM_CG=2"); e.gemv_wave = 1, e.gemv_db = 0, e.gemm_cg = 2; envs.push_back(e); }
   { Env e = env("ARC_GEMV_PF=0 ARC_GEMV_WAVE=0 ARC_XMX_TRY=1"); e.gemv_pf = 0, e.gemv_wave = 0, e.xmx_try = true; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GR_GU=2"); e.moe_gr_gu = 2; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GR_GU=12 (clamped)"); e.moe_gr_gu = 12; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GR_DN=1"); e.moe_gr_dn = 1; envs.push_back(e); }
+  { Env e = env("ARC_MOE_CG=2"); e.moe_cg = 2; envs.push_back(e); }
+  { Env e = env("ARC_MOE_CG=9 (clamped)"); e.moe_cg = 9; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GRF=128"); e.moe_grf = "128"; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GRF=256"); e.moe_grf = "256"; envs.push_back(e); }
+  { Env e = env("ARC_MOE_GR_GU=4 ARC_MOE_GR_DN=8 ARC_MOE_CG=4 ARC_MOE_GRF=256"); e.moe_gr_gu = 4, e.moe_gr_dn = 8, e.moe_cg = 4, e.moe_grf = "256"; envs.push_back(e); }
   for (const Hw& h : hws) {
     int bad = 0, n = 0;
     for (int xmx = 0; xmx < 2; ++xmx)  // (0: no DPAS offered, as ARC_NO_XMX=1 makes it)

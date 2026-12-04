@@ -80,6 +80,42 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2's item 3 (Qwen4 as the pilot, the 35B second): the expert strategy** (`zero/gemm/strategies/`
+  `expert.h`: `plan_experts` and the expert route functions; the experts' per-kind defaults in
+  `zero/gemm/kind_defaults.h`, `xe2_moe_grf` out of `zero/xe2/engine_xe2.h`). Meant to change nothing in speed or
+  results.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), on main 94b165ef. The baseline is step 0's golden with main's
+    four tp2 rows added. "Off" and "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **Logits:** bit for bit, off and on, 27 runs each: the six models' base, short, mtp, slots and tp2.
+  - **Check mode** (`ARC_GEMM_SHARED=1 ARC_GEMM_PLAN=1`; Qwen4, the 35B, Inkling): no product outside the layer, no
+    plan missing from the catalog. The expert plans are today's choices. Qwen4 takes the fused two-pass tiles (TM 1 /
+    8). The 35B takes moe_rg for 512-row chunks. Inkling's down projection runs per tile on the iGPU.
+  - **gemm_check**, 0 not ok on each model:
+
+    | Model | ok | skipped |
+    |---|---:|---:|
+    | Qwen4 | 1,260 | 104 |
+    | 35B | 1,312 | 104 |
+    | Inkling | 1,187 | 156 |
+
+    The experts stage (`--stage experts`) covers the 35B, the standard MoE model. Its table equals main's run of the
+    same command row for row: 63 cases, including the 18 where the per-tile form's sums differ from moe_rg's, as on
+    main. With the check mode on, the same 63 cases give no outside products.
+  - **Launches and activation bytes:** every row equal.
+  - **Per-kind defaults:** `tests/test_gemm_params.cpp`, 10,656 cases equal (37 switch settings, the MoE ones
+    included).
+  - **Host time a token** (`ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32`, A B B A against main's build, appending +
+    arguments): noise. The budget test's one OVER, the 27B at 4.38 ms against its row's 2.83, is the laptop's spread:
+    main's own 27B gave 4.95 ms in run 1 below. The 27B is a dense model, which the change does not touch.
+
+    | Model | Run 1 main | Run 2 branch | Run 3 branch | Run 4 main | tg32 main / branch (tok/s) |
+    |---|---:|---:|---:|---:|---|
+    | 27B | 3.52 + 1.43 | 3.39 + 1.37 | 2.15 + 1.04 | 2.86 + 1.27 | 5.31, 5.09 / 5.05, 4.91 |
+    | Qwen4 | 5.65 + 1.84 | 4.77 + 1.66 | 2.51 + 1.10 | 2.30 + 1.04 | 11.27, 12.04 / 12.00, 11.98 |
+    | 35B | 1.53 + 0.60 | 1.57 + 0.63 | 1.57 + 0.66 | 1.51 + 0.65 | 21.30, 21.43 / 21.26, 21.27 |
+
+  - **Speed:** not measured at `--bench-pp 4096 --n 256`, because everything is bit for bit.
+
 - **2026-12-05, Phase 2's item 2 (Qwen4 as the pilot): the GEMV, tile and f32 strategies** (`zero/gemm/strategies/`
   `gemv.h`, `tile.h`, `f32.h`; the GEMV / tile switches and rules moved from `zero/xe2/engine_xe2.h`; the head a fact
   of the plan). Meant to change nothing in speed or results.
