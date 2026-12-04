@@ -80,6 +80,34 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, Qwen4-35B-A3B on Flash Next's path: step 0, the reference only** (`src/gguf.h` `split_fused`,
+  `zero/engine_setup.h` `hp.qwen4`, `zero/kernels/ops_flashnext.cl` `hc_up1`, `zero/engine_stream.h` the F32 router,
+  `src/tokenizer.h`, `src/chat.h` `render_qwen4`, `tools/server_catalog.h`; docs/design-qwen4.md). Measured on the laptop
+  (125H, driver 32.0.101.9175), unsloth's UD-IQ4_XS (2 parts, 32.0 GB).
+  - **Accuracy** (`bench/kl_options.ps1`, 480 USAGE.md tokens, the same table in PowerShell 5.1 and 7):
+
+    | Option | Against | KL mean | KL max | Same top token | Without near-ties |
+    |---|---|---|---|---|---|
+    | default, precise, sparse (64-key cut) | sparse reference | 0.01325 | 1.121 | 466 / 480 | 454 / 460 |
+    | `ARC_QSA=0` (full attention) | full reference | 0.00536 | 0.124 | 469 / 480 | 456 / 464 |
+    | `ARC_FN_PRECISE=0` (fast) | sparse reference | 0.03237 | 0.952 | 449 / 480 | 440 / 460 |
+    | `ARC_FN_PRECISE=0`, `ARC_QSA=0` | full reference | 0.02708 | 2.633 | 449 / 480 | 442 / 464 |
+
+    Flash Next's precise mode, for scale: 0.0209 at the same 64-key cut, 0.00334 with full attention. `--mtp` and
+    `ARC_MTP_VOCAB=32768` give the same text (its MTP block is in the file).
+  - **Against llama.cpp b12973** (Vulkan, `--cpu-moe`): the tokenizer identical on four texts (263, 8,713, 6,656 and
+    34 tokens: mixed scripts and chat tokens, USAGE.md, C++). Greedy text, 96 tokens of a chat prompt: the first 48
+    identical; at the 49th the f32 reference gives ours 0.5177 and llama.cpp's 0.4532.
+  - **Bit for bit elsewhere:** `hc_up1` old against new (`bench/hc_up1_check.cpp`) at Flash Next's shapes, 18 forms
+    identical; ocloc 26.40 and the driver's compiler, bmg-g21 / g31, lnl-m, ptl-h, 128 / 256 registers: 192 builds,
+    0 spill messages. Golden base / short / mtp of the 4B, 9B, 27B and 35B and Inkling's base / short equal main's
+    (14 rows); Qwen4's own: base 9022F2FA10582843, short 0718BB0210A1001A, mtp A6DCD027346E9F12, slots OK. Launch budget
+    0 over, 0 under.
+  - **Speed** (one run each, not A B B A): 96 tokens at 7.37 tok/s precise (the run after writing the expert file),
+    12.83 fast; load 17 s with the expert file written, 277 s the first time (18.0 GB, once).
+  - **Memory:** model and buffers 6.03 GiB precise (the HC rows in f32, not exact in BF16), 5.80 GiB fast; the expert
+    cache takes the rest of the 19.9 GiB share (83-85 % of the experts). Other models: none.
+
 - **2026-12-04, `ARC_ATTN_FX_QRE=1`: `attn_fx -DFX_QRE` as a switch, off by default**
   - **What changed:** the 2026-12-02 test form (until now only through `ARC_ATTN_FX_DEFS`) gets its own switch
     (`zero/xe2/engine_xe2.h` `attnfx_defs`), with its default per GPU kind in `xe2_fx_qre`, off everywhere for now.
