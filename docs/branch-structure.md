@@ -25,10 +25,10 @@ origin/main
  ├── feat/tp-sum-stride        7   = feat/tp-sums + 2 (the parts' distance)
  ├── feat/tp-sum-batch        12   = feat/mtp-split + feat/tp-sums + 4 (the inboxes)
  ├── feat/gemv-mt-xmx          2   the 16-lane XMX Q4_K GEMV for 2..8 tokens
- ├── feat/q4k-repack           6   = feat/gemv-mt-xmx + 4 (the 16-row Q4_K layout)
+ ├── feat/q4k-repack           5   = feat/gemv-mt-xmx + 3 (the 16-row Q4_K layout)
  │
- ├── test/b60-optimizations   50   = a merge of every branch above
- └── feat/vision-split        51   = test/b60-optimizations + 1 (images on a split model)
+ ├── test/b60-optimizations   48   = a merge of every branch above
+ └── feat/vision-split        49   = test/b60-optimizations + 1 (images on a split model)
 ```
 
 **Why some branches carry others.** `feat/tp-sum-stride` changes the line `feat/tp-sums` introduces, and
