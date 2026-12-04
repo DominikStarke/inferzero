@@ -166,7 +166,10 @@ section 2):
    is the second model through it.
 4. **The submission layer with replay** for every model, as the plan requires. Qwen4's done condition: 0 fallbacks
    on the B-series.
-5. **The DeltaNet chain and the attention on the shared tile functions**, QSA's indexer included.
+5. **The DeltaNet chain and the attention on the shared tile functions**, QSA's indexer included. Then, as its own
+   KL-checked step, **the rotated k8v4 KV cache** (int8 K, V rotated per head and stored in 4 bits; plan section 5g
+   lever 12, moved here by the user on 2026-12-04). It is opt-in first, checked on QSA's own cache, with KL token by
+   token after 2K, 32K and 128K prompts.
 6. **The hyper-connection mixer and PLE as blocks** with the parity contract:
    - the state description: the KV of 10 layers, QSA's pooled keys, DeltaNet's state and conv tails, PLE's conv state;
    - the split rules: tensor parallel as Flash Next's, and the layer split, new for this family;
