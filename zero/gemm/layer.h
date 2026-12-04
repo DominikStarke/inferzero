@@ -16,6 +16,15 @@ gemm::Kind gemm_kind() const {
   return gemm::kind_of(zrt::pci_device_id(), zrt::integrated(), zrt::xehpc(), cl_.sg8);
 }
 const gemm::Catalog& gemm_catalog() const { return gemm::catalog(gemm_kind()); }
+// This GPU's defaults from its kind's entry (zero/gemm/kind_defaults.h): the GEMV rules, the rows by thread count, the
+// register file, the W8 tile's values. Once per engine (each GPU of a split its own), on the GEMVs' path, so not
+// recomputed. The MoE-dependent default (the one-token GEMV's reads ahead) is xe2_gemv_pf_kind's, also once
+mutable std::once_flag gd_once_;
+mutable gemm::GpuDefaults gd_;
+const gemm::GpuDefaults& gemm_defaults() const {
+  std::call_once(gd_once_, [this] { gd_ = gemm::defaults_for(gemm_kind(), cl_.xmx, (int)zrt::hw_threads(), false); });
+  return gd_;
+}
 // the route of the product running now, set by the branches of today's code as the layer takes them over (gemm_op.h)
 gemm::Route gemm_route_ = gemm::Route::None;
 // A route for a scope of today's code (a branch of matmul1, a product gemm_run runs): gemm_route_ and the thread's
@@ -228,13 +237,19 @@ void plan_tile(const GpuWeight& w, int Mp, int acc, gemm::TileParams& t) const {
   //  default: 16 tokens, 256 registers, one column group)
   const bool pt = p140_take(w, Mp);
   t.form = pt ? 1 : p140_ ? 0 : -1;
-  // (gemm_tm and xe2_cg_for read their switches once, statics, and build nothing: computing them here, before
-  //  mm_tile's decode and x16 attempt, changes no state, and a plan the f16 GEMM takes leaves them unused)
-  t.cg = pt ? 2 : p140_ ? 1 : xe2_cg_for(w.N);
-  t.tm = pt ? 32 : p140_ ? 16 : gemm_tm();
-  static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 4;
-  static const int wgy_max = getenv("ARC_GEMM_WGY") ? atoi(getenv("ARC_GEMM_WGY")) : 8;
-  static const int sk_sb = getenv("ARC_GEMM_SPLIT") ? std::clamp(atoi(getenv("ARC_GEMM_SPLIT")), 0, 4096) : 17;
+  // (the GPU's default, its kind's entry (zero/gemm/kind_defaults.h), unless a switch is set: ARC_GEMM_CG, ARC_GEMM_TM,
+  //  ARC_GEMM_SPLIT, ARC_GEMM_RG, ARC_GEMM_WGY)
+  const gemm::GpuDefaults& gd = gemm_defaults();
+  static const bool cg_set = getenv("ARC_GEMM_CG") != nullptr, tm_set = getenv("ARC_GEMM_TM") != nullptr;
+  const int cg_def = gd.tile_cg > 0 && (w.N / 16) % gd.tile_cg == 0 ? gd.tile_cg : 1;
+  t.cg = pt ? 2 : p140_ ? 1 : cg_set ? xe2_cg_for(w.N) : cg_def;
+  t.tm = pt ? 32 : p140_ ? 16 : tm_set ? gemm_tm() : gd.tile_tm;
+  static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 0;
+  static const bool wgy_set = getenv("ARC_GEMM_WGY") != nullptr;
+  static const int wgy_env = wgy_set ? atoi(getenv("ARC_GEMM_WGY")) : 0;
+  const int wgy_max = wgy_set ? wgy_env : gd.tile_wgy_max;
+  static const int sk_env = getenv("ARC_GEMM_SPLIT") ? std::clamp(atoi(getenv("ARC_GEMM_SPLIT")), 0, 4096) : -1;
+  const int sk_sb = sk_env >= 0 ? sk_env : gd.tile_split_sb;
   // Long reductions are split into ~17-superblock pieces (the activation slab of a token-row group then stays in L3);
   // later pieces accumulate into C. Token rows are swept together per weight slice (rgroup).
   // (ARC_GEMM_SPLIT: superblocks per split-K piece, default 17; 0: no split-K; clamped: no overflow of the piece count.
@@ -244,7 +259,7 @@ void plan_tile(const GpuWeight& w, int Mp, int acc, gemm::TileParams& t) const {
   //  silu(gate) * u1 + u2; no model fuses it over rows longer than 8192 yet)
   const int nsb = w.K / 256;
   t.splits = acc != 2 && w.K > 8192 && sk_sb > 0 ? (nsb + sk_sb - 1) / sk_sb : 1;
-  t.rgroup = rg_env;
+  t.rgroup = rg_env > 0 ? rg_env : gd.tile_rgroup;
   t.wgy = 1;
   if (t.tm > 0 && Mp % t.tm == 0)  // (a shape the tile does not cover: mm_tile throws before any launch)
     while (t.wgy < wgy_max && (Mp / t.tm) % (t.wgy * 2) == 0) t.wgy *= 2;

@@ -2,6 +2,15 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Phase 2 of the shared GEMM layer, third part: each GPU kind has an entry of defaults.** Nothing changes for users.
+  The logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
+  - **The entries** (`zero/gemm/kind_defaults.h`): the GEMV rules of the 16-lane cards, the one-token rows by type
+    (the B60 / B65's and the Data Center GPU Max's exceptions), the register file and the prompt tile's defaults now
+    come from the GPU kind's entry, not from expressions of its traits. A switch set by hand still wins.
+  - **The check:** `tests/test_gemm_params.cpp` compares every kind's entry with the expressions it replaced, with
+    DPAS on and off and 29 switch settings: 8,352 cases, all equal.
+  - One test-only case changes: `ARC_NO_SG8=1` (the 16-lane kernels forced on an 8-lane GPU) no longer gives an
+    Alchemist card the B-series' GEMV rules and register file, because the kind is the hardware.
 - **Replay no longer turns itself off when a generation step changes shape** (on by default on the B-series).
   - **Before:** a step was one recording. When a step launched other kernels than the one before it (a kernel built
     during the first generation step, a QSA block step, an expert cache miss), the step fell back and recorded again,

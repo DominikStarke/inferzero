@@ -8,6 +8,7 @@
 #pragma once
 #include "../clrt.h"  // (cl_mem)
 #include "kind.h"     // (Kind, kind_name, kind_of)
+#include "kind_defaults.h"  // (the per-kind entries: GpuDefaults, defaults_for)
 #include <cstddef>
 #include <cstdint>
 #include <source_location>

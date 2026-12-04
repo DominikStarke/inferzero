@@ -156,10 +156,10 @@
            h8_row();
   }
   // (128 registers only where a register is 64 bytes: on a GPU with 8-lane sub-groups, 32-byte registers, ocloc shows
-  //  the XMX GEMM spilling with 128)
+  //  the XMX GEMM spilling with 128. The kinds with 16-lane sub-groups only, their entry's grf128: zero/gemm/kind_defaults.h)
   bool xe2_grf128() const {
     static const bool xmx_try = getenv("ARC_XMX_TRY") != nullptr;  // (read once: on the verification GEMVs' path)
-    return xe2_ && (!cl_.sg8 || xmx_try);
+    return xe2_ && (gemm_defaults().grf128 || xmx_try);
   }
 
   // the dense prompt GEMM with the default register file (128) instead of 256 registers per thread: more threads per
@@ -336,11 +336,14 @@
     static const bool probe2 = getenv("ARC_GV_PROBE") && atoi(getenv("ARC_GV_PROBE")) == 2;
     if (gemv_pf_kind_ < 0 && deep >= 2 && !probe2) gemv_pf_kind_ = 3;
     if (gemv_pf_kind_ < 0) {
+      // (the kind's default: 1 the window ahead (dense), 2 the prefetch (MoE) on the cards with the GEMV rules, else 0;
+      //  zero/gemm/kind_defaults.h)
+      const int def = gemm::defaults_for(gemm_kind(), cl_.xmx, (int)zrt::hw_threads(), hp.n_expert > 0).gemv_pf;
       static const int dbe = getenv("ARC_GEMV_DB") ? (atoi(getenv("ARC_GEMV_DB")) != 0 ? 1 : 0) : -1;
       static const bool probe = getenv("ARC_GV_PROBE") != nullptr, pf_set = getenv("ARC_GEMV_PF") != nullptr;
-      const bool db = !probe && (dbe < 0 ? (cl_.xmx && !cl_.sg8 && !zrt::integrated() && hp.n_expert == 0 && !pf_set) : dbe == 1);
+      const bool db = !probe && (dbe < 0 ? (def == 1 && !pf_set) : dbe == 1);
       static const int pf = getenv("ARC_GEMV_PF") ? (atoi(getenv("ARC_GEMV_PF")) != 0 ? 1 : 0) : -1;
-      const bool on = pf < 0 ? (cl_.xmx && !cl_.sg8 && !zrt::integrated()) : pf == 1;
+      const bool on = pf < 0 ? def != 0 : pf == 1;
       gemv_pf_kind_ = db ? 1 : on ? 2 : 0;
     }
     return gemv_pf_kind_;
@@ -366,7 +369,7 @@
   int xe2_gemv_threads() const {  // (the GPU's thread count where ARC_GEMV_WAVE is on, else 0)
     if (gemv_threads_ < 0) {
       static const int e = getenv("ARC_GEMV_WAVE") ? (atoi(getenv("ARC_GEMV_WAVE")) != 0 ? 1 : 0) : -1;
-      const bool on = e < 0 ? (cl_.xmx && !cl_.sg8 && !zrt::integrated()) : e == 1;
+      const bool on = e < 0 ? gemm_defaults().gemv_wave : e == 1;  // (the kind's entry: the cards with the GEMV rules)
       gemv_threads_ = on ? (int)zrt::hw_threads() : 0;
     }
     return gemv_threads_;
@@ -374,8 +377,10 @@
   int xe2_gemv_rows(const GpuWeight& w, int rows) const {
     static const bool fixed = getenv("ARC_GVROWS") != nullptr;
     static const bool wave_set = getenv("ARC_GEMV_WAVE") != nullptr;
-    // (a Max: one row, as ARC_GVROWS=1, see xehpc_on; 1,280 threads or fewer: by type, see xe2_t1280)
-    const int t = fixed || xehpc_on() || (!wave_set && xe2_t1280()) ? 0 : xe2_gemv_threads();
+    // (a Max: one row, as ARC_GVROWS=1, see xehpc_on; 1,280 threads or fewer: by type, see xe2_t1280. Both from the
+    //  kind's entry, t1_by_type: -1 a Max, 1 a B-series card of 1,280 threads or fewer)
+    const int tb = gemm_defaults().t1_by_type;
+    const int t = fixed || tb < 0 || (!wave_set && tb > 0) ? 0 : xe2_gemv_threads();
     if (t <= 0 || w.N <= t || w.N > 65536) return rows;
     return w.N <= 4 * t ? 4 : 1;
   }
