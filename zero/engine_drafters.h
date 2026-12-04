@@ -942,12 +942,10 @@
     spec_ = false;
     pos += T;
     head_rows(0, T, out_norm_, hver_);
-    if (!skip_logits_read())  // (engine_compact.h)
-      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)hp.n_vocab * T * 4, spec_logits_host_.data(),
-                                   0, nullptr, nullptr));
     // (a split model: this shard's rows of the vocabulary per row; TpMirror::kSpec joins them)
-    CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * T * 4, spec_logits_host_.data(),
-                                 0, nullptr, nullptr));
+    if (!skip_logits_read())  // (engine_compact.h)
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * T * 4, spec_logits_host_.data(),
+                                   0, nullptr, nullptr));
     if (pos > written_hi_) written_hi_ = pos;
     collect_profile();
     return host_rows(spec_logits_host_);
