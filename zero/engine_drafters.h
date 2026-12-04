@@ -887,6 +887,7 @@
     if (hp.hc && hp.ple_layer >= 0) hc_spec_save(tok);  // (before embed: it advances the token ids)
     else if (hp.qsa_own) qsa_spec_save();               // (the QSA 27B: its tails, engine_qwen.h)
     ring_guard(T);  // (Gemma: a snapshot's rings' window, see Engine::forward)
+    zrt::RpScope replay_step(replay_family(), 100 + T);
     embed(toks.data(), T, 16);
     if (dfl_) dfl_window(pos, T);
     spec_ = !gemma_mtp_;

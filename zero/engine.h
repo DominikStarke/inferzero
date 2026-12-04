@@ -982,7 +982,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     //  drafting's verification passes, 2-8 rows, run as without it)
     const char* why = dsp_ ? "not with DSpark drafting"
                       : profile ? "not with the profiler"
-                      : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
+                      : !pp_first() || !pp_last() ? "not on a layer split"
                       : nullptr;
     if (why && !rp_said_ && (rp_said_ = true) && first_for_device("replay_not_used"))  // (the flag first: no lock a token)
       zlog::eprintf("inferzero: %s: %s\n", zrt::rp_unused(), why);
@@ -1045,6 +1045,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       //   One key for all fell back every time the kinds alternated: Qwen4 on a B580 and the laptop, 9 of 9 recordings,
       //   "another kernel or count", ARC_REPLAY_WHY=1 naming qsa_pool where qsa_tail was recorded; 2026-12-04, #123)
       zrt::RpScope replay_step(n == 1 && replay_family(), n == 1 ? replay_key() : 1);
+      // (ARC_REPLAY=1, zero/replay.h: a generated token's step (or a drafting verification pass, 1..8 rows, keyed by
+      //  row count) recorded once and replayed; until here the step's code runs unchanged, the launches compared with
+      //  the recording. Opt-in, every model, replay_family)
+      zrt::RpScope replay_step(n >= 1 && n <= 8 && replay_family(), n);
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);
