@@ -25,6 +25,8 @@ Their speed can only be measured by users who have those cards (GitHub issue #4)
     server feature), where its code goes, what not to do, and the order of tests.
 
   How a change is reviewed and merged: [docs/pull-requests.md](docs/pull-requests.md).
+  The feature branches and how they are moved onto a new `origin/main`:
+  [docs/branch-structure.md](docs/branch-structure.md).
 - **Accuracy:** every model's next-token KL against an f32 reference stays at or below **0.015**, with two
   exceptions:
   - speech models stay below 0.01;
