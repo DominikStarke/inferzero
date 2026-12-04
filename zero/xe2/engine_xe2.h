@@ -323,10 +323,16 @@
   // in place of DB and PF, on any GPU; bit-identical. With ARC_GV_PROBE=1 too (the reads' ceiling a D gives). The Pro
   // B65's GEMVs read ~220 bytes a sub-group in flight, gpu_bench's read kernel 2 KB (issue #47)
   mutable int gemv_pf_kind_ = -1;  // 0 none, 1 -DGEMV_DB, 2 -DGEMV_PF, 3 -DGEMV_DEEP=D
-  const std::string& xe2_gemv_pf() const {
+  // (the kind's build option; the shared layer's plan carries the kind, gemm::GemvParams::pf)
+  static const std::string& gemv_pf_def(int kind) {
     static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;
     static const std::string defs[4] = {std::string(), std::string(" -DGEMV_DB"), std::string(" -DGEMV_PF"),
                                         " -DGEMV_DEEP=" + std::to_string(std::clamp(deep, 2, 16))};
+    return defs[kind < 0 || kind > 3 ? 0 : kind];
+  }
+  const std::string& xe2_gemv_pf() const { return gemv_pf_def(xe2_gemv_pf_kind()); }
+  int xe2_gemv_pf_kind() const {
+    static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;
     static const bool probe2 = getenv("ARC_GV_PROBE") && atoi(getenv("ARC_GV_PROBE")) == 2;
     if (gemv_pf_kind_ < 0 && deep >= 2 && !probe2) gemv_pf_kind_ = 3;
     if (gemv_pf_kind_ < 0) {
@@ -337,7 +343,7 @@
       const bool on = pf < 0 ? (cl_.xmx && !cl_.sg8 && !zrt::integrated()) : pf == 1;
       gemv_pf_kind_ = db ? 1 : on ? 2 : 0;
     }
-    return defs[gemv_pf_kind_];
+    return gemv_pf_kind_;
   }
   // ARC_GV_SGNPOP=1 (2026-11-22, opt-in): the GEMVs' sign table computed, not read (decode.cl -DGV_SGNPOP: the 7-bit
   // index with its parity as bit 7, as ksigns_iq2xs holds it), for the codebook types (IQ2_XXS / IQ2_XS / IQ3_XXS);
@@ -455,9 +461,14 @@
   // file (128) on discrete cards: a Pro B60's 27B MTP went 43.3 -> 47.1 tok/s (issue #4, 2026-11-02); ARC_GEMV_MT_GRF=256
   // as before. The iGPUs keep 256 (the 125H forced to 128: 27B MTP 11.78 -> 9.57 tok/s, 2026-11-03)
   std::string xe2_gemv_mt_grf() const {
+    return xe2_gemv_mt_grf256() ? std::string("-cl-intel-256-GRF-per-thread ") : std::string();
+  }
+  // (the same as a flag: the shared layer's plan, gemm::GemvMtParams::grf256, with no string a call. Per engine, not
+  //  once: a split's GPUs may differ)
+  bool xe2_gemv_mt_grf256() const {
     static const std::string e = getenv("ARC_GEMV_MT_GRF") ? getenv("ARC_GEMV_MT_GRF") : "";
-    if (e == "128") return std::string();  // (asked for: any GPU, for its owner's sweep)
-    return xe2_grf128() && e != "256" ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
+    if (e == "128") return false;  // (asked for: any GPU, for its owner's sweep)
+    return !(xe2_grf128() && e != "256");
   }
 
   // QUEUE 31.8: the XMX prompt GEMM's activations with 2D block loads (cl_intel_subgroup_2d_block_io, gemm.cl -DX2D): a

@@ -78,14 +78,46 @@ inline const char* shape_name(Shape s) {
   }
 }
 
-// The planner's pick for one product (design 3.5; Phase 2's first part): the route, the shape class it was chosen
-// for, and why. Phase 2 starts with the pick today's code makes (Engine::plan_dense, zero/gemm/layer.h), so the
-// results stay bit for bit. The route's parameters (rows per sub-group, split-K, the register file, the work-group)
-// move into the plan with the per-kind catalog entries that follow
+// The route's parameters (design 3.5; Phase 2's second part): what its kernel is built with and launched over, chosen
+// by the planner (Engine::plan_dense, zero/gemm/layer.h) with today's rules, so the route function only reads them.
+// One token's GEMV (gemv / gemv_v). Its kernel and values are kept on the weight at their first use, as before
+struct GemvParams {
+  bool vk = false;      // gemv_v (the codebook and super-block types), else gemv
+  int rows = 1;         // rows per sub-group: the plain form's (gemv1_rows) ...
+  int srows = 1;        // ... and with split-K (ARC_GEMV_SPLITK), the launch's own
+  int split = 1;        // sub-groups sharing a row group (1: no split-K)
+  bool fused = false;   // the two-pass form (-DQ2F: both passes over one read of the weights)
+  bool grf256 = false;  // the large register file (ARC_GEMV_GRF=256)
+  int pf = 0;           // the reads ahead: 0 none, 1 -DGEMV_DB, 2 -DGEMV_PF, 3 -DGEMV_DEEP (xe2_gemv_pf_kind)
+};
+// 2-8 rows' GEMV (gemv_mt / gemv_mt_v)
+struct GemvMtParams {
+  bool vk = false;      // gemv_mt_v, else gemv_mt
+  int rows = 1;         // rows per sub-group
+  int tb = 0;           // the rows the kernel is built for (twice the tokens in the two-pass form)
+  bool fused = false;   // the two-pass form (-DQ2F, the residuals as TB further rows)
+  bool grf256 = false;  // the large register file (xe2_gemv_mt_grf)
+};
+// a prompt chunk's GEMM on the W8 form (gemm.cl, gemm_x8.cl)
+struct TileParams {
+  int form = -1;   // -1 the GPU's default (DP4a, or XMX where on); the 140T preset: 1 XMX 32-token, 0 DP4a 16-token
+  int tm = 16;     // tokens a tile
+  int cg = 1;      // 16-column groups a work-group (ARC_GEMM_CG)
+  int splits = 1;  // split-K pieces (ARC_GEMM_SPLIT: ~17 superblocks a piece over K > 8192)
+  int wgy = 1;     // token tiles a work-group (up to ARC_GEMM_WGY)
+  int rgroup = 4;  // token rows swept together per weight slice (ARC_GEMM_RG)
+};
+
+// The planner's pick for one product (design 3.5): the route, the shape class it was chosen for, why, and the route's
+// parameters (the one of gemv / gemv_mt / tile its route reads). Phase 2 starts with the pick and the values today's
+// code makes, so the results stay bit for bit
 struct Plan {
   Route route = Route::None;
   Shape shape = T1;
   const char* why = "";
+  GemvParams gemv;
+  GemvMtParams mt;
+  TileParams tile;
 };
 
 // One product (design 3.1). Phase 1 carries what today's calls take; the fields Phase 2's planner needs (batching,
