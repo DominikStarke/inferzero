@@ -163,6 +163,13 @@ hide() { LC_ALL=C sed -E -f "$HIDE_SED"; }
 # (gpu_guard's own lines: its command line holds the full paths; anywhere in a line, since its copies can glue a
 #  fragment of output in front of one)
 dropped() { case "$1" in *"gpu_guard: "*) return 0;; esac; return 1; }
+# The last N lines of stdin, from a GPU hang record's time= line when the record starts before them and is near the
+# end (#130: a 12-line tail kept the record's end and dropped its time= / program= / kernel= lines). As the .ps1's
+# Select-LastLines.
+tail_rec() {
+  awk -v n="$1" '{ l[NR] = $0 } /(^|[[:space:]])time=[0-9][0-9][0-9][0-9]-/ { r = NR }
+    END { s = NR - n + 1; if (s < 1) s = 1; if (r && r < s && NR - r < 40) s = r; for (i = s; i <= NR; ++i) print l[i] }'
+}
 
 # Resume (as the .ps1's Read-KitFile): an earlier kit file of the same release that did not finish. Writes DIR/kept.txt
 # (its header and, per model, the steps that finished, as written), DIR/done.tsv (model file, title, the section's file
@@ -405,7 +412,7 @@ step() {  # TITLE KEEP_REGEX ENV(k=v, or -) ARGS...: one runz run through gpu_gu
   while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -E "$keep")
   if [ $code -ne 0 ]; then
     add "(exit code $code)"
-    while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -12)
+    while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail_rec 12)
   fi
   STEP_OUT="$o"  # (the run's whole output: step S reads the GPU's PCI id from step A's)
 }
@@ -434,7 +441,7 @@ proof() {  # MODEL
       add "logits $id: $(sha256sum "$dump" | cut -c1-16 | tr 'a-f' 'A-F'), ${gen:-?} tokens generated"
     else
       add "logits $id: not made (exit code $code)"
-      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -8)
+      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail_rec 8)
     fi
   done
   if [ ! -x "$gc" ]; then add "gemm_check: not in bin/ (a package before 2026-12-01: build it, ./build.sh gemm_check)"; return 0; fi
@@ -458,7 +465,7 @@ proof() {  # MODEL
   fi
   if [ $code -ne 0 ]; then
     add "(gemm_check exit code $code)"
-    while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -8)
+    while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail_rec 8)
   fi
 }
 
@@ -596,7 +603,7 @@ spill_scan() {  # MODEL
       # (a scan that did not finish, a load out of memory most likely: once more without the depth pass and the second
       #  slot, so the card's forms are still had; the Researcher's review)
       add "set $name : the scan failed (exit code $code); again without the depth pass and the second slot"
-      while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | grep -v '^[[:space:]]*$' | tail -4)
+      while IFS= read -r l; do add "  $l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | grep -v '^[[:space:]]*$' | tail_rec 4)
       if [ "$envs" = - ]; then
         o=$(bash "$GUARD" --timeout "$STEP_LIMIT" -- "$RUNZ" "$m" "${sa2[@]}" 2>&1); code=$?
       else
@@ -608,7 +615,7 @@ spill_scan() {  # MODEL
     fi
     if [ $code -ne 0 ] || [ -z "$sum" ]; then
       add "set $name : the scan failed (exit code $code)"
-      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail -6)
+      while IFS= read -r l; do add "$l"; done < <(printf '%s\n' "$o" | grep -v 'gpu_guard: ' | tail_rec 6)
       continue
     fi
     add "set $name : $sum"
@@ -787,10 +794,10 @@ for m in "${MODEL_LIST[@]}"; do
       # (killed: exit code 137, or under systemd-inhibit its "terminated by signal KILL" line and exit code 1)
       FKILL=""; { [ "$FRC" = 137 ] || grep -q 'terminated by signal KILL' "$LOG"; } && FKILL=", killed (SIGKILL): on Linux often the out-of-memory killer, see dmesg"
       add "(the server ended before listening, after $FWAIT s: exit code $FRC$FKILL$([ "$FRC" = 124 ] && printf ', gpu_guard timeout'); its last lines:)"
-      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail -12);;
+      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail_rec 12);;
     *)
       add "(no \"listening on\" from the server after $FWAIT s: the kit stopped it; its last lines:)"
-      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail -12);;
+      while IFS= read -r l; do add "  $l"; done < <(grep -v 'gpu_guard: ' "$LOG" | grep -v '^[[:space:]]*$' | tail_rec 12);;
   esac
   fi
   # E at depth: one prompt pass (ARC_BENCH_RUNS=1) of each length up to the limit F found, then 128 generated tokens

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-04 (unreleased)
+
+- **Fixed: the Linux test guard refused on a GPU hang record more than 12 hours old (#130).** `bench/gpu_guard.sh`
+  counted any record of this boot, so a kit run a day after a hang stopped every step at it, while the engine and
+  `gpu_guard.ps1` already treat a record over 12 hours old as stale. It now reads the record's `time=` the same way. The
+  contributor kit's last-lines excerpts (`contrib_kit.sh` / `.ps1`) now start at the record's `time=` line when the
+  record began before them, so the `time=` / `program=` / `kernel=` lines are kept.
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts

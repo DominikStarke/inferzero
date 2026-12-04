@@ -162,6 +162,17 @@ function Hide-Names([string]$s, $hideList, $nameList, [string[]]$modelFiles) {
 # (gpu_guard's own lines: its command line holds the full paths; anywhere in a line, since its 500 ms copies can glue
 #  a fragment of output in front of one)
 function Test-Dropped([string]$l) { return $l -match 'gpu_guard: ' }
+# The last N lines, from a GPU hang record's time= line when the record starts before them and is near the end (#130:
+# a 12-line tail kept the record's end and dropped its time= / program= / kernel= lines). As the .sh's tail_rec.
+#   ... | Select-LastLines 12
+function Select-LastLines([int]$n) {
+  $a = @($input); $r = -1
+  for ($i = 0; $i -lt $a.Count; ++$i) { if ("$($a[$i])" -match '(^|\s)time=\d{4}-') { $r = $i } }
+  if ($a.Count -eq 0) { return @() }
+  $s = [Math]::Max(0, $a.Count - $n)
+  if ($r -ge 0 -and $r -lt $s -and $a.Count - 1 - $r -lt 40) { $s = $r }
+  return $a[$s..($a.Count - 1)]
+}
 
 # Resume: an earlier kit file of the same release that did not finish. Its header and, per model, the steps that
 # finished are kept (text as it was written, already hidden); a step is not kept when it failed (an exit code, a scan
@@ -468,7 +479,7 @@ function Invoke-Proof([string]$m) {
       Add-Line ("logits $($k.id): " + $hx.Substring(0, 16) + ", $gen tokens generated")
     } else {
       Add-Line "logits $($k.id): not made (exit code $code)"
-      foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() }
+      foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-LastLines 8)) { Add-Line $l.TrimEnd() }
     }
   }
   $gc = Join-Path $root "bin\gemm_check.exe"
@@ -491,7 +502,7 @@ function Invoke-Proof([string]$m) {
         Add-Line "skipped $($g.Count): $($g.Name)"
       }
     }
-    if ($code -ne 0) { Add-Line "(gemm_check exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 8)) { Add-Line $l.TrimEnd() } }
+    if ($code -ne 0) { Add-Line "(gemm_check exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-LastLines 8)) { Add-Line $l.TrimEnd() } }
   }
   $ErrorActionPreference = $eap
 }
@@ -610,7 +621,7 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
       # (a scan that did not finish, a load out of memory most likely: once more without the depth pass and the second
       #  slot, so the card's forms are still had; the Researcher's review)
       Add-Line "set $s : the scan failed (exit code $code); again without the depth pass and the second slot"
-      foreach ($l in (($o -split "`r?`n") | Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-Object -Last 4)) { Add-Line "  $($l.TrimEnd())" }
+      foreach ($l in (($o -split "`r?`n") | Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-LastLines 4)) { Add-Line "  $($l.TrimEnd())" }
       $sa2 = @("--spill-scan", "--spill-depth", "0", "--spill-no-batch") + @(if ($s -ne "defaults") { "--spill-dry" })
       $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -TimeoutS $StepLimit -- $runz $m @sa2 2>&1 | Out-String
       $code = $LASTEXITCODE
@@ -620,7 +631,7 @@ function Invoke-SpillScan([string]$m, [string]$aOut) {
     foreach ($e in $envs.Keys) { Remove-Item "Env:$e" -ErrorAction SilentlyContinue }
     if ($code -ne 0 -or -not $sum.Success) {
       Add-Line "set $s : the scan failed (exit code $code)"
-      foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 6)) { Add-Line $l.TrimEnd() }
+      foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-LastLines 6)) { Add-Line $l.TrimEnd() }
       continue
     }
     Add-Line "set $s : $($sum.Groups[1].Value)"
@@ -667,7 +678,7 @@ function Invoke-Step([string]$title, [string]$m, [string[]]$a, [hashtable]$envs,
   foreach ($e in $envs.Keys) { Remove-Item "Env:$e" -ErrorAction SilentlyContinue }
   Add-Line ("runz <model> " + ($a -join " ") + $(if ($envs.Count) { "  (" + (($envs.Keys | ForEach-Object { "$_=$($envs[$_])" }) -join " ") + ")" } else { "" }))
   foreach ($l in ($o -split "`r?`n")) { if ($l -match $keep) { Add-Line $l.TrimEnd() } }
-  if ($code -ne 0) { Add-Line "(exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-Object -Last 12)) { Add-Line $l.TrimEnd() } }
+  if ($code -ne 0) { Add-Line "(exit code $code)"; foreach ($l in (($o -split "`r?`n") | Where-Object { -not (Test-Dropped $_) } | Select-LastLines 12)) { Add-Line $l.TrimEnd() } }
   $script:StepOut = $o  # (the run's whole output: step S reads the GPU's PCI id from step A's)
 }
 # the processes started by one process, its children's children too
@@ -809,7 +820,7 @@ try {
     # (how the server's run ended, always a line: #117's Inkling F printed nothing, and a server that is killed or
     #  crashes prints none of the lines above)
     $fLast = @(foreach ($f in @($log, "$log.out")) { if (Test-Path -LiteralPath $f) { Get-Content -Encoding UTF8 -LiteralPath $f } }) |
-      Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-Object -Last 12
+      Where-Object { $_.Trim() -and -not (Test-Dropped $_) } | Select-LastLines 12
     if ($fState -eq "listening") { Add-Line "(the server was listening after $fWait s; the kit stopped it)" }
     else {
       if ($fState -eq "ended") { Add-Line "(the server ended before listening, after $fWait s: exit code $fRc$(if ("$fRc" -eq '124') { ', gpu_guard timeout' }); its last lines:)" }

@@ -140,7 +140,9 @@ elapsed_s=84.2
 - **The check:** every program built on `clrt.h` checks the marker when it opens the device, before creating a queue. A marker from this boot means it refuses, exit code 3:
 
   `inferzero: a GPU hang at 03:51 in attn_x8 (attn_bench): restart the computer before using the GPU again (or delete <path>, or set ARC_IGNORE_HANG=1)`
-- **Clearing it:** a restart clears it by itself (a marker from an older boot is deleted with an info line). `runz --clear-hang` deletes it.
+- **Clearing it:** a restart clears it by itself (a marker from an older boot is deleted with an info line). A marker
+  more than 12 hours old (its `time=`) is stale and is deleted too (`kStaleS`; on Windows Fast Startup keeps the time
+  since boot over a "Shut down"). `runz --clear-hang` deletes it.
 - **A marker that can't be read** is ignored with a warning, never treated as a hang: a corrupt file must not lock anyone out.
 
 ### Linux discrete cards: probe and clear
@@ -171,8 +173,8 @@ llama.cpp ran on the same card minutes later, while our marker asked for a resta
   - `ARC_IGNORE_HANG=1` still runs anyway;
   - the OpenCL-only path (`src/clrt.h`) has no probe, so it refuses, and a Level Zero program started first clears
     the marker;
-  - `bench/gpu_guard.sh` refuses on any marker from this boot. It is the laptop's tool for test runs, and the
-    developer clears the marker by hand.
+  - `bench/gpu_guard.sh` refuses on a marker from this boot, with no probe. It is the laptop's tool for test runs,
+    and the developer clears the marker by hand.
 - **The driver's job timeout:** `xe` reads it per engine from
   `/sys/class/drm/card*/device/tile0/gt0/engines/ccs*/job_timeout_ms` (root can raise it). A kernel that runs longer
   is reset as a hang. A very long prompt chunk on a slow card can reach it; inferzero's own wait limit
@@ -188,7 +190,9 @@ For our own GPU tests, mostly the laptop's:
 .\bench\gpu_guard.ps1 -TimeoutS 60 -- .\bin\attn_bench.exe --edge
 ```
 
-1. **Refuses to start** when the marker is from this boot, or when another GPU job is running. That means one of the GPU programs (`runz`, `serverz`, `attn_bench`, `xw_peak`, `gpu_bench`, `ref_forward`), or a lock file `~/.inferzero/gpu_guard.lock` held by a live PID. A lock whose PID is gone is stale and is removed.
+1. **Refuses to start** when the marker is from this boot and at most 12 hours old (as the engine counts it; both
+   guards since #130, where `gpu_guard.sh` refused on a day-old record the engine had stopped counting), or when
+   another GPU job is running. That means one of the GPU programs (`runz`, `serverz`, `attn_bench`, `xw_peak`, `gpu_bench`, `ref_forward`), or a lock file `~/.inferzero/gpu_guard.lock` held by a live PID. A lock whose PID is gone is stale and is removed.
 2. **Keeps the machine and the screen awake** for the run: `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)`, a request of this process only, not a settings change. Released at the end, also on Ctrl+C (`try / finally`). On Linux, `systemd-inhibit` when it is there. It is tried once first: over SSH polkit can refuse it, and in a container there may be no system bus. When it is refused, the run goes on without it and one warning line says so.
 3. **Runs the command** with its output to the console and a log file, and returns its exit code.
 4. **On timeout:** kills the process tree. If it is still alive 10 s later (stuck in the driver), it writes the marker with `kind=hang, killed=no` and says so; no further runs start.
