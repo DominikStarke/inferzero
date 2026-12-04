@@ -15,20 +15,28 @@ origin/main
  ├── feat/tp-sums              5   the sum kernel, its benchmark, the P2P switch
  ├── feat/session-cache        7   the prompt and session caches on a split model
  ├── feat/fn-mixer-split       1   Flash Next's mixer up projection split
+ ├── feat/replay-split         2   ARC_REPLAY=1 on a split model and on verify() passes
+ ├── feat/gemv-mt-db           1   gemv_mt: one-window read-ahead (-DGEMV_DB)
+ ├── feat/gemv-mt-gu           1   gemv_mt: gate and up in one launch (-DGU2)
+ ├── feat/moe-nvfp4-xmx        1   16-lane XMX MoE NVFP4 kernels, 16-row repacking
+ ├── fix/tp-pipe-4gpu-p2p      1   drain put pieces before res copies (4+ GPUs, P2P)
+ ├── docs/branch-structure     1   this file
  │
  ├── feat/tp-sum-stride        7   = feat/tp-sums + 2 (the parts' distance)
  ├── feat/tp-sum-batch        12   = feat/mtp-split + feat/tp-sums + 4 (the inboxes)
+ ├── feat/gemv-mt-xmx          2   the 16-lane XMX Q4_K GEMV for 2..8 tokens
+ ├── feat/q4k-repack           6   = feat/gemv-mt-xmx + 4 (the 16-row Q4_K layout)
  │
- ├── test/b60-optimizations   26   = a merge of mtp-split, tp-sums, session-cache,
- │                                  tp-sum-stride and tp-sum-batch
- └── feat/vision-split        27   = test/b60-optimizations + 1 (images on a split model)
+ ├── test/b60-optimizations   50   = a merge of every branch above
+ └── feat/vision-split        51   = test/b60-optimizations + 1 (images on a split model)
 ```
 
-**Why two branches carry others.** `feat/tp-sum-stride` changes the line `feat/tp-sums` introduces, and
-`feat/tp-sum-batch` adds to the MTP loop `feat/mtp-split` writes in `runz.cpp`. Neither compiles without its
-parent, so each is built on top of it. The other four are independent.
+**Why some branches carry others.** `feat/tp-sum-stride` changes the line `feat/tp-sums` introduces, and
+`feat/tp-sum-batch` adds to the MTP loop `feat/mtp-split` writes in `runz.cpp`. `feat/q4k-repack` changes the kernel
+`feat/gemv-mt-xmx` adds. None of them compiles without its parent, so each is built on top of it. The others are
+independent.
 
-**`test/b60-optimizations` is the integration branch.** It is a merge of the five feature branches, not a rebase of
+**`test/b60-optimizations` is the integration branch.** It is a merge of the feature branches, not a rebase of
 them: its history keeps the merges, so a branch that is moved forward can be merged again without rewriting it.
 
 ## 2. Moving the structure forward
@@ -71,11 +79,11 @@ The order matters only for the two branches that carry others: `feat/tp-sums` be
 
 ```bash
 git checkout -q --detach origin/main
-git merge --no-ff feat/mtp-split        -m "Merge feat/mtp-split into test/b60-optimizations"
-git merge --no-ff feat/tp-sums          -m "Merge feat/tp-sums into test/b60-optimizations"
-git merge --no-ff feat/session-cache    -m "Merge feat/session-cache into test/b60-optimizations"
-git merge --no-ff feat/tp-sum-stride    -m "Merge feat/tp-sum-stride into test/b60-optimizations"
-git merge --no-ff feat/tp-sum-batch     -m "Merge feat/tp-sum-batch into test/b60-optimizations"
+for b in feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split feat/replay-split \
+         feat/gemv-mt-db feat/gemv-mt-gu feat/moe-nvfp4-xmx fix/tp-pipe-4gpu-p2p docs/branch-structure \
+         feat/tp-sum-stride feat/tp-sum-batch feat/gemv-mt-xmx feat/q4k-repack; do
+  git merge --no-ff "$b" -m "Merge $b into test/b60-optimizations"
+done
 ./build.sh runz serverz
 git branch -f test/b60-optimizations HEAD
 ```
@@ -93,8 +101,10 @@ git branch -f feat/vision-split HEAD
 
 ```bash
 # every branch is on the new base and holds only its own commits
-for b in feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split \
-         feat/tp-sum-stride feat/tp-sum-batch test/b60-optimizations feat/vision-split; do
+for b in feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split feat/replay-split \
+         feat/gemv-mt-db feat/gemv-mt-gu feat/moe-nvfp4-xmx fix/tp-pipe-4gpu-p2p docs/branch-structure \
+         feat/tp-sum-stride feat/tp-sum-batch feat/gemv-mt-xmx feat/q4k-repack \
+         test/b60-optimizations feat/vision-split; do
   printf '%-26s ' "$b"; git rev-list --left-right --count origin/main...$b
 done
 
@@ -112,11 +122,16 @@ reading the file afterwards.
 ### 2.5 Push and clean up
 
 ```bash
-git push fork feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split \
-              feat/tp-sum-stride feat/tp-sum-batch test/b60-optimizations feat/vision-split
+git push fork feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split feat/replay-split \
+              feat/gemv-mt-db feat/gemv-mt-gu feat/moe-nvfp4-xmx fix/tp-pipe-4gpu-p2p docs/branch-structure \
+              feat/tp-sum-stride feat/tp-sum-batch feat/gemv-mt-xmx feat/q4k-repack \
+              test/b60-optimizations feat/vision-split
 # the branches that already exist on fork need --force-with-lease: their history was rewritten
-git push --force-with-lease fork feat/mtp-split feat/tp-sums feat/session-cache \
-                                feat/tp-sum-stride feat/tp-sum-batch test/b60-optimizations
+git push --force-with-lease fork feat/mtp-split feat/tp-sums feat/session-cache feat/fn-mixer-split \
+                                feat/replay-split feat/gemv-mt-db feat/gemv-mt-gu feat/moe-nvfp4-xmx \
+                                fix/tp-pipe-4gpu-p2p docs/branch-structure feat/tp-sum-stride \
+                                feat/tp-sum-batch feat/gemv-mt-xmx feat/q4k-repack \
+                                test/b60-optimizations feat/vision-split
 
 git worktree remove /tmp/wt --force
 ```
