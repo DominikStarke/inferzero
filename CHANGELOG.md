@@ -2,6 +2,16 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fixed: Qwen4-35B-A3B keeps room for its image encoder.**
+  - **Before:** the server kept no GPU memory for Qwen4's image encoder, so the expert cache took it all. The first
+    image request then pushed the encoder past the GPU's share:
+    - generation slowed from 11 to 2.8 tok/s;
+    - on the laptop, continuing a saved image conversation in `--fast` mode hung the GPU.
+  - **Now:** the encoder's room is kept, as for Qwen3.5 / 3.6 / 3.8. The expert cache is smaller by that much
+    (laptop: 13.97 -> 12.73 GiB). `--mmproj -` (no images) gives the room back.
+  - **Also:** `ARC_CHECK_ROUTES=1`, a debug check that stops an MoE model on the host when an expert's routing or cache
+    address is wrong, before the GPU reads it (docs/gpu-failsafe.md).
+
 - **Fixed: `--mtp` no longer loads a DFlash2 drafter made for another Qwen version.**
   - **Before:** the server matched a drafter to a model by its width and layer count only, and Qwen4-35B-A3B has the
     same as Qwen3.6-35B-A3B (2,048 and 40), so Qwen4 loaded the 35B's drafter.
@@ -15,9 +25,9 @@
   - **Accuracy:** within the limit, KL 0.0133 with its sparse attention.
   - **Speed:** untuned. A faster version comes with the shared GEMM layer and will replace this path.
   - **Saying so:** the model list marks it experimental, and a line at load says the same.
-  - **Known issue:** continuing a saved image conversation in `--fast` mode lost the GPU once on the laptop. Not
-    reproduced yet. The default precise mode does not save conversations. (A second issue, `--mtp` loading another
-    model's drafter, is fixed above.)
+  - **Known issue, fixed above:** continuing a saved image conversation in `--fast` mode lost the GPU once on the
+    laptop. The cause was no memory kept for the image encoder. (A second issue, `--mtp` loading another model's
+    drafter, is fixed above too.)
 
 - **Image prompts past the sparse attention's dense range now use image positions in its indexer too.**
   - **The bug:** in Qwen4's and Flash Next's sparse attention (QSA), the indexer scored keys and queries at plain

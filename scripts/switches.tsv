@@ -30,6 +30,7 @@ ARC_AUDIO_REPLY	tests	no	none	stays hidden: test / log / profile
 ARC_AUDIO_WAV	tests	no	none	stays hidden: test / log / profile
 ARC_BATCH	command submission	no	user,sweep,kind,userdoc,test	stays: a user option
 ARC_BENCH_RUNS	logs, profiles and the KL tools	no	sweep,test	stays hidden: test / log / profile
+ARC_CHECK_ROUTES	tests	no	docs	stays: the failsafe
 ARC_CONV_GRF	DeltaNet	yes	docs	retire
 ARC_COPY_DRAFT	drafting	no	kind	alias of a user option (--copy-draft)
 ARC_COPY_MIN	drafting	no	kind	registry row
@@ -339,9 +340,12 @@ ARC_TP_TIMEOUT	the failsafe	no	kind	stays: the failsafe
 ARC_VCG	the prompt GEMMs	yes	docs	retire
 ARC_VCVARS	the kernels' build and cache	no	userdoc	stays: a user option
 ARC_VGDEFS	the prompt GEMMs	yes	docs	retire
+ARC_VIS_CTX	tests	no	none	stays hidden: test / log / profile
 ARC_VIS_EMB	tests	no	docs	stays hidden: test / log / profile
 ARC_VIS_LM	tests	no	userdoc	stays: a documented diagnostic
 ARC_VIS_LM_FORCE	tests	no	none	stays hidden: test / log / profile
+ARC_VIS_STATE	tests	no	docs	stays hidden: test / log / profile
+ARC_VIS_TEXT	tests	no	none	stays hidden: test / log / profile
 ARC_VIT_F32	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_VIT_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_VWGY	the prompt GEMMs	yes	docs	retire

@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, Qwen4-35B-A3B's image encoder reserve** (`tools/server_catalog.h` `encoder_reserve`: `qwen4exp`
+  counted).
+  - **Setup:** the laptop (125H, 32 GB, driver 32.0.101.9175), serverz with `--ctx 8192 --mmproj mmproj-BF16.gguf
+    --fast`, `ARC_QSA_TOPK=64`, `ARC_CHECK_ROUTES=1`. A saved text conversation is continued, then a saved image
+    conversation (1,364 tokens) is switched in and continued.
+  - **Memory:** the change takes RAM and GPU room from the expert cache, only when an image projector is loaded.
+
+    | | before | after |
+    |---|---:|---|
+    | expert cache | 13.97 GiB (8,733 slots, 83 %) | 12.73 GiB (7,954 slots, 76 %) |
+    | GPU shared in use before the image | 20.16 GiB of a 21.18 GiB budget | 18.90 GiB |
+    | free RAM before the image | 2.12 GiB | 3.46 GiB |
+    | the text continuation's generation, check on | 2.18 tok/s | **12.07 tok/s** |
+    | generation hits | 99.7 % (main, without the check) | 97.5 % |
+    | the image continuation | hung `moe_gateup_q` (first run, 16:14); 2.83 tok/s on a first image request | **11.81 tok/s**, answered |
+
+  - **Results:** the text answer is the same as main's byte for byte. runz and the golden don't use the reserve.
+  - **The engine's own state was ruled out first:** vision_testz with `ARC_VIS_STATE` saved an image conversation and
+    loaded it in a fresh process (293 and 1,318 positions, `--ctx` 8192, with and without the check). The logits
+    were the same bit for bit, with no hang.
+
 - **2026-12-04, QSA's indexer at the image rows' M-RoPE positions** (`zero/kernels/ops_flashnext.cl`
   `qsa_norm_rope` / `qsa_pool` / `qsa_tail` / `qsa_q`, `zero/engine_qwen.h` `qsa_seq`, `zero/engine_stream.h` the
   tail page). Qwen4 and Flash Next.
