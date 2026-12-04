@@ -2,6 +2,9 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fixed: `/v1/models` now says that Qwen4-35B-A3B is experimental**, as `--list-models` already did. The note is on
+  the loaded model and on its catalog entries, so the web UI and other clients can show it.
+
 - **Qwen4 and Flash Next now replay their generation steps** (on by default on the B-series).
   - **Before:** every recording fell back, because one step in four launches one more kernel (`qsa_pool`).
   - **Now:** those steps have a recording of their own. On the laptop, 64 tokens of Qwen4 fell back once instead of
