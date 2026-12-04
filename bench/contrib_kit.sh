@@ -784,7 +784,7 @@ for m in "${MODEL_LIST[@]}"; do
   stop_server "$GPID"; FRC=$?
   GPID=""
   while IFS= read -r l; do add "$(printf '%s' "$l" | sed -E 's/^[^ ]+ [^ ]+ [IWE] //')"; done \
-    < <(grep -v 'gpu_guard: ' "$LOG" | grep -E 'memory \(--ctx auto\)|--ctx auto|loaded|context|error|failed' |
+    < <(grep -v 'gpu_guard: ' "$LOG" | grep -E 'memory \(--ctx auto\)|--ctx auto|loaded|context|of the weights in host memory|error|failed' |
         sed -E 's/^[^ ]+ [^ ]+ [IWE] //' | awk '!seen[$0]++')  # (each line once, as the .ps1)
   # (how the server's run ended, always a line: #117's Inkling F printed nothing, and a server that is killed (the
   #  kernel's out-of-memory killer: exit code 137) or crashes prints none of the lines above)

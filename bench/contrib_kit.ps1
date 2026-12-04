@@ -806,7 +806,9 @@ try {
     foreach ($f in @($log, "$log.out")) {
       if (Test-Path -LiteralPath $f) {
         foreach ($l in (Get-Content -Encoding UTF8 $f)) {
-          if ($l -notmatch "memory \(--ctx auto\)|--ctx auto|loaded|context|error|failed") { continue }
+          # (and the server's "X GiB of the weights in host memory" line: its plan can put more of the weights on the
+          #  host than runz's, the encoder reserve and the snapshots counted, and the excerpt dropped it; #123's B580)
+          if ($l -notmatch "memory \(--ctx auto\)|--ctx auto|loaded|context|of the weights in host memory|error|failed") { continue }
           $l2 = ($l -replace '^\S+ \S+ [IWE] ', '').TrimEnd()
           # (the context the server chose: its "loaded in ... | ctx N |" line. Not "--ctx auto: N tokens", the model
           #  list's line, which a loading server does not print: the first version read that one and a mock printing it
