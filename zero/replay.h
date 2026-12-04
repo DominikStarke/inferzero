@@ -1,39 +1,45 @@
 // ARC_REPLAY=1 (opt-in, 2026-11-24, the command-list replay plan's (b); run on the laptop 2026-12-02, with
 // ARC_REPLAY_FORCE=1 since its driver reports no kernel-argument bit: every model's one-token steps replayed bit for
-// bit against ARC_REPLAY=0, 0 falling back; slower there, the iGPU's launches are cheap): a generation step recorded
-// once into mutable command lists (Level Zero
-// ZE_experimental_mutable_command_list), and later steps replayed from them with only what changed updated, instead of
-// every kernel appended again. Included at the end of zero/clrt.h; the engine marks a step with zrt::RpScope.
+// bit against ARC_REPLAY=0; slower there, the iGPU's launches are cheap): a generation step's kernels go to the GPU as
+// mutable command lists (Level Zero ZE_experimental_mutable_command_list) recorded once and appended again with only
+// what changed updated, instead of every kernel appended again. Included at the end of zero/clrt.h; the engine marks
+// a step with zrt::RpScope.
 //
 // How a step maps onto lists: its kernels in order, cut into segments wherever the immediate list gets anything else
-// or the host waits (zrt::flush: a copy, a fill; zrt::sync, wait_guarded: the same cuts as ARC_BATCH's). The first
-// step of a key records each segment into a mutable list (each kernel's command id kept, with the arguments, group
-// count and group size it was appended with) and appends it. A later step of that key runs the engine's code as
-// always (every set_args and launch), but a launch is compared with the recorded command at the same place instead of
-// appended: the same kernel, and for each argument its value now against the recorded one. At the segment's end the
-// differences go to the list in one zeCommandListUpdateMutableCommandsExp (arguments, group counts, group sizes), the
-// list is closed and appended again. Nothing about a model is assumed: whatever changes between tokens (the position,
-// a ring's slot, a buffer) is found by the comparison. The same kernels with the same arguments in the same order: the
+// or the host waits (zrt::flush: a copy, a fill; zrt::sync, wait_guarded: the same cuts as ARC_BATCH's). During a step
+// a launch is only noted (the kernel, its group count and size, its arguments' values), nothing is appended. At the
+// segment's end the noted launches find their list by their shape: the kernels in order (each with its argument count
+// and sizes) and how many segments of that shape came before in this step. The list found gets the differences in one
+// zeCommandListUpdateMutableCommandsExp (arguments, group counts, group sizes) and is appended again; a shape not seen
+// before is recorded into a new list and appended. The same kernels with the same arguments in the same order: the
 // same results, bit for bit (checked by runz --dump-logits against ARC_REPLAY=0).
+// (segment shapes, 2026-12-05: until then one recording a step, and a step whose shape changed (another kernel, more
+//  or fewer launches or segments) fell back and recorded again; after 8 in a row replay was off for the run. Inkling
+//  on a B580 and Qwen4's first 4K run on a Pro B60 turned off that way (#121, #123: "another kernel or count"), and
+//  QSA's steps needed keys of their own. Now a shape that recurs keeps its list, whatever the step around it, and a
+//  new one costs only its own segments' recording)
 //
-// Where a step does not match its recording (another kernel, more or fewer launches or segments, a kernel whose
-// arguments are not all known: local memory sizes, ARC_ARG_CACHE=0), or any GPU memory was freed since the recording
-// (zrt::mem_gen: Level Zero keeps a buffer argument's allocation, so a buffer freed and another made at the same
-// address must be set again, the 2026-11-04 crash), or an update fails, the step falls back: the commands it had taken
-// so far are appended one by one with their own arguments, the rest of the step runs as without ARC_REPLAY, and the
-// next step records again. After 8 steps in a row that fall back it is off for the run, with a line. A kernel released
-// (clReleaseKernel: a model unloaded, a kernel rebuilt) drops every recording of its GPU first. A segment is updated
-// only after its previous run has finished (its event, reset only once the update has gone through).
-// Supported only where the driver has the extension and its devices can update arguments, group counts and sizes
-// (ze_mutable_command_list_exp_properties_t); else one line and nothing per step. The counts at exit: steps replayed,
-// recorded, fallen back by reason, arguments updated.
+// The list's last run must be over before it is updated: a list whose run is still going (its event not signalled)
+// gets a second list of the same shape, recorded once, and the two take turns; the host waits only when both are
+// running. A kernel whose arguments are not all known (local memory sizes, ARC_ARG_CACHE=0) ends the segment and goes
+// to the immediate list as without ARC_REPLAY. A list recorded before any GPU memory was freed (zrt::mem_gen: Level
+// Zero keeps a buffer argument's allocation, so a buffer freed and another made at the same address must be set
+// again, the 2026-11-04 crash) is recorded again; an update the driver refuses drops the list and the segment's
+// launches go one by one. A step that records something counts toward a limit: 8 in a row, and replay is off for the
+// run, with a line (a model whose steps never repeat). At most 2,048 lists a GPU; past it a new shape goes one launch
+// at a time. A kernel released (clReleaseKernel: a model unloaded, a kernel rebuilt) drops every list of its GPU
+// first. Supported only where the driver has the extension and its devices can update arguments, group counts and
+// sizes (ze_mutable_command_list_exp_properties_t); else one line and nothing per step. The counts at exit: steps
+// replayed whole, steps with a segment recorded, lists recorded (second lists among them), segments without a list by
+// reason, arguments updated. ARC_REPLAY_WHY=1: a line for each list recorded after the first step, and why.
 // (the Researcher's review of ede9772: the failed update's event, sync()'s cut, the support check, the fallback limit,
 //  unload, the OOM retry, threads, the exception path, the reasons)
 #pragma once
 #include <cstddef>
+#include <algorithm>
 #include <exception>
-#include <map>
 #include <thread>
+#include <unordered_map>
 
 namespace zrt {
 // (the EXP form's structures and stype values, as oneapi-src/level-zero's ze_api.h; the EXT form needs Level Zero
@@ -155,8 +161,8 @@ inline bool rp_dev_ok(const Dev& d, uint32_t* flags = nullptr, uint32_t* list_fl
   if (force && got) return true;
   return got && (mp.mutableCommandFlags & 7u) == 7u;
 }
-// a launch's or step's leaving the replay, by reason (the exit line's counts)
-enum RpWhy { RpKernel, RpUntracked, RpMemGen, RpUpdate, RpOther, RpWhyN };
+// a segment's going without a list, by reason (the exit line's counts)
+enum RpWhy { RpMemGen, RpUpdate, RpCap, RpOther, RpWhyN };
 struct RpCmd {
   ZKernel* k = nullptr;
   uint64_t id = 0;
@@ -167,50 +173,65 @@ struct RpCmd {
 struct RpSeg {
   ze_command_list_handle_t l = nullptr;
   ze_event_handle_t done = nullptr;
-  bool used = false;  // (appended at least once and its event not reset since: wait for done before the next update)
+  bool used = false;  // (appended at least once and its event not reset since: its run must be over before an update)
+  uint32_t gen = 0;   // (zrt::mem_gen when recorded)
+  uint64_t last = 0;  // (the step it last ran in: of two lists both still running, the older one is waited for)
   std::vector<RpCmd> cmds;
 };
-struct RpStep {
-  std::vector<RpSeg> segs;
-  uint32_t gen = 0;     // (zrt::mem_gen when recorded)
-  bool complete = false;
+// a launch noted during a step: its arguments' values in Replay::note_args from a0, na of them
+struct RpNote {
+  ZKernel* k;
+  ze_group_count_t gc;
+  uint32_t ls[3];
+  uint32_t a0, na;
 };
 struct Replay {
-  std::map<int, RpStep> steps;
-  // (the step being run (-1 none) and the thread that began it: another thread's launches, flushes and waits on this
-  //  GPU (the server's speech models) go as without ARC_REPLAY, never into the step's lists; atomics, as they read them)
+  // (the lists by shape: the noted launches' kernels and argument counts hashed, with how many segments of that shape
+  //  came before in the step; one list, or two when the first was still running when its shape came again)
+  std::unordered_map<uint64_t, std::vector<RpSeg>> lists;
+  std::unordered_map<uint64_t, uint32_t> seen;  // (this step: segments of each shape so far)
+  std::vector<RpNote> notes;                    // (the segment under way)
+  std::vector<ZKernel::Arg> note_args;
+  uint64_t shape = 0;
+  // (the step being run (-1 none, -2 claimed) and the thread that began it: another thread's launches, flushes and
+  //  waits on this GPU (the server's speech models) go as without ARC_REPLAY, never into the step's lists; atomics, as
+  //  they read them)
   std::atomic<int> key{-1};
   std::atomic<std::thread::id> owner{};
-  // (a kernel was released while this GPU's recordings could not be dropped (another thread's step, or a thread of
-  //  another GPU): the owner drops them all at its next rp_begin or rp_end, and its step breaks at its next launch)
+  // (a kernel was released while this GPU's lists could not be dropped (another thread's step, or a thread of another
+  //  GPU): the owner drops them all at its next rp_begin, launch or rp_end)
   std::atomic<bool> stale{false};
-  bool rec = false, broken = false, off = false, dev_ok = false, dev_known = false;
-  // (steps since the last kept replay: a recording counts until a replay matches it, so record / fail / record / fail
-  //  reaches the limit; the Researcher's review of 9184768, 1)
-  int falls_in_row = 0;
-  size_t seg = 0, cmd = 0;
+  bool off = false, dev_ok = false, dev_known = false;
+  bool in_seg = false;    // (a segment's end under way: an out-of-memory hook that waits comes back through flush)
+  bool step_rec = false;  // (this step recorded a list)
+  int recs_in_row = 0;    // (steps in a row that recorded a list)
+  uint64_t step_no = 0;
+  size_t seg_no = 0, n_lists = 0;
   std::vector<RpFns::ArgDesc> argd;
   std::vector<RpFns::CountDesc> cntd;
   std::vector<RpFns::SizeDesc> sized;
-  ze_event_pool_handle_t pool = nullptr;
+  std::vector<ze_event_pool_handle_t> pools;
   std::vector<ze_event_handle_t> ev_free;
   uint32_t ord = 0;
   // (this thread is the step's: no other thread touches the rest of this struct while it is)
   bool mine() const { return key.load(std::memory_order_acquire) >= 0 && owner.load(std::memory_order_acquire) == std::this_thread::get_id(); }
 };
-inline std::atomic<uint64_t> rp_n_rep{0}, rp_n_rec{0}, rp_n_fall{0}, rp_n_upd{0}, rp_n_why[RpWhyN]{};
+inline constexpr size_t kRpMaxLists = 2048;  // (a GPU's lists at most: 4 pools of 512 events)
+inline std::atomic<uint64_t> rp_n_rep{0}, rp_n_rec{0}, rp_n_lists{0}, rp_n_second{0}, rp_n_out{0}, rp_n_upd{0},
+    rp_n_why[RpWhyN]{};
 inline void rp_stats_at_exit() {
   static std::once_flag f;
   std::call_once(f, [] {
     std::atexit([] {
-      zlog::eprintf("inferzero: ARC_REPLAY: %llu steps replayed, %llu recorded, %llu fell back (another kernel or count "
-                    "%llu, an untracked argument %llu, memory freed %llu, an update refused %llu, other %llu); %llu "
-                    "arguments updated\n",
+      zlog::eprintf("inferzero: ARC_REPLAY: %llu steps replayed whole, %llu with a list recorded (%llu lists, %llu of "
+                    "them second lists of a shape still running); segments one launch at a time: memory freed %llu, "
+                    "an update refused %llu, past %zu lists %llu, other %llu; %llu launches outside the lists (an "
+                    "untracked argument); %llu arguments updated\n",
                     (unsigned long long)rp_n_rep.load(), (unsigned long long)rp_n_rec.load(),
-                    (unsigned long long)rp_n_fall.load(), (unsigned long long)rp_n_why[RpKernel].load(),
-                    (unsigned long long)rp_n_why[RpUntracked].load(), (unsigned long long)rp_n_why[RpMemGen].load(),
-                    (unsigned long long)rp_n_why[RpUpdate].load(), (unsigned long long)rp_n_why[RpOther].load(),
-                    (unsigned long long)rp_n_upd.load());
+                    (unsigned long long)rp_n_lists.load(), (unsigned long long)rp_n_second.load(),
+                    (unsigned long long)rp_n_why[RpMemGen].load(), (unsigned long long)rp_n_why[RpUpdate].load(),
+                    kRpMaxLists, (unsigned long long)rp_n_why[RpCap].load(), (unsigned long long)rp_n_why[RpOther].load(),
+                    (unsigned long long)rp_n_out.load(), (unsigned long long)rp_n_upd.load());
     });
   });
 }
@@ -241,32 +262,267 @@ inline void rp_append_kernel(Dev& d, ZKernel* k, const ze_group_count_t* gc) {
     e = zeCommandListAppendLaunchKernel(d.cl, k->k, gc, nullptr, 0, nullptr);
   ZE_CHECK(e);
 }
-// a step's lists destroyed, their events back to the pool (each list's last run waited for first)
-inline void rp_drop(Dev& d, RpStep& s) {
-  Replay& r = *d.rp.load();
-  for (RpSeg& g : s.segs) {
-    if (g.used && g.done) wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
-    if (g.l) zeCommandListDestroy(g.l);
-    g.l = nullptr;
-    if (g.done) {
-      zeEventHostReset(g.done);
-      r.ev_free.push_back(g.done);
-    }
-    g.done = nullptr;
-    g.used = false;
-  }
-  s.segs.clear();
-  s.complete = false;
+// (ARC_REPLAY_WHY=1, a diagnostic, 2026-12-04: a line for each list recorded after a step's first, and why: a shape not
+//  seen before, a second list of a shape still running, memory freed since its recording. For finding what changes
+//  between steps on a model's path; nothing else changes)
+inline void rp_why_say(uint64_t step, size_t seg, const std::string& what) {
+  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
+  if (on) zlog::eprintf("inferzero: ARC_REPLAY_WHY: step %llu, segment %zu: %s\n", (unsigned long long)step, seg, what.c_str());
 }
-inline void rp_break(Dev& d, RpWhy why);
-// every recording of d dropped (a kernel about to be released: clReleaseKernel); not during a step of another thread
+// a list destroyed, its event back to the pool (its last run waited for first)
+inline void rp_drop_seg(Dev& d, Replay& r, RpSeg& g) {
+  if (g.used && g.done) wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
+  if (g.l) zeCommandListDestroy(g.l);
+  g.l = nullptr;
+  if (g.done) {
+    zeEventHostReset(g.done);
+    r.ev_free.push_back(g.done);
+  }
+  g.done = nullptr;
+  g.used = false;
+  if (r.n_lists) --r.n_lists;
+}
+inline void rp_drop_lists(Dev& d, Replay& r) {
+  for (auto& [key, v] : r.lists)
+    for (RpSeg& g : v) rp_drop_seg(d, r, g);
+  r.lists.clear();
+  r.n_lists = 0;
+}
+// the noted launches' kernels given each launch's arguments and group size in turn (fn after each: append it
+// somewhere), then every kernel touched set back to what the cache says it has (ARC_ARG_CACHE skips a value it
+// thinks the kernel already has). False when fn fails (the kernels set back all the same)
+template <class Fn>
+inline bool rp_each_note(Replay& r, Fn fn) {
+  std::vector<ZKernel*> touched;
+  touched.reserve(r.notes.size());
+  bool ok = true;
+  for (size_t j = 0; j < r.notes.size() && ok; ++j) {
+    const RpNote& n = r.notes[j];
+    for (uint32_t i = 0; i < n.na; ++i) {
+      const ZKernel::Arg& a = r.note_args[n.a0 + i];
+      ZE_CHECK(zeKernelSetArgumentValue(n.k->k, i, a.sz, a.v));
+    }
+    ZE_CHECK(zeKernelSetGroupSize(n.k->k, n.ls[0], n.ls[1], n.ls[2]));
+    touched.push_back(n.k);
+    ok = fn(j, n);
+  }
+  std::sort(touched.begin(), touched.end());
+  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+  for (ZKernel* k : touched) {
+    for (size_t i = 0; i < k->args.size(); ++i)
+      if (k->args[i].set) ZE_CHECK(zeKernelSetArgumentValue(k->k, (uint32_t)i, k->args[i].sz, k->args[i].v));
+    ZE_CHECK(zeKernelSetGroupSize(k->k, k->gx, k->gy, k->gz));
+  }
+  return ok;
+}
+// the noted launches to the immediate list one by one, as without ARC_REPLAY
+inline void rp_emit(Dev& d, Replay& r) {
+  rp_each_note(r, [&](size_t, const RpNote& n) { rp_append_kernel(d, n.k, &n.gc); return true; });
+}
+inline void rp_clear_notes(Replay& r) {
+  r.notes.clear();
+  r.note_args.clear();
+  r.shape = 0;
+}
+// a new list for a shape: a mutable in-order list and an event; false when there is none to have
+inline bool rp_new_seg(Dev& d, Replay& r, RpSeg& g) {
+  if (r.ev_free.empty() && r.pools.size() * 512 < kRpMaxLists) {
+    const uint32_t kEv = 512;
+    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, kEv};
+    ze_event_pool_handle_t pool = nullptr;
+    if (zeEventPoolCreate(ctx_of(d), &pd, 1, &d.dev, &pool) != ZE_RESULT_SUCCESS) return false;
+    r.pools.push_back(pool);
+    for (uint32_t i = 0; i < kEv; ++i) {
+      ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, i, 0x4 /* signal: host scope */, 0};
+      ze_event_handle_t e = nullptr;
+      if (zeEventCreate(pool, &ed, &e) == ZE_RESULT_SUCCESS) r.ev_free.push_back(e);
+    }
+    if (r.pools.size() == 1) {
+      uint32_t ng = 0;
+      zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, nullptr);
+      std::vector<ze_command_queue_group_properties_t> gp(ng);
+      for (auto& q : gp) q.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
+      zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, gp.data());
+      for (uint32_t i = 0; i < ng; ++i)
+        if (gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE) { r.ord = i; break; }  // (the immediate list's group)
+    }
+  }
+  if (r.ev_free.empty()) return false;
+  const RpFns::ListDesc md{(ze_structure_type_t)0x00020016, nullptr, 0};
+  BatchFns::ListDesc ld{0xfu /* ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC */, &md, r.ord, 8 /* in order */};
+  if (batch_fns(false).create(ctx_of(d), d.dev, &ld, &g.l) != ZE_RESULT_SUCCESS) return false;
+  g.done = r.ev_free.back();
+  r.ev_free.pop_back();
+  ++r.n_lists;
+  return true;
+}
+// the noted launches recorded into g (new) and appended; false when the recording failed (g then holds nothing)
+inline bool rp_record(Dev& d, Replay& r, RpSeg& g, uint32_t gen) {
+  if (!rp_new_seg(d, r, g)) return false;
+  g.cmds.clear();
+  g.cmds.reserve(r.notes.size());
+  const RpFns::IdDesc idd{(ze_structure_type_t)0x00020017, nullptr, 1u | 2u | 4u /* arguments, group count, size */};
+  const bool ok = rp_each_note(r, [&](size_t, const RpNote& n) {
+    RpCmd c;
+    c.k = n.k;
+    c.gc = n.gc;
+    for (int i = 0; i < 3; ++i) c.ls[i] = n.ls[i];
+    c.args.assign(r.note_args.begin() + n.a0, r.note_args.begin() + n.a0 + n.na);
+    if (rp_fns().next_id(g.l, &idd, &c.id) != ZE_RESULT_SUCCESS ||
+        zeCommandListAppendLaunchKernel(g.l, n.k->k, &n.gc, nullptr, 0, nullptr) != ZE_RESULT_SUCCESS)
+      return false;
+    g.cmds.push_back(std::move(c));
+    return true;
+  });
+  if (!ok || batch_fns(false).close(g.l) != ZE_RESULT_SUCCESS) {
+    g.used = false;
+    rp_drop_seg(d, r, g);
+    g.cmds.clear();
+    return false;
+  }
+  g.gen = gen;
+  g.last = r.step_no;
+  g.used = true;
+  rp_append_list(d, g.l, g.done);
+  return true;
+}
+// g (the noted launches' shape, its last run over) updated with what differs and appended; false when the driver
+// refused the update
+inline bool rp_update(Dev& d, Replay& r, RpSeg& g) {
+  r.argd.clear();
+  r.cntd.clear();
+  r.sized.clear();
+  for (size_t j = 0; j < r.notes.size(); ++j) {
+    const RpNote& n = r.notes[j];
+    RpCmd& c = g.cmds[j];
+    for (uint32_t i = 0; i < n.na; ++i) {
+      const ZKernel::Arg& now = r.note_args[n.a0 + i];
+      if (memcmp(c.args[i].v, now.v, now.sz) != 0) {
+        c.args[i] = now;
+        r.argd.push_back(RpFns::ArgDesc{(ze_structure_type_t)0x00020019, nullptr, c.id, i, now.sz, c.args[i].v});
+      }
+    }
+    if (c.gc.groupCountX != n.gc.groupCountX || c.gc.groupCountY != n.gc.groupCountY || c.gc.groupCountZ != n.gc.groupCountZ) {
+      c.gc = n.gc;
+      r.cntd.push_back(RpFns::CountDesc{(ze_structure_type_t)0x0002001A, nullptr, c.id, &c.gc});
+    }
+    if (c.ls[0] != n.ls[0] || c.ls[1] != n.ls[1] || c.ls[2] != n.ls[2]) {
+      for (int i = 0; i < 3; ++i) c.ls[i] = n.ls[i];
+      r.sized.push_back(RpFns::SizeDesc{(ze_structure_type_t)0x0002001B, nullptr, c.id, n.ls[0], n.ls[1], n.ls[2]});
+    }
+  }
+  const size_t n = r.argd.size() + r.cntd.size() + r.sized.size();
+  if (n) {  // (one chain of every kind of change, built now: the vectors no longer move)
+    std::vector<const void*> chain;
+    chain.reserve(n);
+    for (auto& a : r.argd) chain.push_back(&a);
+    for (auto& a : r.cntd) chain.push_back(&a);
+    for (auto& a : r.sized) chain.push_back(&a);
+    for (size_t i = 0; i + 1 < n; ++i) *(const void**)((char*)chain[i] + offsetof(RpFns::ArgDesc, pNext)) = chain[i + 1];
+    const RpFns::CmdsDesc cd{(ze_structure_type_t)0x00020018, chain[0], 0};
+    // (a refused update leaves the event signalled, so the drop's wait returns: the Researcher's review of ede9772, 1)
+    if (rp_fns().update(g.l, &cd) != ZE_RESULT_SUCCESS || batch_fns(false).close(g.l) != ZE_RESULT_SUCCESS) return false;
+    rp_n_upd += r.argd.size();
+  }
+  if (g.used) ZE_CHECK(zeEventHostReset(g.done));
+  g.used = true;
+  g.last = r.step_no;
+  rp_append_list(d, g.l, g.done);
+  return true;
+}
+// whether g was recorded from launches of the noted shape (the same kernels in order, each argument of the same size)
+inline bool rp_same(const RpSeg& g, const Replay& r) {
+  if (g.cmds.size() != r.notes.size()) return false;
+  for (size_t j = 0; j < g.cmds.size(); ++j) {
+    const RpCmd& c = g.cmds[j];
+    const RpNote& n = r.notes[j];
+    if (c.k != n.k || c.args.size() != n.na) return false;
+    for (uint32_t i = 0; i < n.na; ++i)
+      if (c.args[i].sz != r.note_args[n.a0 + i].sz) return false;
+  }
+  return true;
+}
+// a segment's end (zrt::flush, sync, wait_guarded: anything else is about to go to the immediate list, the host is
+// about to wait, or the step ends; and before a launch that goes outside the lists): the noted launches go to the GPU
+// as a list of their shape, updated or recorded
+inline void rp_seg_end(Dev& d, Replay& r) {
+  if (r.notes.empty() || r.in_seg) return;
+  struct InSeg { bool& b; InSeg(bool& x) : b(x) { b = true; } ~InSeg() { b = false; } } in_seg{r.in_seg};
+  uint32_t& nth = r.seen[r.shape];
+  const uint64_t key = (r.shape ^ ((uint64_t)nth + 1) * 0x9E3779B97F4A7C15ull) * 0xBF58476D1CE4E5B9ull;
+  ++nth;
+  const size_t seg = r.seg_no++;
+  std::vector<RpSeg>& v = r.lists[key];
+  const uint32_t gen = mem_gen.load(std::memory_order_relaxed);
+  std::string why;
+  for (size_t i = 0; i < v.size();) {  // (lists recorded before a free, or of another shape under the same hash: gone)
+    const bool freed = v[i].gen != gen;
+    if (freed || !rp_same(v[i], r)) {
+      if (freed) why = "memory freed since its recording";
+      rp_drop_seg(d, r, v[i]);
+      v.erase(v.begin() + (ptrdiff_t)i);
+    } else ++i;
+  }
+  RpSeg* g = nullptr;
+  for (RpSeg& x : v)
+    if (!x.used || zeEventHostSynchronize(x.done, 0) == ZE_RESULT_SUCCESS) { g = &x; break; }  // (timeout 0: a query)
+  if (!g && v.size() >= 2) {  // (both still running: the older one waited for, ARC_LAUNCH_STATS' cause of its own)
+    g = v[0].last <= v[1].last ? &v[0] : &v[1];
+    const Why w("replay: the segment's last run");
+    const WaitNote wn;
+    wait_plain(d, [g](uint64_t t) { return zeEventHostSynchronize(g->done, t); }, "a replayed list");
+  }
+  if (g) {
+    if (!rp_update(d, r, *g)) {  // (the list dropped, the launches one by one; a list recorded the next time)
+      ++rp_n_why[RpUpdate];
+      g->used = false;  // (its event left signalled by the refused update: nothing to wait for)
+      rp_drop_seg(d, r, *g);
+      v.erase(v.begin() + (g - v.data()));
+      rp_emit(d, r);
+    }
+    rp_clear_notes(r);
+    return;
+  }
+  // (a list recorded: a shape not seen before, or a second list of one still running)
+  if (r.n_lists >= kRpMaxLists) {
+    ++rp_n_why[RpCap];
+    rp_emit(d, r);
+    rp_clear_notes(r);
+    return;
+  }
+  if (why.empty()) why = v.empty() ? "a shape not seen before" : "a second list (the first still running)";
+  if (r.step_no > 1 || !v.empty())
+    rp_why_say(r.step_no, seg, why + ": " + std::to_string(r.notes.size()) + " launches, " + r.notes.front().k->name +
+                                   " .. " + r.notes.back().k->name);
+  if (v.capacity() < 2) v.reserve(2);
+  const bool second = !v.empty();
+  v.emplace_back();
+  if (!rp_record(d, r, v.back(), gen)) {
+    v.pop_back();
+    ++rp_n_why[RpOther];
+    rp_emit(d, r);
+  } else {
+    ++rp_n_lists;
+    if (second) ++rp_n_second;
+    r.step_rec = true;
+  }
+  rp_clear_notes(r);
+}
+inline void rp_flush(Dev& d) {
+  Replay* rp = d.rp.load(std::memory_order_acquire);
+  if (!rp || !rp->mine()) return;
+  rp_seg_end(d, *rp);
+}
+// every list of d dropped (a kernel about to be released: clReleaseKernel); not during a step of another thread
 inline void rp_drop_all(Dev& d) {
   Replay* r = d.rp.load();
   if (!r) return;
-  if (r->mine()) {  // (a step of this thread under way: what it took goes to the GPU first, the rest as without it)
-    if (!r->broken) rp_break(d, RpOther);
-    for (auto& [key, s] : r->steps) rp_drop(d, s);
-    r->steps.clear();
+  if (r->mine()) {  // (a step of this thread under way: what it noted goes to the GPU first, one by one)
+    if (!r->in_seg) {
+      rp_emit(d, *r);
+      rp_clear_notes(*r);
+    }
+    rp_drop_lists(d, *r);
     return;
   }
   // (d not this thread's GPU, or a step claimed or under way on another thread: marked, the owner drops them; else
@@ -276,210 +532,34 @@ inline void rp_drop_all(Dev& d) {
     r->stale.store(true, std::memory_order_release);
     return;
   }
-  for (auto& [key, s] : r->steps) rp_drop(d, s);
-  r->steps.clear();
+  rp_drop_lists(d, *r);
   r->key.store(-1, std::memory_order_release);
 }
-// a new segment for the recording: a mutable in-order list and an event; false when there is none to have
-inline bool rp_new_seg(Dev& d, RpStep& s) {
-  Replay& r = *d.rp.load();
-  if (!r.pool) {
-    const uint32_t kEv = 512;
-    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, kEv};
-    if (zeEventPoolCreate(ctx_of(d), &pd, 1, &d.dev, &r.pool) != ZE_RESULT_SUCCESS) return false;
-    for (uint32_t i = 0; i < kEv; ++i) {
-      ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, i, 0x4 /* signal: host scope */, 0};
-      ze_event_handle_t e = nullptr;
-      if (zeEventCreate(r.pool, &ed, &e) == ZE_RESULT_SUCCESS) r.ev_free.push_back(e);
-    }
-    uint32_t ng = 0;
-    zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, nullptr);
-    std::vector<ze_command_queue_group_properties_t> gp(ng);
-    for (auto& g : gp) g.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
-    zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, gp.data());
-    for (uint32_t i = 0; i < ng; ++i)
-      if (gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE) { r.ord = i; break; }  // (the immediate list's group)
-  }
-  if (r.ev_free.empty()) return false;
-  const RpFns::ListDesc md{(ze_structure_type_t)0x00020016, nullptr, 0};
-  BatchFns::ListDesc ld{0xfu /* ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC */, &md, r.ord, 8 /* in order */};
-  RpSeg g;
-  if (batch_fns(false).create(ctx_of(d), d.dev, &ld, &g.l) != ZE_RESULT_SUCCESS) return false;
-  g.done = r.ev_free.back();
-  r.ev_free.pop_back();
-  s.segs.push_back(std::move(g));
-  return true;
-}
-// the step leaves the replay: what it had taken of the current segment goes to the immediate list now (recording:
-// the list as recorded so far; replaying: each command with its own arguments, then every kernel's current arguments
-// and group size set back), the rest of the step as without ARC_REPLAY, the recording dropped at the step's end.
-// (ARC_REPLAY_WHY=1, a diagnostic, 2026-12-04: each step that does not match its recording says where: the step's
-//  key, the segment and the launch in it, and what differed (the kernel launched against the one recorded, more or
-//  fewer launches or segments). For finding what changes between steps on a model's path; nothing else changes)
-inline void rp_why_say(int key, size_t seg, size_t cmd, const std::string& what) {
-  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
-  if (on) zlog::eprintf("inferzero: ARC_REPLAY_WHY: step %d, segment %zu, launch %zu: %s\n", key, seg, cmd, what.c_str());
-}
-// (broken first, and the taken count cleared: an out-of-memory hook that waits comes back through flush, which then
-//  finds nothing of the step's to append)
-inline void rp_break(Dev& d, RpWhy why) {
-  Replay& r = *d.rp.load();
-  if (r.broken) return;
-  r.broken = true;
-  ++rp_n_why[why];
-  const size_t taken = r.cmd;
-  r.cmd = 0;
-  r.argd.clear();
-  r.cntd.clear();
-  r.sized.clear();
-  auto it = r.steps.find(r.key.load());
-  if (it == r.steps.end() || r.seg >= it->second.segs.size() || taken == 0) return;
-  RpSeg& g = it->second.segs[r.seg];
-  if (r.rec) {
-    ZE_CHECK(batch_fns(false).close(g.l));
-    rp_append_list(d, g.l, g.done);
-    g.used = true;
-    return;
-  }
-  for (size_t j = 0; j < taken && j < g.cmds.size(); ++j) {
-    RpCmd& c = g.cmds[j];
-    for (size_t i = 0; i < c.args.size(); ++i)
-      if (c.args[i].set) ZE_CHECK(zeKernelSetArgumentValue(c.k->k, (uint32_t)i, c.args[i].sz, c.args[i].v));
-    ZE_CHECK(zeKernelSetGroupSize(c.k->k, c.ls[0], c.ls[1], c.ls[2]));
-    rp_append_kernel(d, c.k, &c.gc);
-  }
-  for (size_t j = 0; j < taken && j < g.cmds.size(); ++j) {  // (the kernels' own state back, as the cache has it)
-    ZKernel* k = g.cmds[j].k;
-    for (size_t i = 0; i < k->args.size(); ++i)
-      if (k->args[i].set) ZE_CHECK(zeKernelSetArgumentValue(k->k, (uint32_t)i, k->args[i].sz, k->args[i].v));
-    ZE_CHECK(zeKernelSetGroupSize(k->k, k->gx, k->gy, k->gz));
-  }
-}
-// a launch during a step: taken (recorded, or compared for the replay) or not (false: launched as without ARC_REPLAY)
+// a launch during a step: noted (true), or not (false: launched as without ARC_REPLAY, after the segment so far)
 inline bool rp_launch(Dev& d, ZKernel* k, const ze_group_count_t& gc, const uint32_t* ls) {
   Replay* rp = d.rp.load(std::memory_order_acquire);
   if (!rp || !rp->mine()) return false;
   Replay& r = *rp;
-  if (r.broken) return false;
-  if (r.stale.load(std::memory_order_acquire)) { rp_break(d, RpOther); return false; }  // (a released kernel)
-  RpStep& s = r.steps[r.key.load()];
-  if (!rp_trackable(k)) { rp_break(d, RpUntracked); return false; }
-  if (r.rec) {
-    if (r.seg == s.segs.size() && !rp_new_seg(d, s)) { rp_break(d, RpOther); return false; }
-    RpSeg& g = s.segs[r.seg];
-    RpCmd c;
-    c.k = k;
-    c.gc = gc;
-    for (int i = 0; i < 3; ++i) c.ls[i] = ls[i];
-    c.args.assign(k->args.begin(), k->args.begin() + k->rp_nargs);
-    const RpFns::IdDesc idd{(ze_structure_type_t)0x00020017, nullptr, 1u | 2u | 4u /* arguments, group count, size */};
-    if (rp_fns().next_id(g.l, &idd, &c.id) != ZE_RESULT_SUCCESS ||
-        zeCommandListAppendLaunchKernel(g.l, k->k, &gc, nullptr, 0, nullptr) != ZE_RESULT_SUCCESS) {
-      rp_break(d, RpOther);  // (the commands recorded before it go as recorded)
-      return false;
-    }
-    g.cmds.push_back(std::move(c));
-    ++r.cmd;
-    return true;
+  if (r.in_seg) return false;  // (a launch from an out-of-memory hook during a segment's end: as without it)
+  if (r.stale.exchange(false, std::memory_order_acq_rel)) {  // (a kernel released meanwhile: every list goes)
+    rp_seg_end(d, r);
+    rp_drop_lists(d, r);
   }
-  if (mem_gen.load(std::memory_order_relaxed) != s.gen) { rp_break(d, RpMemGen); return false; }
-  if (r.seg >= s.segs.size() || r.cmd >= s.segs[r.seg].cmds.size()) {
-    rp_why_say(r.key.load(), r.seg, r.cmd,
-               (r.seg >= s.segs.size() ? "a segment more than the " + std::to_string(s.segs.size()) + " recorded"
-                                       : "a launch more than the " + std::to_string(s.segs[r.seg].cmds.size()) +
-                                             " recorded in the segment") +
-                   ": " + k->name + " [" + k->opts + "]");
-    rp_break(d, RpKernel);
+  if (!rp_trackable(k)) {
+    rp_seg_end(d, r);
+    ++rp_n_out;
     return false;
   }
-  RpCmd& c = s.segs[r.seg].cmds[r.cmd];
-  if (c.k != k || (int)c.args.size() != k->rp_nargs) {
-    rp_why_say(r.key.load(), r.seg, r.cmd,
-               c.k != k ? k->name + " [" + k->opts + "] where " + c.k->name + " [" + c.k->opts + "] was recorded"
-                        : k->name + ": " + std::to_string(k->rp_nargs) + " arguments, " + std::to_string(c.args.size()) +
-                              " recorded");
-    rp_break(d, RpKernel);
-    return false;
-  }
-  for (size_t i = 0; i < c.args.size(); ++i)
-    if (c.args[i].sz != k->args[i].sz) {
-      rp_why_say(r.key.load(), r.seg, r.cmd, k->name + ": argument " + std::to_string(i) + " of another size");
-      rp_break(d, RpKernel);
-      return false;
-    }
-  for (size_t i = 0; i < c.args.size(); ++i) {
-    const ZKernel::Arg& now = k->args[i];
-    if (memcmp(c.args[i].v, now.v, now.sz) != 0) {
-      c.args[i] = now;
-      r.argd.push_back(RpFns::ArgDesc{(ze_structure_type_t)0x00020019, nullptr, c.id, (uint32_t)i, now.sz, c.args[i].v});
-    }
-  }
-  if (c.gc.groupCountX != gc.groupCountX || c.gc.groupCountY != gc.groupCountY || c.gc.groupCountZ != gc.groupCountZ) {
-    c.gc = gc;
-    r.cntd.push_back(RpFns::CountDesc{(ze_structure_type_t)0x0002001A, nullptr, c.id, &c.gc});
-  }
-  if (c.ls[0] != ls[0] || c.ls[1] != ls[1] || c.ls[2] != ls[2]) {
-    for (int i = 0; i < 3; ++i) c.ls[i] = ls[i];
-    r.sized.push_back(RpFns::SizeDesc{(ze_structure_type_t)0x0002001B, nullptr, c.id, ls[0], ls[1], ls[2]});
-  }
-  ++r.cmd;
+  RpNote n{k, gc, {ls[0], ls[1], ls[2]}, (uint32_t)r.note_args.size(), (uint32_t)k->rp_nargs};
+  r.note_args.insert(r.note_args.end(), k->args.begin(), k->args.begin() + k->rp_nargs);
+  r.notes.push_back(n);
+  r.shape = (r.shape ^ (uint64_t)(uintptr_t)k) * 0x100000001B3ull;
+  r.shape = (r.shape ^ (uint64_t)n.na) * 0x100000001B3ull;
   return true;
 }
-// a segment's end (zrt::flush, sync, wait_guarded: anything else is about to go to the immediate list, the host is
-// about to wait, or the step ends). The step's state moves on before the append, so an out-of-memory hook that waits
-// and comes back here finds nothing to append twice
-inline void rp_flush(Dev& d) {
-  Replay* rp = d.rp.load(std::memory_order_acquire);
-  if (!rp || !rp->mine()) return;
-  Replay& r = *rp;
-  if (r.broken || r.cmd == 0) return;
-  RpStep& s = r.steps[r.key.load()];
-  RpSeg& g = s.segs[r.seg];
-  if (r.rec) {
-    ZE_CHECK(batch_fns(false).close(g.l));
-  } else {
-    if (r.cmd != g.cmds.size()) {  // (fewer launches than recorded: those taken one by one)
-      rp_why_say(r.key.load(), r.seg, r.cmd,
-                 std::to_string(r.cmd) + " launches where " + std::to_string(g.cmds.size()) + " were recorded; the next recorded: " +
-                     g.cmds[r.cmd].k->name + " [" + g.cmds[r.cmd].k->opts + "]");
-      rp_break(d, RpKernel);
-      return;
-    }
-    // (its previous run first; the event reset only after the update went through, so a refused update leaves it
-    //  signalled and rp_drop's wait returns: the Researcher's review of ede9772, 1)
-    if (g.used) {  // (ARC_LAUNCH_STATS: a wait of its own, under its own cause; its cut is the caller's)
-      const Why why("replay: the segment's last run");
-      const WaitNote wn;
-      wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
-    }
-    const size_t n = r.argd.size() + r.cntd.size() + r.sized.size();
-    if (n) {  // (one chain of every kind of change, built now: the vectors no longer move)
-      std::vector<const void*> chain;
-      chain.reserve(n);
-      for (auto& a : r.argd) chain.push_back(&a);
-      for (auto& a : r.cntd) chain.push_back(&a);
-      for (auto& a : r.sized) chain.push_back(&a);
-      for (size_t i = 0; i + 1 < n; ++i) *(const void**)((char*)chain[i] + offsetof(RpFns::ArgDesc, pNext)) = chain[i + 1];
-      const RpFns::CmdsDesc cd{(ze_structure_type_t)0x00020018, chain[0], 0};
-      if (rp_fns().update(g.l, &cd) != ZE_RESULT_SUCCESS || batch_fns(false).close(g.l) != ZE_RESULT_SUCCESS) {
-        rp_break(d, RpUpdate);  // (every command of the segment one by one; the recording dropped at the step's end)
-        return;
-      }
-      rp_n_upd += r.argd.size();
-    }
-    if (g.used) ZE_CHECK(zeEventHostReset(g.done));
-  }
-  r.argd.clear();
-  r.cntd.clear();
-  r.sized.clear();
-  ++r.seg;
-  r.cmd = 0;
-  g.used = true;
-  rp_append_list(d, g.l, g.done);
-}
-// the step of `key` starts on this thread's GPU; false (no step) without ARC_REPLAY, its support, or while another
-// thread holds a step on this GPU
-inline bool rp_begin(int key) {
+// the step starts on this thread's GPU; false (no step) without ARC_REPLAY, its support, or while another thread holds
+// a step on this GPU
+inline bool rp_begin() {
   Dev& d = D();
   if (!rp_env(d.index) || !rp_fns().ok) return false;
   if (!batch_append_for(d)) {
@@ -525,89 +605,58 @@ inline bool rp_begin(int key) {
   if (!r.dev_ok) return false;
   rp_stats_at_exit();
   flush(d);  // (ARC_BATCH's list first: the step's own lists come after it)
-  // (a kernel released by another thread while it could not drop this GPU's recordings: every one goes now, Researcher's
-  //  review of 9184768, 3)
-  if (r.stale.exchange(false, std::memory_order_acq_rel)) {
-    for (auto& [k2, s2] : r.steps) rp_drop(d, s2);
-    r.steps.clear();
-  }
-  auto it = r.steps.find(key);
-  if (it != r.steps.end() && (!it->second.complete || it->second.gen != mem_gen.load(std::memory_order_relaxed))) {
-    if (it->second.complete) ++rp_n_why[RpMemGen];
-    rp_drop(d, it->second);
-    r.steps.erase(it);
-    it = r.steps.end();
-  }
-  r.rec = it == r.steps.end();
-  if (r.rec) r.steps[key].gen = mem_gen.load(std::memory_order_relaxed);
-  r.seg = r.cmd = 0;
-  r.broken = false;
-  r.argd.clear();
-  r.cntd.clear();
-  r.sized.clear();
+  // (a kernel released by another thread while it could not drop this GPU's lists: every one goes now, the
+  //  Researcher's review of 9184768, 3)
+  if (r.stale.exchange(false, std::memory_order_acq_rel)) rp_drop_lists(d, r);
+  ++r.step_no;
+  r.seen.clear();
+  rp_clear_notes(r);
+  r.seg_no = 0;
+  r.step_rec = false;
   r.owner.store(std::this_thread::get_id(), std::memory_order_release);
   unclaim.keep = true;
-  r.key.store(key, std::memory_order_release);
+  r.key.store(1, std::memory_order_release);
   return true;
 }
-// the step ends: its last segment appended; a recording kept only when whole and no memory was freed meanwhile, a
-// replay that took fewer segments than recorded or fell back records again next time; 8 such steps in a row: off
+// the step ends: its last segment to the GPU; a step that recorded a list counts toward the limit (8 in a row: off)
 inline void rp_end() {
   Dev& d = D();
   Replay* rp = d.rp.load(std::memory_order_acquire);
   if (!rp || !rp->mine()) return;
   Replay& r = *rp;
   flush(d);
-  const int key = r.key.load();
-  // (-2 before anything that could throw: no step, so no launch is taken (mine() wants >= 0), but still claimed, so no
-  //  other thread begins one while this drops lists; -1 on every way out)
+  // (-2 before anything that could throw: no step, so no launch is noted (mine() wants >= 0), but still claimed, so
+  //  no other thread begins one while this drops lists; -1 on every way out)
   r.key.store(-2, std::memory_order_release);
   struct Release { std::atomic<int>& k; ~Release() { k.store(-1, std::memory_order_release); } } release{r.key};
-  auto it = r.steps.find(key);
-  if (it == r.steps.end()) return;
-  RpStep& s = it->second;
-  bool keep = !r.broken;
-  if (r.rec) {
-    keep = keep && s.gen == mem_gen.load(std::memory_order_relaxed);
-    if (keep) ++rp_n_rec;
+  if (r.step_rec) {
+    ++rp_n_rec;
+    ++r.recs_in_row;
   } else {
-    keep = keep && r.seg == s.segs.size();
-    if (keep) ++rp_n_rep;
+    ++rp_n_rep;
+    r.recs_in_row = 0;
   }
-  if (!keep) {
-    ++rp_n_fall;
-    if (!r.broken && !r.rec)
-      rp_why_say(key, r.seg, 0, std::to_string(r.seg) + " segments where " + std::to_string(s.segs.size()) + " were recorded");
-    if (!r.broken) ++rp_n_why[r.rec ? RpMemGen : RpKernel];  // (a recording with a free in it; fewer segments)
-  }
-  s.complete = keep;
-  r.falls_in_row = !r.rec && keep ? 0 : r.falls_in_row + 1;
-  if (!keep) {
-    rp_drop(d, s);
-    r.steps.erase(it);
-  }
-  if (r.stale.exchange(false, std::memory_order_acq_rel)) {  // (a kernel released meanwhile: every recording goes)
-    for (auto& [k2, s2] : r.steps) rp_drop(d, s2);
-    r.steps.clear();
-  }
-  if (r.falls_in_row >= 8) {
+  if (r.stale.exchange(false, std::memory_order_acq_rel)) rp_drop_lists(d, r);  // (a kernel released meanwhile)
+  if (r.recs_in_row >= 8) {
     r.off = true;
-    for (auto& [k2, s2] : r.steps) rp_drop(d, s2);
-    r.steps.clear();
-    zlog::eprintf("inferzero: ARC_REPLAY: off for this run on GPU %d: 8 steps in a row did not match their recording "
-                  "(the exit line says why)\n", d.index);
+    rp_drop_lists(d, r);
+    zlog::eprintf("inferzero: ARC_REPLAY: off for this run on GPU %d: 8 steps in a row recorded a list (shapes that do "
+                  "not repeat; ARC_REPLAY_WHY=1 names them)\n", d.index);
   }
 }
-// a step's scope (zero/engine.h forward): begun when on, ended on every way out (an exception too: what it took goes
-// to the GPU and the recording is dropped)
+// a step's scope (zero/engine.h forward): begun when on, ended on every way out (an exception too: what it noted goes
+// to the GPU one by one)
 struct RpScope {
   bool on;
-  explicit RpScope(bool want, int key = 1) : on(want && rp_begin(key)) {}
+  explicit RpScope(bool want) : on(want && rp_begin()) {}
   ~RpScope() {
     if (!on) return;
     try {
       Replay* rp = D().rp.load();
-      if (std::uncaught_exceptions() && rp && rp->mine()) rp_break(D(), RpOther);
+      if (std::uncaught_exceptions() && rp && rp->mine() && !rp->in_seg) {
+        rp_emit(D(), *rp);
+        rp_clear_notes(*rp);
+      }
       rp_end();
     } catch (...) {
     }

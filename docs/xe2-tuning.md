@@ -1279,6 +1279,17 @@ was 15 replayed, 9 recorded, 9 fell back (#123). `ARC_REPLAY_WHY=1` named the ke
 of their own (`Engine::replay_key`), and so do steps past the dense range (`qsa_q`). On the laptop, 64 tokens of
 Qwen4 fell back once instead of 9 times, with the logits bit-identical to `ARC_REPLAY=0`.
 
+**Lists by segment shape since 2026-12-05** (`zero/replay.h`). The step keys did not cover every change: Inkling on a
+B580 (#123) and Qwen4's first 4K run on a Pro B60 (#121, a kernel built during the first generation step) still fell
+back until replay turned off. Now a step's launches are only noted, and each segment (the kernels between two cuts)
+finds its list by its kernels and by how many segments of that shape came before in the step. A shape that recurs
+keeps its list whatever the step around it; a new one records only itself. So `replay_key` is gone. A list is updated
+without a wait when its last run is over (an event query); one still running gets a second list of its shape, and the
+two take turns. On the laptop (`ARC_REPLAY_FORCE=1`), 128 generated tokens on Qwen4 (also with `ARC_QSA_TOPK=64`),
+both Inkling 2 Mini files, the 4B, the 27B and the 35B-A3B were bit-identical to `ARC_REPLAY=0`, with nothing falling
+back. At a 4K prompt, Qwen4's host waits went from 81.7 to 41.0 a token (the 40.7 waits before each update gone) and
+its appending from 0.77 to 0.09 ms a token. No second list was needed there: the token's read had waited for the GPU.
+
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
 | Model | Prompt / generation, 11.25.01 | Prompt / generation, 12.02.03 |

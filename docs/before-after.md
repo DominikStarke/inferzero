@@ -80,6 +80,45 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, replay's lists by segment shape** (`zero/replay.h`; `zero/engine.h` `replay_key` removed). Meant to
+  change no result: the same kernels with the same arguments in the same order.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), `ARC_REPLAY=1 ARC_REPLAY_FORCE=1` (its device reports no
+    kernel-argument bit) against `ARC_REPLAY=0`; "old" is the replay as on main (043d9dc6's build), one recording a step.
+  - **Logits,** `runz --dump-logits`, a two-sentence prompt and 128 generated tokens, bit for bit on every model; the exit
+    line's steps replayed whole / steps with a list recorded (lists):
+
+    | Model | Replay on against off | Steps | Nothing fell back |
+    |---|---|---|---|
+    | Qwen4 35B-A3B UD-IQ4_XS | bit for bit | 124 / 5 (73 lists) | yes |
+    | Qwen4, `ARC_QSA_TOPK=64` | bit for bit | 122 / 7 (93 lists) | yes |
+    | Inkling 2 Mini UD-IQ4_XS | bit for bit | 127 / 2 (3) | yes |
+    | Inkling 2 Mini Q4_K_M (bartowski) | bit for bit | 127 / 2 (3) | yes |
+    | Qwen3.5 4B | bit for bit | 127 / 2 (3) | yes |
+    | Qwen3.8 27B (MTP file) | bit for bit | 127 / 2 (3) | yes |
+    | Qwen3.6 35B-A3B | bit for bit | 127 / 2 (3) | yes |
+
+    Flash Next was not run: its file (78 GB) does not fit on the laptop's disk next to the others.
+  - **At depth,** `--bench-pp 4096 --n 256`, `ARC_LAUNCH_STATS=1` (the laptop's speed is not the point: replay is off
+    by default on iGPUs):
+
+    | | Off | Old | New |
+    |---|---:|---:|---:|
+    | Qwen4: tg median step, ms | 89.1 | 86.7 | 86.4 |
+    | Qwen4: host waits a token | 41.0 | 81.7 | 41.0 |
+    | Qwen4: host appending / setting arguments a token, ms | 2.23 / 0.95 | 0.77 / 0.79 | 0.09 / 0.90 |
+    | Qwen4: steps replayed / recorded / fell back | | 254 / 3 / 0 | 254 / 3 (92 lists) / 0 |
+    | 27B: tg median step, ms (A B B A: old, new, new, old) | 191.1 | 196.5, 207.9 | 206.9, 211.0 |
+    | 27B: host appending / setting arguments a token, ms | 1.87 / 0.92 | 0.16-0.17 / 0.80-0.82 | 0.05 / 0.79-0.80 |
+
+    The old replay's 40.7 extra waits a token were its wait before each segment's update ("replay: the segment's last
+    run"); the new one queries the event instead and found every list done. The 27B is one segment of 837 kernels:
+    its runs moved by up to 11 ms between two runs of the same build (old 196.5 and 207.9), and the host's share is
+    the same or lower, so the laptop cannot tell old from new there. Qwen4 at 32K (`--bench-pp 32768 --n 64`): off
+    103.0 ms, new 101.0 ms a step, 62 steps replayed whole, 3 recorded, nothing fell back.
+  - **Speed on the B-series:** not measured; asked of the B60 / B580 owners (#121, #123), the default unchanged.
+  - **Memory:** lists of the shapes seen (Qwen4 92, the dense models 3), each a few KB; a second list of a shape only
+    when its first is still running (none on the laptop).
+
 - **2026-12-05, Phase 2's second part, Qwen4 as the pilot: the routes' parameters are in the plan**
   (`zero/gemm/gemm_op.h` `GemvParams` / `GemvMtParams` / `TileParams`; `zero/gemm/layer.h` `plan_gemv`,
   `plan_gemv_mt`, `plan_tile`; `zero/engine.h` `mm_host_cpu`, `mm_gemv`, `mm_gemv_mt`, `mm_tile`;

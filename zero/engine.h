@@ -982,20 +982,6 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       zlog::eprintf("inferzero: %s: %s\n", zrt::rp_unused(), why);
     return !why;
   }
-  // a one-token step's replay key: 1, or with QSA a bit for each layer ratio whose block this step completes (qsa_pool
-  // launched) and one for past the dense range (qsa_q launched), as qsa_seq decides them (engine_qwen.h)
-  int replay_key() const {
-    if (!hp.n_qsa || hp.qsa_off) return 1;
-    int key = 1;
-    static const bool qsa_always = getenv("ARC_QSA_ALWAYS") != nullptr;
-    for (const auto& L : layers_) {
-      if (L.qr <= 0) continue;
-      const int b1 = (pos + 1) / L.qr;
-      if (b1 > pos / L.qr) key |= 1 << (2 + std::min(L.qr, 24));
-      if (b1 > hp.qsa_topk / L.qr || qsa_always) key |= 2;
-    }
-    return key;
-  }
   const std::vector<float>& forward(const int* tokens, int n) {
     deferred_ = false;  // (engine_compact.h: this call's head, if deferred, sets it again)
     TP_MIRROR(forward(tokens, n), TpMirror::kLogits, 0);
@@ -1032,13 +1018,13 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       const int T = std::min(step, n - c0);
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
-      // (ARC_REPLAY=1, zero/replay.h: a generated token's step recorded once and replayed; until here the step's code
-      //  runs unchanged, the launches compared with the recording. Opt-in, every model, replay_family)
+      // (ARC_REPLAY, zero/replay.h: a generated token's step goes to the GPU as lists recorded once per segment shape
+      //  and replayed; the step's code runs unchanged, its launches noted. Every model, replay_family)
       //  (QSA (Qwen4, Flash Next, the QSA 27B): a step that completes a block of a layer's ratio launches qsa_pool too,
-      //   and past the dense range qsa_q: such steps get keys of their own, so each kind replays its own recording.
-      //   One key for all fell back every time the kinds alternated: Qwen4 on a B580 and the laptop, 9 of 9 recordings,
-      //   "another kernel or count", ARC_REPLAY_WHY=1 naming qsa_pool where qsa_tail was recorded; 2026-12-04, #123)
-      zrt::RpScope replay_step(n == 1 && replay_family(), n == 1 ? replay_key() : 1);
+      //   and past the dense range qsa_q: their segments are shapes of their own, each with its list. Until 2026-12-05
+      //   a step was one recording, and such steps needed keys of their own: one key for all fell back every time the
+      //   kinds alternated, Qwen4 on a B580 and the laptop, #123)
+      zrt::RpScope replay_step(n == 1 && replay_family());
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);
