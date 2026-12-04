@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-04 (unreleased)
+
+- **Fixed: after unloading the chat model (Settings, or `/v1/server/unload`), a request naming it did not load it
+  again.** A model started with `-m <file>` is served under the file's name (`Qwen3.5-4B-UD-Q4_K_XL`), while the
+  model list knows it under its own alias. The unload was offered as one a request undoes, since the list holds that
+  file, but the request named the old name and got "no chat model is loaded". The server now remembers each name a
+  model was served under and loads that file's entry for it; switching back by that name after a model switch works
+  the same way.
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts
