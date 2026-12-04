@@ -13,6 +13,17 @@
     the median, runz says so and gives the speed without it: the first run after an update builds the generation
     kernels there (14.7 s on a B580's Qwen4).
 
+- **Phase 2 of the shared GEMM layer, second part: the routes' parameters are in the plan.** Nothing changes for
+  users. The logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
+  - **The parameters:** the plan of a dense matrix now carries its route's values: rows per sub-group, split-K and
+    the reads ahead for the one-token GEMV; rows and the register file for 2-8 rows; the tile's tokens, column
+    groups, split-K pieces, token tiles and row sweep for prompt chunks. `plan_dense` computes them with today's
+    rules, and the route functions only read them. `ARC_GEMM_PLAN=1` prints them.
+  - **The CPU's share** (`ARC_HOST_CPU=1`, a matrix in host memory) is a route of its own in the plan, picked first
+    as before. Its test no longer chooses or stores any GEMV value for a matrix the CPU computes.
+  - Nothing is computed for a call that did not compute it before: the plan reads the register-file and reads-ahead
+    switches once, not a string per call.
+
 - **Phase 2 of the shared GEMM layer starts, with Qwen4-35B-A3B as the pilot: the planner, the catalog's selectors
   and the check that every product runs through the layer.** Nothing changes for users. The logits are bit for bit
   the same, with `ARC_GEMM_SHARED` off and on.

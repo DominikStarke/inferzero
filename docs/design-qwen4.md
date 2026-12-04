@@ -164,9 +164,15 @@ section 2):
        entry, and a product kernel launched outside the layer. Qwen4 shows neither, both prompt and generation.
        Without the plan log the layer runs no checks, so an off / on A/B measures the layer.
      - Bit for bit against step 0's golden, off and on.
-   - Next slice: the route's parameters move into the plan, with the per-kind catalog entries. These are rows per
-     sub-group, split-K, the register file and the work-group. With them come the budgets' activation-bytes and
-     host-µs columns, which need those parameters.
+   - Second slice (`phase2/params`, 2026-12-04):
+     - `gemm::Plan` carries the route's parameters (`GemvParams`, `GemvMtParams`, `TileParams`): rows per
+       sub-group, split-K, the reads ahead, the register file, the tile's tokens, column groups, pieces, token tiles
+       and row sweep. `plan_dense` computes them with today's rules; the route functions only read them.
+     - The CPU's share (`ARC_HOST_CPU`) is a route of the plan, picked before any GEMV value is chosen.
+     - Bit for bit against step 0's golden, off and on.
+   - Third slice (`phase2/kinds`): each GPU kind's entry of defaults, in place of the trait expressions of
+     `zero/xe2/engine_xe2.h`, with a host test against them.
+   - Then: the budgets' activation-bytes and host-µs columns, which read those parameters.
 2. **The dense tile and GEMV strategies**:
    - the attention and DeltaNet projections;
    - the hyper-connection products (f32 / BF16 today, `hc_gemm_f32`);

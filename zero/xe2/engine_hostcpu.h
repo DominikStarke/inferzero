@@ -194,21 +194,32 @@ static float host_dot_iq3s(const uint8_t* row, int ns, const int8_t* a, const fl
   return r;
 #endif
 }
-// (matmul1, one token: true when the CPU did it; C[c_off + n] (+)= sum_k W[n][k] * a[k])
-bool host_cpu_gemv(const GpuWeight& w, int M, cl_mem C, int c_off, int acc) {
-  // (with --prof / --prof-gen too since 2026-11-23: a profile without it timed the GPU reading these matrices over
-  //  PCIe, a path the plain run does not take (skipzx-lab's A770 at 92K, #45: the GEMVs 2-4x slower in the profile).
-  //  Its time is the profile's row "<matrix> (CPU)", matmul1)
+// Whether the CPU computes this one-token product (a matrix in host memory it holds in a form of its own): the test
+// alone, no state touched, so the shared layer's planner (plan_dense) picks this route before any GEMV value is chosen
+bool host_cpu_takes(const GpuWeight& w, int acc) const {
   if (!host_cpu_on() || acc > 1 || q2mm_) return false;
   const auto it = host_mat_.find(w.raw);
   const auto itr = it == host_mat_.end() ? host_raw_.find(w.raw) : host_raw_.end();
   if (it == host_mat_.end() && itr == host_raw_.end()) return false;
   const HostMat* hm = it != host_mat_.end() ? &it->second : nullptr;
   const HostRaw* hr = hm ? nullptr : &itr->second;
-  const int N = w.N, K = w.K, nb = K / 32;
+  const int N = w.N, K = w.K;
   if (N <= 0 || K % 32) return false;
   if (hm && hm->q.size() != (size_t)N * K) return false;
   if (hr && (K % 256 || hr->nsb != (size_t)N * (K / 256))) return false;
+  return true;
+}
+// (matmul1, one token: true when the CPU did it; C[c_off + n] (+)= sum_k W[n][k] * a[k])
+bool host_cpu_gemv(const GpuWeight& w, int M, cl_mem C, int c_off, int acc) {
+  // (with --prof / --prof-gen too since 2026-11-23: a profile without it timed the GPU reading these matrices over
+  //  PCIe, a path the plain run does not take (skipzx-lab's A770 at 92K, #45: the GEMVs 2-4x slower in the profile).
+  //  Its time is the profile's row "<matrix> (CPU)", matmul1)
+  if (!host_cpu_takes(w, acc)) return false;
+  const auto it = host_mat_.find(w.raw);
+  const auto itr = it == host_mat_.end() ? host_raw_.find(w.raw) : host_raw_.end();
+  const HostMat* hm = it != host_mat_.end() ? &it->second : nullptr;
+  const HostRaw* hr = hm ? nullptr : &itr->second;
+  const int N = w.N, K = w.K, nb = K / 32;
   hcpu_y_.resize(N);
   // (the activations: int8 values, then one scale per 32 values at stride M (quant_store16, act32); the blocking
   //  read last, so the queue has run up to here. One read per input since 2026-11-23: where nothing that can write a
