@@ -448,13 +448,10 @@ static std::vector<ModelInfo> scan_models() {
     // (Inkling 2, since the real file's KL against ref_forward, 2026-11-24: 0.0048 prompt / 0.0043 decode, docs/inkling2.md)
     m.supported = m.supported || m.arch == "inkling2" || m.arch == "inkling2_loop";
     m.supported = m.supported || m.arch == "qwen4exp";  // (Qwen3.8 Flash Next: inferzero only, experts streamed)
-    // (Qwen4-35B-A3B: today's Flash Next path runs it only as step 0's reference for the shared GEMM layer
-    //  (docs/design-qwen4.md; the user, 2026-12-04: that path is never released for Qwen4). Listed as unsupported, so
-    //  the web UI offers it nowhere and no request loads it; -m <its file> and runz still load it, for the tests)
-    if (qwen4) {
-      m.supported = false;
-      m.note = "Qwen4-35B-A3B: not supported yet (it comes with the shared GEMM layer)";
-    }
+    // (Qwen4-35B-A3B: offered as experimental on today's Flash Next path (the user, 2026-12-04 evening, reversing the
+    //  morning's "never released on this path"), for users to test. Its KL is within the limit (0.0133 sparse,
+    //  docs/design-qwen4.md); speed is untuned, and the shared GEMM layer's version will replace this path)
+    if (qwen4) m.note = "Qwen4-35B-A3B: experimental (today's Flash Next path; the shared GEMM layer's faster version comes later)";
     (void)gsq;
     m.vision = mmproj;  // (Gemma 4 12B: gemma4uv; E2B / E4B: gemma4v)
     m.audio = audio;

@@ -2,6 +2,17 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Qwen4-35B-A3B is offered as experimental.** The server, the launcher and the web UI now list it, and requests
+  can load it. It runs on Flash Next's path (step 0 below).
+  - **Accuracy:** within the limit, KL 0.0133 with its sparse attention.
+  - **Speed:** untuned. A faster version comes with the shared GEMM layer and will replace this path.
+  - **Saying so:** the model list marks it experimental, and a line at load says the same.
+  - **Known issues:**
+    - Continuing a saved image conversation in `--fast` mode lost the GPU once on the laptop. Not reproduced yet.
+      The default precise mode does not save conversations.
+    - `--mtp` can load another model's DFlash2 drafter of the same size. Answers stay correct; `--draft mtp` uses
+      only Qwen4's own MTP block.
+
 - **Qwen4-35B-A3B's vision and its separate MTP head, checked as references (step 0, part 2).** Neither is
   offered to users yet: the model stays unsupported until its shared-layer version.
   - Images: unsloth's BF16 vision file works. On a test picture our answer matches the f32 reference (KL 0.0009, the
