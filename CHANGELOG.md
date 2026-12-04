@@ -373,6 +373,12 @@
     +15.8 %) / 65.97 -> **82.59 tok/s** (n=256); `--bench-batch 4` 104.4 -> **112.6 tok/s** (+7.9 %, bit-identical).
   - 4× Arc Pro B60: MTP 86.60 -> **95.67 tok/s** (+10.5 %); `--bench-batch 8` 153.2 -> **178.1 tok/s** (+16.3 %,
     bit-identical).
+## 2026-12-03 (unreleased): `GEMV_DB` read-ahead in `gemv_mt`
+
+- **Multi-token GEMV (`gemv_mt`) now uses one-window read-ahead (`-DGEMV_DB`) on discrete cards**, matching the
+  single-token `gemv` path (`ARC_GEMV_DB=0` turns it off). Each row's next superblock window is loaded into registers
+  while the current row decodes and the token loop runs; bit-identical logits. On 2× Arc Pro B60 with Qwen3.8 27B
+  Q4_K_M (`--gpus 2 --mtp --mtp-drafts 5`, 128 tokens): 70.76 -> 71.66 tok/s (+1.3 %).
 
 ## 2026-12-03 (unreleased): gemm_check on two-pass models and small staging buffers
 

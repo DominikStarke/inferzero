@@ -686,6 +686,15 @@ That property is what every speed change is held to:
     B=6 142.3 -> **161.8** (+13.7 %), B=8 153.2 -> **178.1 tok/s** (+16.3 %); `8 slots x 8 steps: logits bit-identical`.
   - Prompt `decode_w8_sb -DQ4K_XMX` (`pp601`, `--dump-logits` `ARC_Q4K_REPACK=0` vs `1`): **bit-identical** (`cmp` 0 diff).
   - Memory: 0 extra VRAM.
+- **2026-12-03, `GEMV_DB` one-window read-ahead in `gemv_mt`** (`zero/kernels/decode.cl` `gemv_mt` `#ifdef GEMV_DB`,
+  `zero/engine.h` `xe2_gemv_pf()` passed to `gemv_mt`). Keeps the next row's (or next superblock's) weight window in
+  flight while decoding the current row and running the `TB` token dot products, matching the single-token `gemv`
+  path (`ARC_GEMV_DB=0` turns it off; iGPUs untouched). 2× Arc Pro B60 (Linux, driver 26.40.40196), Swift-1.5-Qwen3.8
+  27B Q4_K_M, `runz --gpus 2 --mtp --mtp-drafts 5 --n 128`, warm cache:
+  - `ARC_GEMV_DB=0`: 70.76 tok/s (1809.0 ms, 48.89 ms/step)
+  - `ARC_GEMV_DB=1`: **71.66 tok/s** (1786.2 ms, 48.28 ms/step, **+1.3 %**)
+  - Answers: bit-identical (`runz --dump-logits` `ARC_GEMV_DB=0` vs `1`, `cmp` 0 bytes diff).
+  - Memory: none (5 registers per thread for Q4_K).
 
 - **2026-12-03, runz's resident W8 without the fixed 9 GB budget; no 16 GiB partial-W8 ceiling** (follow-up of item 3
   C; `zero/runz.cpp`: without `--budget`, a dry probe with every layer's decoded copy resident at the run's own context,

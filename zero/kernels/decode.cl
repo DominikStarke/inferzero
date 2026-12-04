@@ -2196,6 +2196,14 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   for (int r = 0; r < GROWS; ++r)
 #pragma unroll
     for (int t = 0; t < TB; ++t) acc[r][t] = 0.0f;
+#ifdef GEMV_DB
+  uint nxt[WIN_CALLS];
+  if (0 < nsb) {
+    __global const uint* src = (__global const uint*)(raw + (size_t)min(r0, N - 1) * nsb * BBP);
+#pragma unroll
+    for (int c = 0; c < WIN_CALLS; ++c) nxt[c] = intel_sub_group_block_read(src + c * 16);
+  }
+#endif
   for (int sp = 0; sp < nsb; sp += 2) {
     const bool has = sp + lane / 8 < nsb;
     const int b = has ? sp * 8 + lane : sp * 8 + lane % 8;
@@ -2212,10 +2220,23 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
     float dr[GROWS], dmr[GROWS];
 #pragma unroll
     for (int r = 0; r < GROWS; ++r) {
+#ifdef GEMV_DB
+#pragma unroll
+      for (int c = 0; c < WIN_CALLS; ++c) win[c * 16 + lane] = nxt[c];
+      {
+        const int nr = r + 1 < GROWS ? r + 1 : 0, nsp = r + 1 < GROWS ? sp : sp + 2;
+        if (nsp < nsb) {
+          __global const uint* src = (__global const uint*)(raw + ((size_t)min(r0 + nr, N - 1) * nsb + nsp) * BBP);
+#pragma unroll
+          for (int c = 0; c < WIN_CALLS; ++c) nxt[c] = intel_sub_group_block_read(src + c * 16);
+        }
+      }
+#else
       const int n = min(r0 + r, N - 1);
       __global const uint* src = (__global const uint*)(raw + ((size_t)n * nsb + sp) * BBP);
 #pragma unroll
       for (int c = 0; c < WIN_CALLS; ++c) win[c * 16 + lane] = intel_sub_group_block_read(src + c * 16);
+#endif
       sub_group_barrier(CLK_LOCAL_MEM_FENCE);
       decode32(IQ3_AT((const uchar*)win + (lane / 8) * BBP, lane / 8, lane % 8), grid, aux, w[r], &s0r[r], &s1r[r], &m0r[r], &m1r[r],
                &dr[r], &dmr[r]);
