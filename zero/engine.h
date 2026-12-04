@@ -1857,12 +1857,38 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                const std::source_location plan_loc = std::source_location::current()) {
     const PlanScope plan_scope(this, &g, plan_loc);  // (ARC_GEMM_PLAN=1: the gate's weight stands for both)
     static const bool on = getenv("ARC_GEMV_GU") && atoi(getenv("ARC_GEMV_GU")) != 0;
-    if (!on || cur_T_ != 1 || q2mm_ || !g.raw || !u.raw || g.type != u.type || g.N != u.N || g.K != u.K ||
+    if (!on || cur_T_ < 1 || cur_T_ > 8 || q2mm_ || !g.raw || !u.raw || g.type != u.type || g.N != u.N || g.K != u.K ||
         &g == &lm_head_ || &u == &lm_head_)
       return false;
     if (g.iq3t != u.iq3t) return false;  // (one kernel for both: one layout, ARC_IQ3S_TILE)
     if (g.q4k_xmx || u.q4k_xmx) return false;
     if (g.host || u.host) return false;  // (host memory: matmul1's pieces, #99; one launch of both would read it all)
+    if (cur_T_ > 1) {
+      const int tb = cur_T_;
+      const bool vk = gemv_v_ok(g) || (g.type == GGML_IQ3_S && !g.iq3t);
+      int gr = vk ? gemv_v_rows(g) : g.N <= 4096 ? 1 : g.N <= 8192 ? 2 : 4;
+      {
+        const bool cb = vk && g.type != GGML_IQ4_XS;
+        if (g.type == GGML_Q6_K) gr = 1;
+        else if (cur_T_ < 6 && (vk || g.type == GGML_Q4_K)) gr = g.K >= 8192 || cb ? 4 : 2;
+        else gr = g.type == GGML_IQ3_S ? 2 : vk ? (g.N >= 8192 ? 4 : 2) : std::min(gr, 2);
+      }
+      gr = xe2_gemv_mt_rows(g, cur_T_, gr, false);
+      if (g.N % gr) gr = (g.N % 4 == 0) ? 4 : (g.N % 2 == 0) ? 2 : 1;
+      if (g.N % gr) return false;
+      cl_kernel k = kernel("decode", xe2_gemv_mt_grf() + "-DQT=" + std::to_string(g.type) + " -DGROWS=" +
+                                         std::to_string(gr) + " -DTB=" + std::to_string(tb) + head_defs(g) +
+                                         (vk ? std::string() : xe2_gemv_pf()) + " -DGU2" + iq3t_def(g) + xe2_gv_sgn(),
+                           vk ? "gemv_mt_v" : "gemv_mt");
+      int N = g.N, K = g.K, M = Mp, T = cur_T_, ldc = 2 * N, c_off = 0, a = 0;
+      rd_bytes += raw_bytes(g) + raw_bytes(u);
+      set_args(k, 0, g.raw, N, K, tabs_, aq_, asc_, absum_, M, T, C, ldc, c_off, a, u.raw);
+      const size_t sgs = (size_t)N / gr, l1 = 256;
+      size_t g1 = (2 * sgs * 16 + l1 - 1) / l1 * l1;
+      launch_bytes(gemv_bytes(raw_bytes(g) + raw_bytes(u), K, 2ull * N, T, a));
+      run("gemm_gate_up", k, 1, &g1, &l1);
+      return true;
+    }
     if (!g.guk) {
       bool vk = false;
       const int grows = gemv1_rows(g, vk);  // (matmul1's kernel and rows for one of the matrices)

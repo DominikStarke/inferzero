@@ -2008,7 +2008,7 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv_mt_v(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                         __global const float* asc, __global const ushort* absum, int M, int T, __global float* C,
-                        int ldc, int c_off, int accumulate) {
+                        int ldc, int c_off, int accumulate GU2_ARG) {
   // Token-outer form: the GROWS rows' blocks are decoded first, then each token's activations are loaded once for
   // all rows (instead of once per row: half the activation reads with 2 rows, one scale load per token
   // instead of one per row and token), each half block (4 words) one half ahead of its use, so a load is always in
@@ -2037,7 +2037,9 @@ __kernel void gemv_mt_v(__global const uchar* raw, int N, int K, __global const 
 #endif
   __local uint kt[VB_TABLES];
   vb_tables(kt, tabs);
-  const int lane = get_sub_group_local_id(), r0 = (get_global_id(0) / 16) * GROWS;
+  const int lane = get_sub_group_local_id();
+  int r0 = (get_global_id(0) / 16) * GROWS;
+  GU2_SWITCH(r0)
   const int nsb = K / 256, ib = lane % 8, hs = lane / 8, K4 = K / 4;
   __global const uchar* rp[GROWS];
 #pragma unroll
@@ -2163,7 +2165,7 @@ __kernel void gemv_mt_v(__global const uchar* raw, int N, int K, __global const 
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                       __global const float* asc, __global const ushort* absum, int M, int T, __global float* C,
-                      int ldc, int c_off, int accumulate) {
+                      int ldc, int c_off, int accumulate GU2_ARG) {
   // Token-outer form (as gemv_mt_v): the GROWS rows are staged and decoded first, then each token's activations
   // are loaded once for all rows, half a block ahead of their use, without per-token branches (tokens t >= T
   // read token T - 1, results not stored; lanes past the last superblock read a valid block and get a zero scale).
@@ -2189,7 +2191,9 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   const uint* aux = tabs;
 #endif
   barrier(CLK_LOCAL_MEM_FENCE);
-  const int lane = get_sub_group_local_id(), r0 = (get_global_id(0) / 16) * GROWS;
+  const int lane = get_sub_group_local_id();
+  int r0 = (get_global_id(0) / 16) * GROWS;
+  GU2_SWITCH(r0)
   const int nsb = K / 256, K4 = K / 4;
   float acc[GROWS][TB];
 #pragma unroll
