@@ -636,9 +636,10 @@ static uint64_t device_global_mem() {
     // (ARC_GPU_MEM_GB: as Engine::device_mem counts it, so a capped figure is remembered apart)
     const double cap = getenv("ARC_GPU_MEM_GB") ? atof(getenv("ARC_GPU_MEM_GB")) : 0;
     if (cap > 0) dev = std::min<uint64_t>(dev, (uint64_t)(cap * 1073741824.0));
-    if (dev && zrt::integrated()) dev = Engine::igpu_share(dev);  // (an iGPU's RAM floor, as device_mem, #127)
   }
-  return dev;
+  // (an iGPU's RAM floor, as device_mem, #127: each call, not kept, since on Linux it counts the RAM available at the
+  //  load (Engine::note_ram_available, before each model's): the same figure the engine counts in that load)
+  return dev && zrt::integrated() ? Engine::igpu_share(dev) : dev;
 }
 // whether GPU 0 is an integrated GPU (after device_global_mem's start of the runtime), for the catalog's copy of the
 // engine's chunk rules

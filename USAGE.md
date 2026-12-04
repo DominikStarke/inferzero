@@ -753,9 +753,13 @@ Each model uses the largest context that fits the GPU memory currently available
 a 20.4 GiB GPU share on this laptop now; the amount the driver offers changes with what other apps run), minus 0.5 GiB
 for the driver, or the model's training limit. The context adjusts itself when that setting is changed (run
 `zero-server restart` afterwards). On an integrated GPU the share is system RAM, and the plans count at most the RAM
-less max(4 GiB, 1/8 of it): on Linux the driver offers nearly all the RAM, and a plan that filled it lost the GPU
-(issue #127); on Windows the share is about half the RAM and this changes nothing. The launcher window shows the
-current numbers. Examples:
+less max(4 GiB, 1/8 of it).
+- On Linux the driver offers nearly all the RAM, and a plan that filled it lost the GPU (issue #127). So there the
+  plans also count at most the RAM available when the model loads, less max(2 GiB, 1/16 of the RAM). Close other
+  programs before loading for a larger context. A model loaded after another was unloaded counts the memory it freed.
+- On Windows the share is about half the RAM, and neither limit changes anything.
+
+A line at load says when either limit applies. The launcher window shows the current numbers. Examples:
 
 | Model | Default context |
 |---|---|

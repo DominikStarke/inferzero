@@ -132,6 +132,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   L->alias = alias;
   L->path = model;
   zlog::eprintf("inferzero-server: loading %s\n", model.c_str());
+  // (an iGPU's share on Linux counts the RAM available now, the model before this one unloaded: the catalog's plans
+  //  (--ctx auto) and the engine's count the same figure in this load. #127)
+  Engine::note_ram_available();
   const ServeOpts so_given = so;  // (failsafe: a split that cannot load loads on one GPU with these)
   if (so.gpus > 1) {  // (what a split model does not do yet: see ServeOpts::gpus)
     // (said, not dropped silently: --mmproj was accepted with --gpus 2 and /props said vision: false with no line

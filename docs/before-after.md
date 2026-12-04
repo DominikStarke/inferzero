@@ -116,6 +116,26 @@ That property is what every speed change is held to:
   - **Not checked:** continuing an image conversation saved on main. Main's own serverz lost the GPU on it
     (`moe_gateup_q`, right after the session loaded; 9897063a, before this change), so it waits for that hang's cause.
 
+- **2026-12-04, an iGPU's share on Linux at most the RAM available at load less a floor (#127, second part)**
+  (`src/igpu_share.h`, `zero/engine_slots.h` `igpu_share` / `note_ram_available`, `tools/server_catalog.h`
+  `device_global_mem`, `tools/server_load.h`; `tests/test_igpu_share.cpp`).
+  - **The rule:** the share counts at most the MemAvailable read at the load, less max(2 GiB, RAM/16), rounded down
+    to 0.5 GiB. The total-based cap (RAM less max(4 GiB, RAM/8)) stays too.
+  - **When it is read:** once per load. The server reads it before each model; runz reads it at the engine's start.
+    The catalog's `--ctx auto` plan and the engine count the same figure.
+  - **The arithmetic, measured with `tests/test_igpu_share.cpp`** (ALL OK on Windows and in WSL with g++):
+
+    | Machine | RAM | share offered | before | after |
+    |---|---:|---:|---:|---:|
+    | tof06's 140T, Linux, 22 GiB available | 30.8 GiB | 28.51 GiB | 26.80 GiB (Inkling 434K tokens, GPU lost) | **20.00 GiB** (his working `--ctx 262144` used ~20.2) |
+    | the same with ~29 GiB available | 30.8 GiB | 28.51 GiB | 26.80 GiB | 26.80 GiB (the total cap binds) |
+    | the 125H, Windows | 31.71 GiB | 18.34 GiB | 18.34 GiB | 18.34 GiB (not counted on Windows) |
+
+    Counted on Windows, 12 GiB free would give the 125H 10.0 GiB. That is why Windows is left out: its plans would
+    move with what else is open.
+  - **Unchanged on the laptop:** the code path does not run on Windows, so its plans and golden stay the same.
+  - **Not measured:** on a Linux iGPU; that waits for tof06's run.
+
 - **2026-12-04, Qwen4-35B-A3B step 0 part 2: vision and the MTP sidecar, references only** (`zero/vision_testz.cpp`,
   `tools/ref_forward.cpp` `REF_POS`, `zero/engine_load.h` `adopt_mtp_file`, `src/gguf.h` `adopt`,
   `zero/expert_store.h` `fp_extra`, `tests/launch_budget.txt`; docs/design-qwen4.md). The laptop (125H, driver

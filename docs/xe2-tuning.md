@@ -1304,7 +1304,7 @@ user's log could not show whether it ran).
 | `ARC_XCPU_KCOPY=1` | `ARC_XCPU`: the CPU's expert rows copied into the GPU's sum by a kernel reading host memory, not an appended copy (no cut a miss; opt-in until a B60 / B70 hashes it bit for bit against `=0`) |
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
 | `ARC_GV_SGNPOP=1` | the GEMVs' sign table computed, not read (IQ2_XXS / IQ2_XS / IQ3_XXS); bit-identical |
-| `ARC_GPU_MEM_GB=N` | the fit checks (`--ctx auto`, the `--ctx` check, the expert cache's share) count at most N GiB, as on a smaller card. On an integrated GPU they count at most the RAM less max(4 GiB, 1/8 of it) in any case (since 2026-12-04, #127: a line at load says so when it binds); N lowers that further, never raises it |
+| `ARC_GPU_MEM_GB=N` | the fit checks (`--ctx auto`, the `--ctx` check, the expert cache's share) count at most N GiB, as on a smaller card. On an integrated GPU they count at most the RAM less max(4 GiB, 1/8 of it) in any case (since 2026-12-04, #127). On Linux they also count at most the RAM available at load less max(2 GiB, 1/16 of the RAM), read once per load, in steps of 0.5 GiB (`src/igpu_share.h`). A line at load says so when either binds. N lowers that further, never raises it |
 | `ARC_LOG_ROLL_KB=n` | the server log's roll within a run at n KB instead of 256 MB (a test, [logging.md](logging.md)) |
 | `ARC_TIGHT_SMALL=0` | a small spill to RAM kept as weights in RAM, not traded for 512-token chunks (the tight plan, 2026-11-23) |
 | `ARC_HOST_CPU_THREADS=N` | the threads of the CPU's matrix loop for weights in host memory (unset: the CPU's physical cores since 2026-11-23; 0: OpenMP's default) |

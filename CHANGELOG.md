@@ -14,6 +14,15 @@
   - **Measured on Qwen4:** a test picture, with the indexer forced to choose. Against the f32 reference with image
     rows, KL falls from 0.0128 to 0.0073 and the top token now matches at 32 of 32 steps (31 before).
 
+- **Fixed: on Linux an integrated GPU's plans now leave room for what other programs use (#127, second part).**
+  - **Before:** the first part's cap (RAM less max(4 GiB, 1/8 of it)) counted only the total RAM. tof06's Arc 140T (30.8 GiB, 8.6 GiB already used by
+    services) planned Inkling at 434K tokens with 26.28 GiB on the GPU, and lost the GPU at the first prompt.
+  - **Now:** on Linux the share also counts at most the RAM available when the model loads, less max(2 GiB, 1/16 of
+    the RAM). It is read again for each load, so a model loaded after an unload counts the memory freed.
+  - **His machine:** 22 GiB available gives 20.0 GiB, just under the 20.2 GiB his working `--ctx 262144` used.
+  - **Unchanged:** Windows, where the share is about half the RAM, and discrete cards.
+  - `ARC_GPU_MEM_GB` still lowers the share further.
+
 - **Qwen4-35B-A3B's vision and its separate MTP head, checked as references (step 0, part 2).** Neither is
   offered to users yet: the model stays unsupported until its shared-layer version.
   - Images: unsloth's BF16 vision file works. On a test picture our answer matches the f32 reference (KL 0.0009, the
