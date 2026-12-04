@@ -222,8 +222,13 @@ That property is what every speed change is held to:
   - Inkling 2 Mini UD-IQ4_XS, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 64 --prof-gen`, per token, main 4bdf3a5f ->
     the branch, A B B A: launches 1,410 -> **1,387** (`tests/launch_budget.txt`'s row again), segments 1 = 1, host waits
     1 = 1; a 512-row prompt chunk 3,822 -> 3,776 launches (`--bench-pp 512 --n 1 --prof`). `test_launch_budget`: every
-    model's token count = its row. tg 11.07 / 10.83 (main) against 10.77 / 11.02 (the branch): the laptop's run to run spread. The B60 owner's
-    A B B A against 2026.12.03.01 is to come.
+    model's token count = its row. tg 11.07 / 10.83 (main) against 10.77 / 11.02 (the branch): the laptop's run to run spread.
+  - **A B60's A B B A, 2026.12.03.01 (A) against 2026.12.03.02 (B), which carries this change and the other 12-03 rows**
+    (metalchef1, #121, Linux 26.40.40196.15, `runz --bench-pp 512 --n 128`, tg tok/s A / B / B / A): the 35B-A3B
+    IQ4_XS 69.37 / 84.12 / 86.17 / 70.14 (+22-24 %), Inkling 2 Mini UD-IQ4_XS 29.95 / 31.83 / 31.94 / 29.96 (+6-7 %),
+    the 27B IQ3_S 22.00 / 23.28 / 23.33 / 22.07 (+6 %); replay 0 fallbacks in all 12 runs. `ARC_LAUNCH_STATS=1` on B:
+    2.5 host waits a token on Inkling and the 27B (the sampled token's read); weights read at 22 % (Inkling) and 58 %
+    (the 27B) of the card's measured bandwidth.
   - Kernels: `ink_conv1k` / `ink_convk` are `ink_conv1` / `ink_conv` with the pushes added, no spills on the laptop; no
     scratch messages with ocloc 26.40 on mtl-h, dg2-g10 and bmg.
   - Memory: none (views of the blocks).
