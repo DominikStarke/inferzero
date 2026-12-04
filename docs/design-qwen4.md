@@ -85,7 +85,8 @@ design. The same safety is kept this way:
 - **Step 0 runs Qwen4 on today's code** through Flash Next's path. This is mostly code the shared design needs anyway:
   the loader, the tokenizer, the template, the catalog and the f32 reference. Its logits are checked against the f32
   reference (KL ≤ 0.015 over hundreds of positions) and its greedy text against llama.cpp. The golden hashes it
-  records are the **bit-for-bit baseline** for every later step. Users can run the model from this point.
+  records are the **bit-for-bit baseline** for every later step. **Step 0 is a reference only** (the user,
+  2026-12-04): it is never released for Qwen4. Users get the model once every part runs on the shared layer.
 - **Phase 2 is then built with Qwen4 as the pilot.** Each part moves Qwen4 onto the shared layer and must give step
   0's logits bit for bit, so a new model gets the same proof the 27B would have given.
 - **The 27B follows as the second model on the parts**, bit for bit against its own golden, and the plan continues as
@@ -130,7 +131,8 @@ Every step: bit for bit against step 0, the launch budget (a Qwen4 row added at 
 4. **Tokenizer:** pre `qwen4` → Qwen3.5's regex + `ignore_merges`, checked token for token against llama.cpp on a
    mixed text (code, CJK, combining marks).
 5. **Server:** the Qwen4 template with the reasoning effort mapped from `reasoning_effort` / `--think-budget`, and
-   `preserve_thinking`; the tool-call parser (XML form); a catalog entry for Windows and Linux.
+   `preserve_thinking`; the tool-call parser (XML form); a catalog entry for Windows and Linux, hidden until the
+   shared-layer version is done (step 0 is not released).
 6. **Vision:** the Qwen3-VL encoder from a BF16 / F16 / F32 mmproj with output 2048; image rows take the PLE token
    248056 as Flash Next's do.
 7. **MTP:** the `mtp-*.gguf` sidecar through Flash Next's path (`engine.h` ~592).
@@ -140,15 +142,17 @@ Every step: bit for bit against step 0, the launch budget (a Qwen4 row added at 
    older: a new one is needed).
 9. **Golden hashes, the launch budget row, gemm_check's shapes;** `--slots-check`, `--snap-test`; the kit's model
    list.
-10. **Docs:** models.md, USAGE.md, the CHANGELOG, a before-after row with the KL and speed, CONTRIBUTING 3.2's table
-    row for Qwen4.
+10. **Docs:** the CHANGELOG and a before-after row with the KL. models.md, USAGE.md and CONTRIBUTING 3.2's table
+    row wait for the shared-layer version, the one users get.
 
 Not in step 0: the layer split for this family (Phase 2's contract), and speed work. Generation speed should land
 near the 35B's, less the hyper-connection mixers' cost, plus 16 SSD row reads a token for PLE.
 
 ## 4. What the laptop needs
 
-The model must run from C: (D: hangs under random access), and C: has 25.9 GB free (2026-12-04):
+The model must run from C: (D: hangs under random access). The files in use (the user, 2026-12-04): unsloth
+UD-IQ4_XS with the MTP Q8_0 and the mmproj BF16, downloaded with `scripts\hf-get.ps1` after the Flash Next package and
+three expert files were deleted to make room. ggml-org's Q4_K_M can follow, with the user's OK. The sizes:
 
 | File set | Model | PLE table | All |
 |---|---|---|---|
@@ -159,10 +163,10 @@ The model must run from C: (D: hangs under random access), and C: has 25.9 GB fr
 
 Plus the MTP sidecar (Q4_K_M 1.3 GB, Q8_0 2.0 GB) and the mmproj (BF16 0.9 GB). Two file sets are worth having: one
 of unsloth's (the split form, IQ4_NL PLE) and ggml-org's (the single file, Q5_0 PLE), so both loader forms are tested.
-Room on C: is needed first, and each download needs the user's OK.
 
-## 5. Open points for the user
+## 5. Decided (the user, 2026-12-04)
 
-- Room on C: for the files (section 4), and which file sets to download.
-- Confirm the order: Qwen4 as Phase 2's pilot, with step 0 on today's code as its bit-for-bit baseline. The 27B is
-  second.
+- Qwen4 is Phase 2's pilot, before the 27B, on the shared design.
+- Step 0 runs it through Flash Next's path as the **reference only**: the bit-for-bit baseline for the parts that
+  follow. Every part then moves onto the shared layer, and the old path is never released for Qwen4.
+- The files: section 4. Progress is posted on GitHub #135.
