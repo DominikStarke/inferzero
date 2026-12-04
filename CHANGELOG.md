@@ -2,6 +2,17 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Qwen4-35B-A3B is offered as experimental.** The server, the launcher and the web UI now list it, and requests
+  can load it. It runs on Flash Next's path (step 0 below).
+  - **Accuracy:** within the limit, KL 0.0133 with its sparse attention.
+  - **Speed:** untuned. A faster version comes with the shared GEMM layer and will replace this path.
+  - **Saying so:** the model list marks it experimental, and a line at load says the same.
+  - **Known issues:**
+    - Continuing a saved image conversation in `--fast` mode lost the GPU once on the laptop. Not reproduced yet.
+      The default precise mode does not save conversations.
+    - `--mtp` can load another model's DFlash2 drafter of the same size. Answers stay correct; `--draft mtp` uses
+      only Qwen4's own MTP block.
+
 - **Image prompts past the sparse attention's dense range now use image positions in its indexer too.**
   - **The bug:** in Qwen4's and Flash Next's sparse attention (QSA), the indexer scored keys and queries at plain
     text positions, while the main attention used the image rows' M-RoPE positions.
@@ -24,7 +35,7 @@
   - `ARC_GPU_MEM_GB` still lowers the share further.
 
 - **Qwen4-35B-A3B's vision and its separate MTP head, checked as references (step 0, part 2).** Neither is
-  offered to users yet: the model stays unsupported until its shared-layer version.
+  offered to users: the separate MTP head is for tests, and the model itself is now experimental (above).
   - Images: unsloth's BF16 vision file works. On a test picture our answer matches the f32 reference (KL 0.0009, the
     same top token at every step). llama.cpp b12973 words it differently from the third token. Our reference, which
     now takes image rows at their M-RoPE positions, favours our choice 0.83 to 0.03.
@@ -35,7 +46,7 @@
 
 - **Qwen4-35B-A3B runs, as a reference only (step 0 of its move to the shared GEMM layer).** It has Flash Next's
   architecture at a smaller size, so today's Flash Next path runs it. That run is the bit-for-bit baseline for the
-  shared-layer version, the one that will be released. The server and the launcher list the file as not supported
+  shared-layer version. (Later the same day it was offered as experimental, above.) At first the server listed it as not supported
   yet, and only `runz` or `serverz -m <file>` loads it.
   - What it needed: llama.cpp's fused tensors (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`) read as the
     pairs they hold, the Qwen4 tokenizer, its chat template (reasoning effort, thinking kept, XML tool calls), the f32

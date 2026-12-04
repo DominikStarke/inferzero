@@ -133,6 +133,8 @@ point 4 above; `general.sampling` temp 1, top_p 0.95, top_k 20.
 - The HC shape check takes 4 × 2048 (any HC × E up to 10,240 in eight slices of whole superblocks), and `hc_up1` writes
   the inject logits past the padded low rank (N 272 against KP 256; Flash Next's N 336 stays under its KP 512).
 - The server's scan lists a Qwen4 file as unsupported (section 5): `-m <file>` and runz still load it, for the tests.
+  Since 2026-12-04 evening (the user) it is offered as experimental on this path instead, for users to test. The
+  catalog's note and a warning at load say so. The shared-layer version replaces it.
 
 ## 2. How it is built: the shared layer's pilot, with its own bit-for-bit baseline
 
