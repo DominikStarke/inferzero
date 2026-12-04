@@ -578,8 +578,12 @@ static std::string qwen_version(const std::string& name) {
   const std::string s = lower_ascii(name);
   for (size_t p = s.find("qwen"); p != std::string::npos; p = s.find("qwen", p + 1)) {
     size_t e = p + 4;
-    while (e < s.size() && (isdigit((unsigned char)s[e]) || (s[e] == '.' && e + 1 < s.size() && isdigit((unsigned char)s[e + 1])))) ++e;
-    if (e > p + 4) return s.substr(p + 4, e - p - 4);
+    // (a "_" between digits reads as ".": a file named "Qwen3_6-35B-A3B..." is 3.6, not 3)
+    std::string v;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) ||
+                            ((s[e] == '.' || s[e] == '_') && !v.empty() && e + 1 < s.size() && isdigit((unsigned char)s[e + 1]))))
+      v += s[e] == '_' ? '.' : s[e], ++e;
+    if (!v.empty()) return v;
   }
   return "";
 }
