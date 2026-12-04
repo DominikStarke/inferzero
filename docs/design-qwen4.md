@@ -170,8 +170,15 @@ section 2):
        and row sweep. `plan_dense` computes them with today's rules; the route functions only read them.
      - The CPU's share (`ARC_HOST_CPU`) is a route of the plan, picked before any GEMV value is chosen.
      - Bit for bit against step 0's golden, off and on.
-   - Third slice (`phase2/kinds`): each GPU kind's entry of defaults, in place of the trait expressions of
-     `zero/xe2/engine_xe2.h`, with a host test against them.
+   - Third slice (`phase2/kinds`, 2026-12-05):
+     - Each GPU kind has an entry of defaults (`zero/gemm/kind_defaults.h`): the 16-lane cards' GEMV rules, the
+       one-token rows by type (a B60 / B65's 1,280 threads, a Max), the register file and the W8 tile's values. The
+       facts that vary inside a kind are inputs: DPAS offered, the thread count, MoE.
+     - `zero/xe2/engine_xe2.h`'s helpers read the entry in place of the trait expressions; a switch set by hand
+       still wins.
+     - `tests/test_gemm_params.cpp` checks the entries against the expressions they replaced: every kind, DPAS on
+       and off, 29 switch settings, 8,352 cases, all equal.
+     - Bit for bit against step 0's golden, off and on.
    - Then: the budgets' activation-bytes and host-µs columns, which read those parameters.
 2. **The dense tile and GEMV strategies**:
    - the attention and DeltaNet projections;

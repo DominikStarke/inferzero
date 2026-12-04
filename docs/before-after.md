@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2's third part, Qwen4 as the pilot: each GPU kind's entry of defaults**
+  (`zero/gemm/kind_defaults.h` `kind_entry` / `defaults_for`; `zero/gemm/layer.h` `gemm_defaults`, `plan_tile`;
+  `zero/xe2/engine_xe2.h` `xe2_grf128`, `xe2_gemv_pf_kind`, `xe2_gemv_threads`, `xe2_gemv_rows`). Meant to change
+  nothing.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), on main 5eb2ca54. The baseline is step 0's golden. "Off" and
+    "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **The entries against the rules they replaced** (`tests/test_gemm_params.cpp`, on any PC): every kind, DPAS on
+    and off, 29 switch settings: 8,352 cases, all equal.
+  - **Logits:** bit for bit, off and on:
+    - Qwen4 base 9022F2FA10582843, short 0718BB0210A1001A, mtp A6DCD027346E9F12, slots ok, tp2 9E9D1D2453D9AA40;
+    - the 4B, 9B, 27B, 35B and Inkling 2 Mini, base and short: equal to their rows.
+  - **Launches:** the launch budget 12 / 12 ok, off and on.
+  - **One test-only case differs:** `ARC_NO_SG8=1` on an Alchemist card no longer takes the B-series' GEMV rules and
+    register file (no card measured that way; the kind is the hardware).
+  - **Speed:** not claimed; no kernel or default changed on any real GPU. **VRAM / RAM:** none.
+
 - **2026-12-05, replay's lists by segment shape** (`zero/replay.h`; `zero/engine.h` `replay_key` removed). Meant to
   change no result: the same kernels with the same arguments in the same order.
   - **Setup:** the laptop (125H, driver 32.0.101.9175), `ARC_REPLAY=1 ARC_REPLAY_FORCE=1` (its device reports no
