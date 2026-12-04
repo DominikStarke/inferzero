@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The watchdog for GPU test runs on Linux, as bench/gpu_guard.ps1 on Windows (docs/gpu-failsafe.md 5):
 #   bench/gpu_guard.sh --timeout 60 -- ./bin/attn_bench --edge
-# Refuses while the GPU hang marker (~/.inferzero/gpu_hang.txt, ARC_DATA_DIR when set) is from this boot or another
+# Refuses while the GPU hang marker (~/.inferzero/gpu_hang.txt, ARC_DATA_DIR when set) is from this boot (at most 12 h old) or another
 # GPU job runs; keeps the machine from idling or sleeping (systemd-inhibit, when there); runs the command with
 # ARC_GPU_WAIT_S a little below the timeout (unless set), its output to the console and to --log; past the timeout
 # kills its process group, and if it is still there 10 s later writes the marker (kind=hang, killed=no).
@@ -23,7 +23,17 @@ DATA=${ARC_DATA_DIR:-$HOME/.inferzero}
 mkdir -p "$DATA"
 MARKER="$DATA/gpu_hang.txt" LOCK="$DATA/gpu_guard.lock"
 BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-marker_this_boot() { [ -f "$MARKER" ] && [ -n "$BOOT" ] && grep -qx "boot=$BOOT" "$MARKER"; }
+# (a record of this boot and at most 12 h old, as the engine (src/gpu_fail.h kStaleS) and gpu_guard.ps1 count it: an
+#  older one is stale, #130. A time= line that date cannot read counts as fresh, as the engine's parse_utc failing does)
+marker_this_boot() {
+  [ -f "$MARKER" ] && [ -n "$BOOT" ] && grep -qx "boot=$BOOT" "$MARKER" || return 1
+  local t at now
+  t=$(sed -n 's/^time=//p' "$MARKER" | head -n 1)
+  [ -n "$t" ] || return 0
+  at=$(date -u -d "$t" +%s 2>/dev/null) || return 0
+  now=$(date -u +%s)
+  [ $((now - at)) -le 43200 ]
+}
 show_marker() {
   echo "The GPU hang marker ($MARKER):" >&2
   sed 's/^/  /' "$MARKER" >&2
