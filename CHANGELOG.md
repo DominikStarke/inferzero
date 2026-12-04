@@ -2,6 +2,13 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The spill check counts Xe2's spills.** `tools/kernel_isa.sh` and `kernel_isa.ps1` looked for the word "scratch"
+  in the GPU assembly. On Xe2 (B-series, Lunar Lake, Panther Lake) the compiler writes a spill as a memory message
+  through the scratch surface, which never says it, so every Xe2 spill read 0. Both count that form now. For example,
+  `attn_fx` on a B580 / B60 (bmg-g21) has 167 spill messages with Windows' compiler.
+- **`kernel_isa.ps1 -DriverIgc`** compiles with the installed graphics driver's own compiler instead of ocloc's, for
+  any GPU. The Windows drivers spill kernels that Linux's compiler builds clean, and this shows it without the card.
+
 - **The H8 norm and weight kernels no longer spill on Alchemist and the Arc 140T.** Owners reported
   `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` spilling 1.3-1.5 KB a thread there (#117, #99), and
   `h8r_weights` 128 bytes on Alchemist (#99).
