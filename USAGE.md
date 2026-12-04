@@ -679,7 +679,9 @@ what only this computer may use: the terminal tool, your projects' files, memory
 **What `serverz` accepts from a proxy** (it refuses everything else with 403, and the message says why):
 - `Host: 127.0.0.1`, or the IP address it was started on with `--host`, not a DNS name. A name could be another
   site's that points at this machine (DNS rebinding), so it's refused;
-- no forwarding headers: `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Forwarded-Host` / `-Proto` and Cloudflare's.
+- no forwarding headers: `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Forwarded-Host` / `-Proto` and Cloudflare's,
+  unless `serverz` runs with `--trust-local-proxy` (a proxy on this machine that adds them, such as llama-swap; only
+  while remote access is off and no tunnel points at the port; [docs/remote-access.md](docs/remote-access.md)).
   They mark a request that came from elsewhere, which only the password-protected Cloudflare Tunnel may send.
 
 **nginx in front of one `serverz`** on the same machine, with HTTPS and a key:

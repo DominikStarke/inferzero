@@ -1088,6 +1088,7 @@ static int server_main(int argc, char** argv) {
   int port = 8090;  // (the port zero-server, both launchers and Docker use; 8080 before 2026-11-19, launcher review)
   bool help_all = false;  // (--help all: every option; --help alone: the short page)
   bool swap = true, help = false, web_tools = true, terminal = true, precise = false, fast = false;
+  bool trust_proxy = false;  // (--trust-local-proxy, #109: tools/server_remote.h trusted_proxy)
   // (--no-webui / INFERZERO_NO_WEBUI=1: API only, src/http.h api_only; for use behind a reverse proxy)
   bool no_webui = getenv("INFERZERO_NO_WEBUI") && atoi(getenv("INFERZERO_NO_WEBUI")) != 0;
   std::string whisper_opt = "off", whisper_dev = "gpu", asr_opt = "default";  // (default: auto when Whisper is on)
@@ -1128,7 +1129,7 @@ static int server_main(int argc, char** argv) {
       {"--no-swap", ""}, {"--no-web-tools", ""},
       {"--whisper", "auto (or on), off, or a faster-whisper folder with model.bin"},
       {"--asr", "auto (or on), off, or a Qwen3-ASR .gguf file"}, {"--asr-slots", "1..4"},
-      {"--whisper-device", "gpu or npu"}, {"--whisper-max-minutes", "minutes, 1..600"}, {"--no-terminal", ""}, {"--no-webui", ""},
+      {"--whisper-device", "gpu or npu"}, {"--whisper-max-minutes", "minutes, 1..600"}, {"--no-terminal", ""}, {"--no-webui", ""}, {"--trust-local-proxy", ""},
       {"--no-prefix-cache", ""}, {"--prefix-cache-gb", "GiB"}, {"--list-models", ""}, {"--help", ""}, {"--help-all", ""},
       {"--log-verbosity", "0 errors, 1 warnings, 2 info, 3 debug (or error / warn / info / debug)"},
       {"--log-timestamps", "on or off"}, {"--log-colors", "auto, on or off"}, {"--log-file", "a file"}, {"--log-dir", "a folder"}, {"--log-disable", ""}};
@@ -1285,6 +1286,7 @@ static int server_main(int argc, char** argv) {
     else if (a == "--whisper-max-minutes") whisper_max_min = std::clamp(to_double(a, next()), 1.0, 600.0);
     else if (a == "--no-terminal") terminal = false;
     else if (a == "--no-webui") no_webui = true;
+    else if (a == "--trust-local-proxy") trust_proxy = true;
     else if (a == "--no-prefix-cache") so.prefix_cache = false;
     else if (a == "--prefix-cache-gb") so.prefix_gb = std::clamp(to_double(a, next()), 0.0, 4096.0);
     else if (a == "--help" || a == "-h") {
@@ -1581,6 +1583,12 @@ static int server_main(int argc, char** argv) {
             "                        answers 404 (the web UI, projects, memory, MCP, the tools, sessions, slots, remote\n"
             "                        access), and requests may not name saved files. For use from other machines behind\n"
             "                        a reverse proxy (TLS, a key); see USAGE.md. Also INFERZERO_NO_WEBUI=1\n"
+            "  --trust-local-proxy   accept requests with proxy headers (X-Forwarded-For, Forwarded, ...) when the\n"
+            "                        connection comes from this machine (127.0.0.1 / ::1) and remote access is off: for\n"
+            "                        a proxy on the same machine, such as llama-swap. They reach the API but not this\n"
+            "                        computer's tools. Use it only when no tunnel (cloudflared) points at this port: a\n"
+            "                        tunnel connects from 127.0.0.1 too, and would open the API to the internet without\n"
+            "                        a password. Refused while remote access is on\n"
             "  -h, --help [all]      the short page; with all, this text\n"
             "  A client that closes its connection (Pi: Esc) cancels its request: prompt processing stops within a\n"
             "  layer, generation before the next token.\n");
@@ -1610,6 +1618,20 @@ static int server_main(int argc, char** argv) {
   // in the speech service's start, after its early return without Whisper / ASR, and --ctx auto starts the GPU
   // runtime before the engine's own npu_preinit: "--npu on" with Gemma 4 12B said "no NPU device" (2026-10-31)
   if ((so.eo.npu > 0 || (so.eo.npu < 0 && getenv("ARC_NPU") && atoi(getenv("ARC_NPU")) != 0)) && ze_load()) zeInit(0);
+  // (--trust-local-proxy with remote access on: refused before anything loads. A tunnel then points at this port, and
+  //  it connects from 127.0.0.1, so its requests would pass as a local proxy's; #109)
+  if (trust_proxy) {
+    remote::access().load();
+    if (remote::access().remote_on()) {
+      LOG_ERR("inferzero-server: --trust-local-proxy is refused while remote access is on (Settings > Remote access): "
+              "a tunnel connects from 127.0.0.1 too, so its requests would pass as the local proxy's without a "
+              "password. Turn remote access off, or start without the flag\n");
+      return 1;
+    }
+    remote::access().trust_local_proxy = true;
+    LOG_WRN("inferzero-server: --trust-local-proxy: requests with proxy headers from this machine are accepted (no "
+            "tunnel may point at this port)\n");
+  }
   // the speech service before the model: --ctx auto then leaves its GPU memory free (tools/server_speech.h)
   std::unique_ptr<srvwh::Service> wh;
   loadp::st().on = true;  // ("progress: P % ..." lines while loading: zero-server's and the launcher's progress bar)

@@ -30,6 +30,7 @@
 #include <sys/random.h>
 #endif
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -108,6 +109,11 @@ inline std::string lower(std::string s) {
 struct Access {
   std::mutex mu;
   bool enabled = false, allow_tools = false;
+  // (--trust-local-proxy, #109: a proxied request is taken as a local one when its connection comes from this machine
+  //  (127.x / ::1) and remote access is off, for a proxy on the same machine such as llama-swap. Off by default: a
+  //  tunnel (cloudflared) connects from 127.0.0.1 too, so with one pointing at this port the flag opens the API to the
+  //  internet. Remote access on refuses the flag at start, and turned on later it ends the trust at once)
+  std::atomic<bool> trust_local_proxy{false};
   std::vector<std::string> hosts;  // lower case, no port
   std::string salt, hash;          // hex
   unsigned iters = 200000;
@@ -446,6 +452,12 @@ f.addEventListener("submit", async (e) => {
       // (a request that came through a tunnel or proxy but names another host, e.g. one set to rewrite the Host header
       //  to 127.0.0.1: it would pass as a local request without a password, so it is refused. Cloudflare's headers,
       //  and the forwarding headers other proxies add)
+      if (proxied(rq) && trusted_proxy(rq)) {
+        // (accepted, but not as "this computer": the proxy may forward other machines' requests, so the handlers
+        //  that are for this computer only (run_command, files, memory, slots, remote access settings) refuse it)
+        rq.local_peer = false;
+        return 0;
+      }
       if (proxied(rq)) {
         deny(rs, 403, "this request came through a tunnel or proxy for a host name that is not in the remote access "
                       "settings (the tunnel must not rewrite the Host header; only Cloudflare Tunnel is supported)"
@@ -495,6 +507,18 @@ f.addEventListener("submit", async (e) => {
     return 2;
   }
   static std::string host_only(const std::string& h) { return lower(h.substr(0, h.find(':'))); }
+  // a proxied request --trust-local-proxy lets through: its connection from this machine, remote access off (read
+  // each time: turning it on in the settings ends the trust). The Host check after the gate (src/http.h: localhost /
+  // 127.0.0.1 only on a loopback server) still refuses one that names another host
+  bool trusted_proxy(const HttpRequest& rq) {
+    if (!trust_local_proxy.load() || !rq.local_peer) return false;
+    std::lock_guard<std::mutex> g(mu);
+    return !enabled;
+  }
+  bool remote_on() {
+    std::lock_guard<std::mutex> g(mu);
+    return enabled && !hash.empty();
+  }
   static bool proxied(const HttpRequest& rq) {
     for (const char* k : {"cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
                           "forwarded", "cdn-loop", "x-real-ip"})
@@ -506,7 +530,8 @@ f.addEventListener("submit", async (e) => {
   // connections or the memory with bodies before the password. "" = go on.
   std::string head_gate(const HttpRequest& rq) {
     // (through a tunnel but no remote host, or access turned off: gate refuses it anyway, and its body is not read first)
-    if (!is_remote_host(rq.header("host"))) return proxied(rq) && rq.method != "GET" && rq.method != "HEAD" ? "not available" : "";
+    if (!is_remote_host(rq.header("host")))
+      return proxied(rq) && !trusted_proxy(rq) && rq.method != "GET" && rq.method != "HEAD" ? "not available" : "";
     if (session_ok(rq)) return "";
     if (rq.method == "GET" || rq.method == "HEAD") return rq.header("content-length").empty() && rq.header("transfer-encoding").empty() ? "" : "no body";
     if (rq.method == "POST" && (rq.path == "/v1/remote/login" || rq.path == "/v1/remote/logout")) {
