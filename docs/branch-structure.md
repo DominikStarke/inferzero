@@ -20,15 +20,15 @@ origin/main
  ├── feat/gemv-mt-gu           1   gemv_mt: gate and up in one launch (-DGU2)
  ├── feat/moe-nvfp4-xmx        1   16-lane XMX MoE NVFP4 kernels, 16-row repacking
  ├── fix/tp-pipe-4gpu-p2p      1   drain put pieces before res copies (4+ GPUs, P2P)
- ├── docs/branch-structure     1   this file
+ ├── docs/branch-structure     3   this file
  │
  ├── feat/tp-sum-stride        7   = feat/tp-sums + 2 (the parts' distance)
  ├── feat/tp-sum-batch        12   = feat/mtp-split + feat/tp-sums + 4 (the inboxes)
  ├── feat/gemv-mt-xmx          2   the 16-lane XMX Q4_K GEMV for 2..8 tokens
  ├── feat/q4k-repack           5   = feat/gemv-mt-xmx + 3 (the 16-row Q4_K layout)
  │
- ├── test/b60-optimizations   48   = a merge of every branch above
- └── feat/vision-split        49   = test/b60-optimizations + 1 (images on a split model)
+ ├── test/b60-optimizations   50   = a merge of every branch above
+ └── feat/vision-split        51   = test/b60-optimizations + 1 (images on a split model)
 ```
 
 **Why some branches carry others.** `feat/tp-sum-stride` changes the line `feat/tp-sums` introduces, and
