@@ -2,16 +2,22 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fixed: `--mtp` no longer loads a DFlash2 drafter made for another Qwen version.**
+  - **Before:** the server matched a drafter to a model by its width and layer count only, and Qwen4-35B-A3B has the
+    same as Qwen3.6-35B-A3B (2,048 and 40), so Qwen4 loaded the 35B's drafter.
+  - **Now:** a drafter whose folder names a different Qwen version than the model's file name (or its `general.name`)
+    is skipped. Qwen4 drafts with its own MTP block only.
+  - **Unchanged:** the 35B and the 27B still find their drafters. A model whose names carry no version is matched by
+    its sizes, as before.
+
 - **Qwen4-35B-A3B is offered as experimental.** The server, the launcher and the web UI now list it, and requests
   can load it. It runs on Flash Next's path (step 0 below).
   - **Accuracy:** within the limit, KL 0.0133 with its sparse attention.
   - **Speed:** untuned. A faster version comes with the shared GEMM layer and will replace this path.
   - **Saying so:** the model list marks it experimental, and a line at load says the same.
-  - **Known issues:**
-    - Continuing a saved image conversation in `--fast` mode lost the GPU once on the laptop. Not reproduced yet.
-      The default precise mode does not save conversations.
-    - `--mtp` can load another model's DFlash2 drafter of the same size. Answers stay correct; `--draft mtp` uses
-      only Qwen4's own MTP block.
+  - **Known issue:** continuing a saved image conversation in `--fast` mode lost the GPU once on the laptop. Not
+    reproduced yet. The default precise mode does not save conversations. (A second issue, `--mtp` loading another
+    model's drafter, is fixed above.)
 
 - **Image prompts past the sparse attention's dense range now use image positions in its indexer too.**
   - **The bug:** in Qwen4's and Flash Next's sparse attention (QSA), the indexer scored keys and queries at plain
