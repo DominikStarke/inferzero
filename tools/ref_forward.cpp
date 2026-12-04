@@ -737,16 +737,45 @@ static void qwen4exp_layers(const std::vector<int>& toks, std::vector<float>& x)
   const GgufTensor& te = F->get("token_embd.weight");
   const int V = (int)te.dims[1];
   auto sig = [](double v) { return 1.0 / (1.0 + std::exp(-v)); };
-
-  // res[t][c][i]: HC copies of the embedding
-  std::vector<float> res((size_t)T * HD);
-  {
-    std::vector<float> e(E);
-    for (int t = 0; t < T; ++t) {
-      dequant_row(te.type, te.data + (size_t)toks[t] * (te.nbytes / V), E, e.data());
-      for (int c = 0; c < HC; ++c) memcpy(&res[((size_t)t * HC + c) * E], e.data(), E * 4);
-    }
+  // Rotary positions, 3 per position (t, h, w). Default: the position itself, three times (text). REF_POS=file (int32
+  // T x 3, as zero/vision_testz writes <image>.q4v.pos): an image's rows at (t0, t0 + row, t0 + column) and the text
+  // after it shifted (2026-12-04, Qwen4 step 0 part 2)
+  std::vector<int> P((size_t)T * 3);
+  for (int t = 0; t < T; ++t) P[3 * t] = P[3 * t + 1] = P[3 * t + 2] = t;
+  if (const char* pf = getenv("REF_POS")) {
+    FILE* f = fopen(pf, "rb");
+    if (!f || fread(P.data(), 4, P.size(), f) != P.size()) { zlog::eprintf("REF_POS: bad or short file\n"); exit(1); }
+    fclose(f);
   }
+  int sect[4] = {0, 0, 0, 0};
+  if (const auto* rs = F->get_ints(A + ".rope.dimension_sections"))
+    for (int i = 0; i < 4 && i < (int)rs->size(); ++i) sect[i] = (int)(*rs)[i];
+  const int sect_n = sect[0] + sect[1] + sect[2] + sect[3];
+  // Interleaved M-RoPE (llama.cpp's LLAMA_ROPE_TYPE_IMROPE for qwen4exp; ggml-cpu ops.cpp ggml_mrope_cache_init): pair
+  // i rotates by the h position when i % 3 == 1 and i < 3 sect[1], by w when i % 3 == 2 and i < 3 sect[2], by t
+  // otherwise (the fourth position, 0 for text and images, never comes up with Qwen4's 11 / 11 / 10 / 0). NEOX pairs.
+  // For text (t = h = w) this is the plain rotation.
+  auto rope = [&](float* v, const int* p) {
+    const int hr = nrot / 2;
+    for (int i = 0; i < hr; ++i) {
+      const int s = sect_n > 0 ? i % sect_n : 0;
+      const int pos = sect_n == 0                        ? p[0]
+                      : s % 3 == 1 && s < 3 * sect[1]    ? p[1]
+                      : s % 3 == 2 && s < 3 * sect[2]    ? p[2]
+                      : s % 3 == 0 && s < 3 * sect[0]    ? p[0]
+                                                         : 0;
+      const double th = pos * std::pow(base, -2.0 * i / nrot);
+      const double cs = std::cos(th), sn = std::sin(th), a = v[i], b = v[i + hr];
+      v[i] = (float)(a * cs - b * sn);
+      v[i + hr] = (float)(a * sn + b * cs);
+    }
+  };
+
+  // res[t][c][i]: HC copies of the embedding, x's rows (the token rows, or REF_EMB's image rows where it set them)
+  (void)V;
+  std::vector<float> res((size_t)T * HD);
+  for (int t = 0; t < T; ++t)
+    for (int c = 0; c < HC; ++c) memcpy(&res[((size_t)t * HC + c) * E], &x[(size_t)t * E], E * 4);
   // per-stream RMS norm of v[t][c][:] with a [HC][E] weight (stream c uses w[c*E ..])
   auto stream_norm = [&](std::vector<float>& v, const std::vector<float>& w) {
     for (int t = 0; t < T; ++t)
@@ -936,27 +965,18 @@ static void qwen4exp_layers(const std::vector<int>& toks, std::vector<float>& x)
       matmul(p + "attn_v.weight", h, T, vv);
       auto qn = vecf(p + "attn_q_norm.weight"), kn = vecf(p + "attn_k_norm.weight");
       std::vector<float> q((size_t)T * nh * hd);
-      auto rope = [&](float* v, int pos) {
-        const int hr = nrot / 2;
-        for (int i = 0; i < hr; ++i) {
-          const double th = pos * std::pow(base, -2.0 * i / nrot);
-          const double cs = std::cos(th), sn = std::sin(th), a = v[i], b = v[i + hr];
-          v[i] = (float)(a * cs - b * sn);
-          v[i + hr] = (float)(a * sn + b * cs);
-        }
-      };
       for (int t = 0; t < T; ++t) {
         for (int hh = 0; hh < nh; ++hh) {
           float* d = &q[((size_t)t * nh + hh) * hd];
           memcpy(d, &qg[(size_t)t * nh * hd * 2 + hh * hd * 2], hd * 4);
           rmsnorm(d, hd, qn.data(), eps);
-          rope(d, t);
+          rope(d, &P[3 * t]);
           fq_row(d, hd);  // (REF_ATTQ: rounded as the engine's attention stores q / K / V)
         }
         for (int hh = 0; hh < nkv; ++hh) {
           float* d = &kk[(size_t)t * nkv * hd + hh * hd];
           rmsnorm(d, hd, kn.data(), eps);
-          rope(d, t);
+          rope(d, &P[3 * t]);
           fq_row(d, hd);
           if (getenv("REF_ATTQV")) fq_row(&vv[(size_t)t * nkv * hd + hh * hd], hd, true);  // (the engine keeps V f16)
           if (getenv("REF_KV16")) {  // (REF_KV16=1: K and V rounded to f16, a float attention's cache)
@@ -985,13 +1005,13 @@ static void qwen4exp_layers(const std::vector<int>& toks, std::vector<float>& x)
             for (int i = 0; i < id; ++i) d[i] += kr[(size_t)(b * ratio + j) * id + i];
           for (int i = 0; i < id; ++i) d[i] /= (float)ratio;
           rmsnorm(d, id, ikn.data(), eps);
-          rope(d, b * ratio);
+          rope(d, &P[3 * (b * ratio)]);  // (the block's first member's positions: llama.cpp's new_pool_pos)
         }
         for (int t = 0; t < T; ++t)
           for (int hh = 0; hh < ih; ++hh) {
             float* d = &qi[((size_t)t * ih + hh) * id];
             rmsnorm(d, id, iqn.data(), eps);
-            rope(d, t);
+            rope(d, &P[3 * t]);
           }
         allow.assign((size_t)T * T, 0);
 #pragma omp parallel for
@@ -1625,7 +1645,9 @@ int main(int argc, char** argv) {
 
   std::vector<float> x((size_t)T * E), h, y, y2, y3;
   for (int t = 0; t < T; ++t) dequant_row(te.type, te.data + (size_t)toks[t] * (te.nbytes / VT), E, &x[(size_t)t * E]);
-  // REF_EMB for the Qwen models too (Qwen3-ASR's audio rows, zero/asr_testz --kl-files): the rows as they are
+  // REF_EMB for the Qwen models too (Qwen3-ASR's audio rows, zero/asr_testz --kl-files): the rows as they are.
+  // Qwen4's image rows (zero/vision_testz <image>.q4v.bin) with REF_POS=<image>.q4v.pos, their M-RoPE positions
+  // (qwen4exp_layers); the ids there are ple.image_token_id, as the n-gram hash takes them
   if (const char* ef = getenv("REF_EMB"); ef && A != "gemma4") {
     FILE* fe = fopen(ef, "rb");
     int hd[3] = {0, 0, 0};

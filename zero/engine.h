@@ -593,7 +593,8 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     // Flash Next precision includes attention: per-row int8 Q/K/V can amplify small errors through routing.
     if (hp.hc && (fn_precise() || fn_kv16())) opt.attn_int8 = false;
     // (Flash Next only: a qwen35 head borrowed from the base model, PR #68, has no QSA)
-    if (mtp_ext_ && mtp_file_->get_str("general.architecture") == "qwen4exp") {  // (its layer, il = n_layer: full attention, QSA with the file's compress ratio)
+    // (mtp_own_: the model's own metadata already gave layer n_layer its ratio, load_hparams)
+    if (mtp_ext_ && !mtp_own_ && mtp_file_->get_str("general.architecture") == "qwen4exp") {  // (its layer, il = n_layer: full attention, QSA with the file's compress ratio)
       hp.qsa_ratio.resize(hp.n_layer + 1, 0);
       const auto* cr = mtp_file_->get_ints("qwen4exp.attention.compress_ratios");
       if (cr && (int)cr->size() > hp.n_layer && f_.find("blk." + std::to_string(hp.n_layer) + ".indexer.k_proj.weight")) {

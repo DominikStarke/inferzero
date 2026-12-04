@@ -2,6 +2,16 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Qwen4-35B-A3B's vision and its separate MTP head, checked as references (step 0, part 2).** Neither is
+  offered to users yet: the model stays unsupported until its shared-layer version.
+  - Images: unsloth's BF16 vision file works. On a test picture our answer matches the f32 reference (KL 0.0009, the
+    same top token at every step). llama.cpp b12973 words it differently from the third token. Our reference, which
+    now takes image rows at their M-RoPE positions, favours our choice 0.83 to 0.03.
+  - `--mtp-model mtp-Qwen4-35B-A3B-Q8_0.gguf` replaces the model file's own MTP block with the separate one. It keeps
+    its own expert file, so the default one is not rewritten. It accepts about as many drafts as the built-in block
+    (47.7 / 61.3 % against 47.6 / 59.5 % on chat / code) and uses 0.73 GiB more memory.
+  - `tests/launch_budget.txt` has Qwen4's row (892 launches a token, 1,688 a 512-token chunk).
+
 - **Qwen4-35B-A3B runs, as a reference only (step 0 of its move to the shared GEMM layer).** It has Flash Next's
   architecture at a smaller size, so today's Flash Next path runs it. That run is the bit-for-bit baseline for the
   shared-layer version, the one that will be released. The server and the launcher list the file as not supported
