@@ -259,6 +259,9 @@ That property is what every speed change is held to:
     histogram, the mask and the extra tokens, allocated at the first compaction. Host none beyond the read rows.
   - Kernels: explicit local size 256; no private memory and no spills on the laptop (`ARC_ZE_KPROPS=1`); no scratch
     messages with the users' ocloc 26.40 (`tools/kernel_isa.sh`) on mtl-h, dg2-g10 and bmg.
+    *Checked again 2026-12-04* (the bmg figure was read before `kernel_isa` counted Xe2's spills): `lg_max` /
+    `lg_hist` / `lg_compact` 0 spill messages on bmg-g21, bmg-g31, lnl-m and ptl-h, 128 and 256 registers, with ocloc
+    26.40 and with the Windows driver's compiler (`kernel_isa.ps1 -DriverIgc`, driver 9175). The claim holds.
   - **The review's second round (2026-12-03): the greedy token from the output head's own launch** (way 7 of the
     design: `zero/kernels/decode.cl` `-DHEAD_AMAX` in `gemv` / `gemv_v`, `zero/engine_compact.h` `head_argmax`).
     runz's `--bench-pp` read its greedy token through `lg_max`, a launch of its own. Now each sub-group of the
@@ -282,7 +285,9 @@ That property is what every speed change is held to:
       the 4B 20.08 / 19.11 / 18.08 -> 19.64 / 19.47 / 19.80; the 27B 5.18 / 4.73 / 4.56 -> 5.13 / 4.85 / 4.67.
       Neutral on the iGPU, where a launch is cheap. The B-series to measure.
     - Memory: 16 bytes of VRAM. Kernels: no scratch with ocloc 26.40 on tgllp, mtl-h, dg2-g10 and bmg (`gemv` /
-      `gemv_v` +40-64 instructions; `amax_probe`).
+      `gemv_v` +40-64 instructions; `amax_probe`). *Checked again 2026-12-04* with the Xe2 count (`gemv` / `gemv_v`
+      `-DHEAD_AMAX`, `amax_probe`): 0 on bmg-g21, bmg-g31, lnl-m and ptl-h, 128 and 256 registers, ocloc 26.40 and the
+      Windows driver's compiler (driver 9175). The claim holds.
 
 - **2026-12-03, the prompt chunk's launch count measured alone, and the MoE combine's zeroing folded into it**
   (`zero/runz.cpp` `--bench-pp --prof`; `zero/kernels/moe.cl` `moe_combine`'s `z`, `zero/engine_moe.h`).
@@ -298,7 +303,9 @@ That property is what every speed change is held to:
   - `test_launch_budget` (the laptop): every token and chunk count = its row, 0 over, 0 under; Inkling's chunk 3,776
     -> **2,341** (the row; 3,776 was 2,341 + 48 + 1,387).
   - Answers: the 12 golden hashes = the baselines (Flash Next and Inkling included). `moe_combine`: no scratch on
-    ocloc 26.40 mtl-h / dg2-g10 / bmg.
+    ocloc 26.40 mtl-h / dg2-g10 / bmg. *Checked again 2026-12-04* with the Xe2 count (TM 2 and 16): 0 on bmg-g21,
+    bmg-g31, lnl-m and ptl-h, 128 and 256 registers, ocloc 26.40 and the Windows driver's compiler (driver 9175).
+    The claim holds.
   - Memory: none.
 
 - **2026-12-03, Inkling's copies gone (step 1's follow-up)** (`zero/kernels/ops_inkling.cl` `ink_conv1k` / `ink_convk`,
@@ -329,7 +336,9 @@ That property is what every speed change is held to:
     2.5 host waits a token on Inkling and the 27B (the sampled token's read); weights read at 22 % (Inkling) and 58 %
     (the 27B) of the card's measured bandwidth.
   - Kernels: `ink_conv1k` / `ink_convk` are `ink_conv1` / `ink_conv` with the pushes added, no spills on the laptop; no
-    scratch messages with ocloc 26.40 on mtl-h, dg2-g10 and bmg.
+    scratch messages with ocloc 26.40 on mtl-h, dg2-g10 and bmg. *Checked again 2026-12-04* with the Xe2 count: 0
+    on bmg-g21, bmg-g31, lnl-m and ptl-h, 128 and 256 registers, ocloc 26.40 and the Windows driver's compiler
+    (driver 9175). The claim holds.
   - Memory: none (views of the blocks).
   - `tests/test_launch_budget.ps1` ran runz in the folder it was started from, so runz read that folder's kernels. From
     the main checkout, the branch's runz failed (`zeKernelCreate(ink_convk)`). It now starts its runs in its own root.
@@ -860,7 +869,10 @@ That property is what every speed change is held to:
   - Spills, the users' ocloc 26.40 (`tools/kernel_isa.sh`), 4 keys ahead: ptl-h 0 at 16 and 32 lanes; bmg-g21 0 / 0;
     dg2-g10 0 / 35 scratch messages; mtl-h 0 / 45 (32 lanes at 2 keys: 0 everywhere). 32 is taken only on Panther
     Lake, where it does not spill; the laptop's forced 32 spills, so its speed there says nothing (attn_dec a token
-    after 512: 8.4 at 16, 9.0 at 32 ms; after 4,096: 19.7 / 20.0).
+    after 512: 8.4 at 16, 9.0 at 32 ms; after 4,096: 19.7 / 20.0). *Checked again 2026-12-04* (the ptl-h and bmg-g21
+    zeros were read before `kernel_isa` counted Xe2's spills): `ink_attn_dec` 0 at 16 and 32 lanes on bmg-g21,
+    bmg-g31, lnl-m and ptl-h, 128 and 256 registers, ocloc 26.40 and the Windows driver's compiler (driver 9175).
+    The claim holds.
   - Memory: none.
 
 - **2026-12-02, Inkling 2 on B-series (B580, Pro B50 / B60 / B70 / B65): four switches on by default; the decode

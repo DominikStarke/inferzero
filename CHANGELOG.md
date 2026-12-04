@@ -8,6 +8,9 @@
   `attn_fx` on a B580 / B60 (bmg-g21) has 167 spill messages with Windows' compiler.
 - **`kernel_isa.ps1 -DriverIgc`** compiles with the installed graphics driver's own compiler instead of ocloc's, for
   any GPU. The Windows drivers spill kernels that Linux's compiler builds clean, and this shows it without the card.
+- **The earlier "no spills on B-series" notes checked again** with the corrected count, both compilers, on B580 / B60
+  (bmg-g21), B70 (bmg-g31), Lunar Lake and Panther Lake: the sampled-token compaction, the head's argmax, the MoE
+  combine, Inkling's convolutions and its decode attention. None spills; the notes in `docs/before-after.md` say so.
 - **`ARC_ATTN_FX_QRE=1` (opt-in): the prompt attention without its spill on Windows B-series.** On Windows, the
   B60, B70 and B390 spill `attn_fx` 2.2-2.5 KB a thread at 256-dim heads (every Qwen 3.5 / 3.6 / 3.8 model); Linux
   doesn't. With this switch each 32-key span reads the query again from cache instead of holding it in registers. It
