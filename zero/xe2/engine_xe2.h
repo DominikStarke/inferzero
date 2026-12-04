@@ -90,6 +90,15 @@
   // Lake (16-lane sub-groups only) keep form 0, which does not spill there and takes ~20 % fewer instructions; blocks
   // of 512 keep form 0 everywhere. ARC_H8N_FORM=0 / 1 / 2 sets the form on any GPU
   bool xe2_h8n_form2(int hb) const { return hb >= 1024 && (cl_.sg8 || h8_dp4a_); }
+  // ---- attn_fx with the query read again each span (-DFX_QRE, ARC_ATTN_FX_QRE), 2026-12-04: off on every kind until
+  // a B60 / B70 A B B A on Windows. The Windows drivers spill the default form 2.2-2.5 KB a thread on the B60, B70 and
+  // B390 (#98, #1; Linux reports 0): with the compiler of driver 32.0.101.9175 (tools/kernel_isa.ps1 -DriverIgc) the
+  // HD 256 forms (16 x 2 and 32 x 1) have 158 / 158 / 165 scratch messages on bmg-g21 / bmg-g31 / ptl-h (Windows
+  // oneAPI ocloc 26.24: 167-170; Linux ocloc 26.40: 0), FX_QRE 0 on all three; HD 128 0 in both forms.
+  // The same bytes into the same DPAS, so the same output; the start-up check against attn_q8 runs on the form. Its
+  // cost: q's slices read from L1 each span instead of held (a B70 measured an earlier re-read form slower, 4K
+  // attention 64 -> 96 ms, before the spill was known). ARC_ATTN_FX_QRE=1 / 0 sets it on any GPU
+  bool xe2_fx_qre() const { return false; }
   // ---- H8 on iGPUs without XMX (DP4a: the Core Ultra 5 125H's Xe-LPG, Arrow Lake-S), every prompt chunk, for the
   // Qwen dense models (2026-11-26, the user: "keep the H8 only rather than this two way path": one path, so a prompt
   // gives the same logits fed whole or resumed from the prompt cache). Measured on the 125H (tok/s, three passes,
@@ -613,8 +622,12 @@
     const char* grf_e = getenv("ARC_ATTN_FX_GRF");
     const bool grf128 = grf_e ? std::string(grf_e) == "128" : xehpc_on();
     const std::string pfd = (pf ? " -DFX_PF" : "") + (pfd_n != 1 ? " -DFX_PFD=" + std::to_string(pfd_n) : std::string());
+    // (ARC_ATTN_FX_QRE=0 / 1, 2026-12-04: the query read again each span, -DFX_QRE; the default per GPU kind,
+    //  xe2_fx_qre below. Not added twice when ARC_ATTN_FX_DEFS already names it)
+    static const int qre_e = getenv("ARC_ATTN_FX_QRE") ? (atoi(getenv("ARC_ATTN_FX_QRE")) != 0 ? 1 : 0) : -1;
+    const bool qre = (qre_e < 0 ? xe2_fx_qre() : qre_e == 1) && extra.find("FX_QRE") == std::string::npos;
     return std::string(grf128 ? "" : "-cl-intel-256-GRF-per-thread ") + "-DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-           " -DNT=" + std::to_string(fx_nt_) + " -DNH=" + std::to_string(fx_nh_) + pfd + extra;
+           " -DNT=" + std::to_string(fx_nt_) + " -DNH=" + std::to_string(fx_nh_) + pfd + (qre ? " -DFX_QRE" : "") + extra;
   }
   const char* attnfx_which() const { return "attnfx"; }
   const char* attnfx_name() const { return "attn_fx"; }

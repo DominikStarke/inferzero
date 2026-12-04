@@ -1080,6 +1080,7 @@ the models' own paths and the switches added since. Each with its fate from the 
 | attention | `ARC_ATTN_FX_GRF` | catalog + tuner |
 | attention | `ARC_ATTN_FX_PF` | catalog + tuner |
 | attention | `ARC_ATTN_FX_PFD` | catalog + tuner |
+| attention | `ARC_ATTN_FX_QRE` | catalog + tuner |
 | attention | `ARC_ATTN_FX_WG` | catalog + tuner |
 | attention | `ARC_ATTN_XMX` | catalog + tuner |
 | attention | `ARC_FA_FS` | catalog + tuner |

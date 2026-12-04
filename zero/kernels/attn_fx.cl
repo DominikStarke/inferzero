@@ -96,7 +96,8 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
   // q as the scores' A operand, held in 32 registers: qa[kb] row r = token m0 + r's dims 32 kb + 2 lane, + 1 (one
   // ushort a lane per 32-dim slice); rows past M_valid zero
 #ifdef FX_QRE
-  // (-DFX_QRE, through ARC_ATTN_FX_DEFS, 2026-12-02, a test: q's slices read again for each span from global memory
+  // (-DFX_QRE, ARC_ATTN_FX_QRE=1 since 2026-12-04 (engine_xe2.h xe2_fx_qre: off on every kind until measured), first
+  //  through ARC_ATTN_FX_DEFS, 2026-12-02: q's slices read again for each span from global memory
   //  (L1 after the first), not held. The same bytes into the same DPAS: the same results. For the Windows drivers,
   //  which report attn_fx (HD 256, 16 x 2) spilling 2.2-2.5 KB a thread on the B390, B60 and B70 (#117) where Linux
   //  26.40 reports 0: 32 registers less. Measured slower once (a B70, 4K 64 -> 96 ms, held q the default since))
