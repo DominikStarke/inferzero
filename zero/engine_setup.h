@@ -572,27 +572,6 @@
   bool gemm_on_xmx(int qtype, int xmx = -1) const {
     return (xmx < 0 ? xmx_ : xmx != 0) && (!cl_.sg8 || qtype >= 100);
   }
-  // the mixture-of-experts prompt GEMM over slot tiles (gemm.cl MOE_TILES; W8 layouts 100..103, per-32 scales)
-  // (situ: Inkling 2's up pass, gemm.cl -DMOE_SITU with the gate-up scales as the last argument, I1.7 step 4)
-  // (8-lane GPUs, Alchemist and the 140T: gemm_x8.cl -DMOE_TILES with ARC_MOE_X8=1, where XMX is on and its tile
-  //  checks passed (moe_x8_ok_, xmx_check); ARC_XMX_TRY=2 / 3 its DP4a stand-ins, as gemm_kernel's)
-  cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false) {
-    // (Q8_16, NVFP4 exact per 16 (QTYPE 9), has no XMX tile form and no XMX check: never on XMX (engine_moe.h asks
-    //  for it with xmx 0); asked for there, a bug: stop rather than run an unchecked tile)
-    if (qtype == 9 && (xmx < 0 ? xmx_ : xmx != 0))
-      throw std::logic_error("moe_gemm_kernel: the Q8_16 expert tile (QTYPE 9) asked for on XMX, which has no form of it");
-    if (cl_.sg8 && (xmx < 0 ? xmx_ && moe_x8_ok_ : xmx != 0) && moe_x8_env()) {
-      static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
-      return kernel("x8", xe2_moe_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
-                              (t == 2 ? " -DX8_EMU" : t == 3 ? " -DX8_EMU -DDBG_NOBCAST" : "") +
-                              (moe_dpasw_on() ? " -DX8_DPASW" : "") + (situ ? ink_situ_defs() : std::string()),
-                    "gemm_x8");
-    }
-    return kernel("gemm", xe2_moe_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
-                              ((xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8 ? xmx_defs() : "") +  // (8-lane GPUs: DP4a, gemm_x8 has no tiles)
-                              (situ ? ink_situ_defs() : std::string()),
-                  "gemm");
-  }
   // XMX for the prompt GEMMs (gemm.cl -DXMX): taken only when the GPU offers 16-lane DPAS (ClRt::xmx) and the XMX
   // kernels give the DP4a kernels' results bit for bit on random data: every weight layout with and without per-32
   // activation scales, as the engine launches them (store; split-K pieces accumulating; the fused SwiGLU; several

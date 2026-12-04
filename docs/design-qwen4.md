@@ -220,6 +220,32 @@ section 2):
 3. **ExpertTiles for its MoE** (256 x 512, Q4_K / Q6_K / IQ types). This part was item 7's (Inkling + the 35B's
    experts); it moves forward because the pilot is a mixture-of-experts model. The 35B shares the expert shape, so it
    is the second model through it.
+
+   Done in `phase2/experts` (2026-12-05), bit for bit against step 0's golden, off and on:
+   - **The strategy file** `zero/gemm/strategies/expert.h`:
+     - `plan_experts` plans a MoE layer's experts once per chunk with layer_moe's rules, unchanged and in the same
+       order. The plan (`gemm::ExpertParams`) holds the routes of gate / up and of the down projection, the tile
+       (`tm`), the rows a sub-group, the per-tile options (ASCT, GU2, Q2F, register files), moe_rg's work-groups and
+       moe_gemm's work-group shape.
+     - The route functions only read the plan:
+       - `mm_expert_small_gu` / `_dn`: the per-tile kernels (the `gateup_q` / `down_q` lambdas before);
+       - `mm_expert_tile_gu` / `_dn`: the GSQ experts' per-tile kernels;
+       - `moe_rg`, `moe_gemm` and `moe_gemm_kernel`, moved from `engine_moe.h` and `engine_setup.h`.
+     - `layer_moe` keeps the routing, the expert cache's split token, the CPU's share and the combine. It goes from
+       921 to about 450 lines.
+   - **Each GPU kind's expert defaults** are columns of its entry in `zero/gemm/kind_defaults.h`:
+     - the per-tile rows: gate / up 1 and down 4, or 4 and 8 on a Max;
+     - moe_gemm's column groups: 1, or 4 on a Max;
+     - moe_gemm's 128-register tiles: B-series with DPAS offered.
+
+     They were `xehpc_on()` expressions in `engine_moe.h` and `xe2_moe_grf` in `zero/xe2/engine_xe2.h`. The register
+     file's switch read moved with it (`moe_gemm_grf`). `tests/test_gemm_params.cpp` checks every kind against the old
+     expressions, the MoE switches included.
+   - **Not moved:** `zero/xe2/engine_moe_xw.h` holds moe_rg's XMX form (opt-in `ARC_MOE_RG_XMX`, its first-use check).
+     It is XMX code, not a per-kind default. The Inkling kind tests (`ink_alch`, `ink_bseries`) stay in `engine_xe2.h`:
+     attention reads them too. The experts' plan reads them.
+   - **The check mode** prints each expert plan with its values; the experts' route still comes from the plan, not
+     from a catalog search, as before.
 4. **The submission layer with replay** for every model, as the plan requires. Qwen4's done condition: 0 fallbacks
    on the B-series.
 5. **The DeltaNet chain and the attention on the shared tile functions**, QSA's indexer included. Then, as its own

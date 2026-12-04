@@ -89,22 +89,29 @@ bool linear_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C, int ldc
 // as it is, off or on. On, it runs inside gemm_run, which notes the route first (its catalog check, ARC_GEMM_PLAN)
 template <class Fn>
 void gemm_body(gemm::OpKind k, const char* name, gemm::Route route, Fn&& fn,
-               const std::source_location from = std::source_location::current()) {
+               const std::source_location from = std::source_location::current(), const gemm::Plan* plan = nullptr) {
   if (!gemm_shared()) {
     fn();
     return;
   }
   using F = std::remove_reference_t<Fn>;
   gemm::GemmOp op;
-  op.op = k, op.name = name, op.route = route, op.from = &from;
+  op.op = k, op.name = name, op.route = route, op.from = &from, op.plan = plan;
   op.body = [](void* c) { (*static_cast<F*>(c))(); };
   op.ctx = const_cast<void*>(static_cast<const void*>(std::addressof(fn)));
   gemm_run(op);
 }
+// (the CPU's share of the experts, ExpertCpu: no plan of the strategy's)
 template <class Fn>
 void experts(const char* name, gemm::Route route, Fn&& fn,
              const std::source_location from = std::source_location::current()) {
   gemm_body(gemm::OpKind::Experts, name, route, std::forward<Fn>(fn), from);
+}
+// (a MoE layer's gate / up or down on the route plan_experts chose: zero/gemm/strategies/expert.h; fn runs it)
+template <class Fn>
+void experts(const char* name, const gemm::Plan& plan, gemm::Route route, Fn&& fn,
+             const std::source_location from = std::source_location::current()) {
+  gemm_body(gemm::OpKind::Experts, name, route, std::forward<Fn>(fn), from, &plan);
 }
 // (a product whose code is still a body: Gemma 4's router, Inkling's controllers, DSpark's; the ones on the f32
 //  strategy pass a gemm::F32In instead, zero/gemm/strategies/f32.h)
@@ -147,8 +154,15 @@ bool gemm_run(const gemm::GemmOp& op) {
       [[fallthrough]];
     case gemm::OpKind::Experts:
     case gemm::OpKind::F16: {
-      // (the route is the branch of today's code the caller took: layer_moe's rules, the f32 / f16 products' own)
-      gemm_check_plan(op.op, {op.route, gemm::shape_of(cur_T_), "the caller's branch"}, op.name, nullptr);
+      // (the route is the branch of today's code the caller took: the f32 / f16 products' own; the experts' from
+      //  their plan, plan_experts, whose values the check line shows)
+      if (op.plan && plan_on()) {
+        gemm::Plan p = *op.plan;
+        p.route = op.route;
+        gemm_check_plan(op.op, p, op.name, nullptr);
+      } else if (!op.plan) {
+        gemm_check_plan(op.op, {op.route, gemm::shape_of(cur_T_), "the caller's branch"}, op.name, nullptr);
+      }
       const GemmRouteScope rs(*this, op.route);
       op.body(op.ctx);
       return true;
@@ -232,6 +246,29 @@ static std::string plan_params_text(const gemm::Plan& p) {
       if (p.f32.form == 1) snprintf(b, sizeof b, "hc_gemm_f32 rows %d nb %d", p.f32.rows, p.f32.nb);
       else snprintf(b, sizeof b, "gemv_bf16 rt %d tt %d", p.f32.rt, p.f32.tt);
       return b;
+    case gemm::Route::ExpertSmall:  // (a planned expert route: plan_experts' values; ExpertCpu has none)
+    case gemm::Route::ExpertTile:
+    case gemm::Route::ExpertRg:
+    case gemm::Route::ExpertGemm: {
+      if (!p.why || strcmp(p.why, "plan_experts") != 0) return "-";
+      const gemm::ExpertParams& x = p.ex;
+      if (p.route == gemm::Route::ExpertRg)
+        snprintf(b, sizeof b, "tm %d ny %d%s%s%s", x.tm, x.rg_ny, x.rgx ? " rgx" : "",
+                 x.q2g ? " two-pass" : "", x.rg_imul ? " imul" : "");
+      else if (p.route == gemm::Route::ExpertGemm) {
+        // (moe_gemm takes the planned CG only for a matrix whose rows it divides: N % (16 x CG) == 0, else CG 1; the
+        //  line says so rather than print a CG a matrix may not run, the Researcher's review)
+        char cgs[48];
+        if (x.cg > 1) snprintf(cgs, sizeof cgs, "cg %d (1 where N %% %d)", x.cg, 16 * x.cg);
+        else snprintf(cgs, sizeof cgs, "cg 1");
+        snprintf(b, sizeof b, "%s wy %d%s%s", cgs, x.wy, x.ink_g ? " inkling" : "", x.nv_fold ? " nv-fold" : "");
+      }
+      else
+        snprintf(b, sizeof b, "tm %d rows gu %d dn %d%s%s%s%s grf gu %d dn %d", x.tm, x.gu_rows,
+                 x.dn_rows, x.asct ? " asct" : "", x.gu2 ? " gu2" : "", x.q2f ? " Q2F" : "", x.down_tile ? " down-tile" : "",
+                 x.gu_grf256 ? 256 : 128, x.dn_grf256 ? 256 : 128);
+      return b;
+    }
     default: return "-";
   }
 }
@@ -257,3 +294,4 @@ std::set<std::string> gemm_outside_;
 #include "strategies/gemv.h"  // (the GEMV strategies: one token, 2-8 rows, gate + up; zero/gemm/strategies/)
 #include "strategies/tile.h"  // (the W8 tile strategy of prompt chunks)
 #include "strategies/f32.h"  // (the f32 / BF16 strategy: f32_small)
+#include "strategies/expert.h"  // (the expert strategy: a MoE layer's routes, tiles and kernels; ExpertTiles)
