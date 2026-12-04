@@ -61,7 +61,12 @@
   // ARC_REPLAY=0 (the laptop, every model, ARC_REPLAY_FORCE=1). Off on Alchemist and the iGPUs, whose probes measured
   // it slower (their launches are cheap), and on Xe-LP, until a form measures faster there. ARC_REPLAY=0 turns it off,
   // ARC_REPLAY=1 on anywhere the driver allows. Per GPU: an engine's own card, zrt::rp_default_on
-  bool xe2_replay_default() const { return gemm_kind() == gemm::Kind::Xe2HPG; }
+  //  (not by default for the qwen4exp family, Qwen4-35B-A3B and Flash Next (hp.hc), 2026-12-05: release 2026.12.05.01,
+  //  Qwen4 --bench-pp 4096 --n 256, 250-254 of 256 steps replayed whole and 0 fallbacks, but slower than ARC_REPLAY=0
+  //  on three cards: a Pro B60 Q4_K_M -3.5 % (#121), a Pro B60 IQ4_XS -0.6 % (#131), a Pro B50 -5 % (#124, about 150
+  //  argument updates a step). The user's rule: replay is the default only where it is not slower. ARC_REPLAY=1 still
+  //  turns it on; Phase 2 item 4 is to make the replayed step faster)
+  bool xe2_replay_default() const { return gemm_kind() == gemm::Kind::Xe2HPG && !hp.hc; }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never

@@ -2,6 +2,12 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Replay is off by default for Qwen4 and Flash Next on B-series cards.** On release 2026.12.05.01, Qwen4's
+  generation replayed with nothing falling back but ran slower than `ARC_REPLAY=0`: -3.5 % and -0.6 % on two Pro B60s,
+  -5 % on a Pro B50 (#121, #131, #124). Replay stays the default only where it is not slower, so these two models
+  generate as with `ARC_REPLAY=0` unless `ARC_REPLAY=1` is set. The other models keep replay on by default on the
+  B-series. The logits are bit for bit the same either way; `docs/xe2-tuning.md` section 20 has the numbers.
+
 - **The shared GEMM layer takes over the MoE experts (Phase 2, Qwen4's item 3, ExpertTiles).** Nothing changes for
   users: the logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
   - **New source file** `zero/gemm/strategies/expert.h`. `plan_experts` plans a MoE layer's experts once per chunk
