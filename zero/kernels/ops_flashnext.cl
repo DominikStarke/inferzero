@@ -428,8 +428,11 @@ __kernel void ple_hist_update(__global float* hist, __global const float* nrm, i
 #define QH 4
 #endif
 #define QJ (QD / 16)
-inline void qsa_norm_rope(float* v, __global const float* w, float eps, int p, float theta_scale, int n_rot) {
-  const int lane = get_sub_group_local_id();
+// p: the rotary positions (t, h, w); a text row's three are equal. Pair i takes h when i % 3 == 1 and i < 3 sect.y,
+// w when i % 3 == 2 and i < 3 sect.z, else t: the interleaved M-RoPE of attn_prep (ops_attn.cl) and llama.cpp's
+// IMROPE, which rotates the indexer's queries and pooled keys as it rotates attention's (2026-12-04, fix/qsa-mrope)
+inline void qsa_norm_rope(float* v, __global const float* w, float eps, int3 p, float theta_scale, int n_rot, int4 sect) {
+  const int lane = get_sub_group_local_id(), sn_all = sect.x + sect.y + sect.z + sect.w;
   float ss = 0.0f;
 #pragma unroll
   for (int j = 0; j < QJ; ++j) ss += v[j] * v[j];
@@ -440,19 +443,34 @@ inline void qsa_norm_rope(float* v, __global const float* w, float eps, int p, f
 #pragma unroll
   for (int j = 0; j < QJ; ++j)
     if (j < jh) {
-      const float theta = (float)p * pow(theta_scale, (float)(lane + 16 * j));
+      const int fi = lane + 16 * j, sector = sn_all > 0 ? fi % sn_all : 0;
+      const int pc = (sector % 3 == 1 && sector < 3 * sect.y) ? p.y : (sector % 3 == 2 && sector < 3 * sect.z) ? p.z : p.x;
+      const float theta = (float)pc * pow(theta_scale, (float)fi);
       const float c = cos(theta), sn = sin(theta), a = v[j], b = v[j + jh];
       v[j] = a * c - b * sn;
       v[j + jh] = a * sn + b * c;
     }
 }
+// the rotary positions of the chunk's row r (cache position pos0 + r): its own (t, h, w) with use_rpos (image rows),
+// else the cache position plus rope_shift (text, after images shifted), as attn_prep takes them
+inline int3 qsa_row_pos(int pos0, int r, int rope_shift, __global const int* rpos, int use_rpos) {
+  if (use_rpos) return (int3)(rpos[3 * r], rpos[3 * r + 1], rpos[3 * r + 2]);
+  const int p = pos0 + r + rope_shift;
+  return (int3)(p, p, p);
+}
+// The tail state's page also keeps, after the QR - 1 keys, the rotary positions of the incomplete block's first member
+// less its cache position (3 ints; 0 0 0 for text without a shift, so a state saved before they were kept reads right):
+// a block whose first member came in an earlier pass is pooled at that member's positions.
+#define QSA_TAIL_POS(tail) ((__global int*)((tail) + (QR - 1) * QD))
 // pooled keys of the blocks b0 .. b0 + get_num_groups(0) - 1 (complete within positions < pos0 + T); positions
-// before pos0 come from the tail state (positions pos0 / QR * QR .. pos0 - 1). grid (16 * blocks), local (16).
+// before pos0 come from the tail state (positions pos0 / QR * QR .. pos0 - 1). Each rotated at its first member's
+// positions (llama.cpp's new_pool_pos). grid (16 * blocks), local (16).
 __attribute__((intel_reqd_sub_group_size(16)))
 // (-DQSA_PRE, the QSA 27B: each raw key of the chunk RMS-normed with kp, indexer.k_norm.pre_weight, before it is
 //  summed; the tail's keys were normed when qsa_tail kept them)
 __kernel void qsa_pool(__global const float* ixo, int ldx, int pos0, __global const float* tail, __global const float* kn,
-                       int b0, float eps, float theta_scale, int n_rot, __global float* pk, __global const float* kp) {
+                       int b0, float eps, float theta_scale, int n_rot, __global float* pk, __global const float* kp,
+                       int rope_shift, __global const int* rpos, int use_rpos, int4 sect) {
   const int b = b0 + get_group_id(0), lane = get_sub_group_local_id(), t0 = pos0 / QR * QR;
   float v[QJ];
 #pragma unroll
@@ -478,16 +496,27 @@ __kernel void qsa_pool(__global const float* ixo, int ldx, int pos0, __global co
   }
 #pragma unroll
   for (int j = 0; j < QJ; ++j) v[j] *= 1.0f / QR;
-  qsa_norm_rope(v, kn, eps, b * QR, theta_scale, n_rot);
+  const int pf = b * QR;  // (the first member)
+  __global const int* td = QSA_TAIL_POS((__global float*)tail);
+  const int3 rp = pf >= pos0 ? qsa_row_pos(pos0, pf - pos0, rope_shift, rpos, use_rpos) : (int3)(pf + td[0], pf + td[1], pf + td[2]);
+  qsa_norm_rope(v, kn, eps, rp, theta_scale, n_rot, sect);
 #pragma unroll
   for (int j = 0; j < QJ; ++j) pk[(size_t)b * QD + lane + 16 * j] = v[j];
 }
 // the tail state after the chunk: raw keys of positions (pos0 + T) / QR * QR .. pos0 + T - 1. grid (QD), one group.
 // (-DQSA_PRE: a key taken from the chunk RMS-normed with kp first, as qsa_pool norms it; the branch is the same for
 //  every work-item of the group, so the reduction is reached by all)
+// The first member's positions (QSA_TAIL_POS) are written when it is in this chunk; one that came earlier keeps them.
 __kernel void qsa_tail(__global const float* ixo, int ldx, int pos0, int T, __global float* tail, __global const float* kp,
-                       float eps) {
+                       float eps, int rope_shift, __global const int* rpos, int use_rpos) {
   const int d = get_global_id(0), t0 = pos0 / QR * QR, n0 = (pos0 + T) / QR * QR;
+  if (d == 0 && n0 >= pos0 && n0 < pos0 + T) {  // (qsa_pool read the old ones in an earlier launch)
+    const int3 rp = qsa_row_pos(pos0, n0 - pos0, rope_shift, rpos, use_rpos);
+    __global int* td = QSA_TAIL_POS(tail);
+    td[0] = rp.x - n0;
+    td[1] = rp.y - n0;
+    td[2] = rp.z - n0;
+  }
   float h[QR];
   for (int i = 0; i < QR - 1; ++i) {
     const int p = n0 + i;
@@ -505,12 +534,12 @@ __kernel void qsa_tail(__global const float* ixo, int ldx, int pos0, int T, __gl
 // indexer queries: RMS norm + RoPE per head. grid (16 * QH, T), local (16, 1).
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void qsa_q(__global const float* ixo, int ldx, int pos0, __global const float* qn, float eps, float theta_scale,
-                    int n_rot, __global float* qx) {
+                    int n_rot, __global float* qx, int rope_shift, __global const int* rpos, int use_rpos, int4 sect) {
   const int m = get_global_id(1), hh = get_group_id(0), lane = get_sub_group_local_id();
   float v[QJ];
 #pragma unroll
   for (int j = 0; j < QJ; ++j) v[j] = ixo[(size_t)m * ldx + QD + hh * QD + lane + 16 * j];
-  qsa_norm_rope(v, qn, eps, pos0 + m, theta_scale, n_rot);
+  qsa_norm_rope(v, qn, eps, qsa_row_pos(pos0, m, rope_shift, rpos, use_rpos), theta_scale, n_rot, sect);
 #pragma unroll
   for (int j = 0; j < QJ; ++j) qx[((size_t)m * QH + hh) * QD + lane + 16 * j] = v[j];
 }

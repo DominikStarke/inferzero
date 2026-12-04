@@ -130,7 +130,7 @@
     const int ldx = (1 + hp.qsa_heads) * hp.qsa_dim;
     linear("qsa_ix", L.ix, Mp, qsa_ixo_, ldx, 0, 0, a_in);
     if (spec_) CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_ixo_, L.ixsv, 0, 0, (size_t)T * ldx * 4, 0, nullptr, nullptr));
-    return qsa_seq(L, 0, T, pos);
+    return qsa_seq(L, 0, T, pos, rope_shift, use_rpos_);
   }
   // the build options of the QSA kernels for layer L (the QSA 27B: -DQSA_PRE, -DQSA_OWN; see qsa_seq), and the
   // pre-norm weight they read (Flash Next: a stand-in, never read)
@@ -147,9 +147,9 @@
     for (auto& L : layers_) {
       if (!L.qtail) continue;
       cl_kernel k = kernel("ops", qsa_defs(L), "qsa_tail");
-      int ld = L.ix.N, pp = p0, tt = rows;
+      int ld = L.ix.N, pp = p0, tt = rows, rs = rope_shift, ur = 0;  // (a verification pass: text rows)
       float eps = hp.eps;
-      set_args(k, 0, L.ixsv, ld, pp, tt, L.qtail, qsa_kp(L), eps);
+      set_args(k, 0, L.ixsv, ld, pp, tt, L.qtail, qsa_kp(L), eps, rs, qsc_, ur);
       size_t g1 = hp.qsa_dim, l1 = g1;
       run("qsa", k, 1, &g1, &l1);
     }
@@ -169,7 +169,10 @@
   }
   // the QSA work of one sequence: indexer rows r0 .. r0 + T - 1 of qsa_ixo_ at positions pos0 .. (its pooled keys and
   // tail in the bound / pointed-to slot's state; queries, scores and masks from row 0 of their buffers)
-  bool qsa_seq(Layer& L, int r0x, int T, int pos0) {
+  // rs, ur: the rows' rotary positions as attn_prep takes them, cache position + rs, or with ur each row's own (t, h,
+  // w) from rpos_ (an image's rows; not in batched passes). The indexer's queries and pooled keys are rotated at them,
+  // as llama.cpp rotates them (2026-12-04, fix/qsa-mrope: before, at the cache position, wrong past an image)
+  bool qsa_seq(Layer& L, int r0x, int T, int pos0, int rs, int ur) {
     if (hp.qsa_off) return false;
     const int QR = L.qr, D = hp.qsa_dim, H = hp.qsa_heads, ldx = (1 + H) * D, ntop = hp.qsa_topk / QR;
     const std::string defs = qsa_defs(L);  // (the QSA 27B: -DQSA_PRE, each raw key RMS-normed with its pre_weight as it is
@@ -178,18 +181,21 @@
     const cl_mem ixo = from(qsa_ixo_, (size_t)r0x * ldx * 4);
     float eps = hp.eps, ts = std::pow(hp.rope_base, -2.0f / hp.n_rot);
     int p0 = pos0, ld = ldx, nr = hp.n_rot;
+    const cl_mem rp = ur && rpos_ ? rpos_ : qsc_;  // (a stand-in when unused, as attn_prep's)
+    if (!rpos_) ur = 0;
+    struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
     const int b0 = pos0 / QR, b1 = (pos0 + T) / QR;
     if (b1 > b0) {
       cl_kernel k = kernel("ops", defs, "qsa_pool");
       int bb = b0;
-      set_args(k, 0, ixo, ld, p0, L.qtail, L.ix_kn, bb, eps, ts, nr, L.pk, kp);
+      set_args(k, 0, ixo, ld, p0, L.qtail, L.ix_kn, bb, eps, ts, nr, L.pk, kp, rs, rp, ur, sect);
       size_t g1 = (size_t)16 * (b1 - b0), l1 = 16;
       run("qsa", k, 1, &g1, &l1);
     }
     {
       cl_kernel k = kernel("ops", defs, "qsa_tail");
       int tt = T;
-      set_args(k, 0, ixo, ld, p0, tt, L.qtail, kp, eps);
+      set_args(k, 0, ixo, ld, p0, tt, L.qtail, kp, eps, rs, rp, ur);
       size_t g1 = D, l1 = D;
       run("qsa", k, 1, &g1, &l1);
     }
@@ -197,7 +203,7 @@
     if (b1 <= ntop && !qsa_always) return false;  // every row sees at most ntop blocks: dense
     {
       cl_kernel k = kernel("ops", defs, "qsa_q");
-      set_args(k, 0, ixo, ld, p0, L.ix_qn, eps, ts, nr, qsa_qx_);
+      set_args(k, 0, ixo, ld, p0, L.ix_qn, eps, ts, nr, qsa_qx_, rs, rp, ur, sect);
       size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {16, 1};
       run("qsa", k, 2, gws, lws);
     }
@@ -406,7 +412,7 @@
                  theta_scale, nr, kq_scale, qrope_, L.kc, L.vc, cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs, qsc_, ur, sect);
         size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Tq}, lws[2] = {16, 1};
         run("attn_prep", k_attn_prep_, 2, gws, lws);
-        const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos);
+        const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos, q.rs, 0);
         if (!opt.attn_int8 && L.qr > 0) qsa_float_attention(L, Tq, q.pos, sparse);
         else if (sparse) qsa_attention(L, Tq, q.pos);  // (Flash Next: its blocks)
         else attn_decode_rows("attention", L, ctx, nkv, nh / nkv, hd, q.pos, Tq, 0);
