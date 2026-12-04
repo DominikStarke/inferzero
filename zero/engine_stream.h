@@ -363,7 +363,7 @@
   void buffers_placement_check() {
     const int mode = xplace_mode();
     // (not with gemm_check's load without the matrices: they are what it would time, and they have no memory)
-    if (mode == 0 || (zrt::integrated() && mode != 2) || opt.dry || opt.no_weights) return;
+    if (mode == 0 || (zrt::integrated() && mode < 2) || opt.dry || opt.no_weights) return;
     cl_kernel k = cl_.kernel(rd_prog(), "rd_block");
     struct Rel { cl_kernel k; ~Rel() { clReleaseKernel(k); } } rel{k};
     cl_mem o = buf(64);
@@ -387,7 +387,14 @@
       ++n, all += m->size;
       if (placement_slow(gbs, top)) slow += m->size, ++nslow, slow_min = std::min(slow_min, gbs);
       else fast_min = std::min(fast_min, gbs);
-      if (mode == 2) zlog::eprintf("inferzero: ARC_XPLACE: buffer of %.3f GiB: %.0f GB/s\n", m->size / GiB, gbs);
+      if (mode >= 2) {
+        const char* f = m->site_file ? m->site_file : "";
+        for (const char* p = f; *p; ++p) if (*p == '/' || *p == '\\') f = p + 1;
+        char at[96] = "a weight's or the model loader's";  // (not made by buf())
+        if (*f) snprintf(at, sizeof at, "%s:%u", f, m->site_line);
+        zlog::eprintf("inferzero: ARC_XPLACE: buffer of %.3f GiB (%s): %.0f GB/s%s\n", m->size / GiB, at, gbs,
+                      placement_slow(gbs, top) ? "  <- system memory" : "");
+      }
     }
     if (slow > 0)
       zlog::eprintf("inferzero: warning: %d of the model's %d large buffers (%.2f of %.2f GiB) are in system memory (read at "
@@ -397,7 +404,7 @@
   }
   void xcache_placement_check() {
     const int mode = xplace_mode();
-    if (mode == 0 || (zrt::integrated() && mode != 2) || opt.dry || !xc_) return;  // (=2 on an iGPU too: tests)
+    if (mode == 0 || (zrt::integrated() && mode < 2) || opt.dry || !xc_) return;  // (=2 on an iGPU too: tests)
     cl_kernel k = cl_.kernel(rd_prog(), "rd_block");
     struct Rel { cl_kernel k; ~Rel() { clReleaseKernel(k); } } rel{k};
     cl_mem o = buf(64);
@@ -420,7 +427,7 @@
       all_bytes += q.bytes;
       if (placement_slow(q.gbs, top)) slow_bytes += q.bytes, slow_min = std::min(slow_min, q.gbs);
       else fast_min = std::min(fast_min, q.gbs);
-      if (mode == 2)
+      if (mode >= 2)
         zlog::eprintf("inferzero: ARC_XPLACE: pool %zu piece %zu (%.2f GiB): %.0f GB/s\n", q.pool, q.c, q.bytes / GiB, q.gbs);
     }
     if (slow_bytes > 0)
@@ -512,6 +519,16 @@
       xc_->prefetch(next, seg_n_ ? seg_n_ : T);
   }
  public:
+  // (ARC_XPLACE=3, issue #123: the same two checks again after the prompt runs, every buffer's rate printed: a buffer
+  //  the driver moved to system memory after the load shows here and not at load. menaechus' B580, Inkling 2 Mini with
+  //  ARC_GEMM_SHARED=1: decode_w8 / moe_gateup / moe_down 9-40x slower at pp512 with the same kernels and launches, no
+  //  warning at load)
+  void placement_recheck(const char* when) {
+    if (xplace_mode() < 3) return;
+    zlog::eprintf("inferzero: ARC_XPLACE=3: the buffers' read rates %s\n", when);
+    buffers_placement_check();
+    xcache_placement_check();
+  }
   // expert cache statistics (empty without streaming)
   std::string expert_stats() const {  // (+ host times, see stream_layer)
     if (!xc_) return "";

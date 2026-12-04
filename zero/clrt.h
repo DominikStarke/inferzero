@@ -53,6 +53,9 @@ struct ZMem {
   // (runz --spill-dry: a buffer whose read during a dry pass is expected, the logits the scan does not look at; any
   //  other read then reads what no kernel wrote and says so, zrt::dry_read_note)
   bool dry_read_ok = false;
+  // (where Engine::buf made it, file:line: ARC_XPLACE=2 / 3 name a buffer by it, issue #123)
+  const char* site_file = nullptr;
+  unsigned site_line = 0;
 };
 struct ZKernel {
   ze_kernel_handle_t k;
