@@ -2,6 +2,9 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fixed: `/v1/models` now says that Qwen4-35B-A3B is experimental**, as `--list-models` already did. The note is on
+  the loaded model and on its catalog entries, so the web UI and other clients can show it.
+
 - **Fixed: Qwen4-35B-A3B keeps room for its image encoder.**
   - **Before:** the server kept no GPU memory for Qwen4's image encoder, so the expert cache took it all. The first
     image request then pushed the encoder past the GPU's share:

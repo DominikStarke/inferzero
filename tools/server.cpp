@@ -52,6 +52,7 @@
 #include "server_startup.h"  // (the log's first lines)
 #include "../src/crash_log.h"  // (a crash names its stack in the log)
 #include "../src/server_log.h"  // (the log file by default, logs/server.log)
+static const char* qwen4_note();  // (server_catalog.h: Qwen4-35B-A3B's note in the model lists)
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
@@ -418,6 +419,7 @@ class Server {
       set_window(m, eng_.ctx, eng_.gguf().get_int(eng_.gguf().get_str("general.architecture") + ".context_length", 0),
                  eng_.hp.n_vocab, eng_.hp.n_embd);
       set_modalities(m, has_vision(), has_audio());
+      if (eng_.hp.qwen4) m.set("note", qwen4_note());  // (as --list-models says it)
       Json d = Json::array();
       d.push(m);
       Json r = Json::object();
@@ -2728,6 +2730,7 @@ static int server_main(int argc, char** argv) {
         set_window(j, loaded ? cur->eng->ctx : 0, m.ctx_train, loaded ? cur->eng->hp.n_vocab : 0, loaded ? cur->eng->hp.n_embd : 0);
         // (the loaded model: the encoders that did load)
         set_modalities(j, loaded ? cur->srv->has_vision() : m.vision, loaded ? cur->srv->has_audio() : m.audio);
+        if (!m.note.empty()) j.set("note", m.note);  // (e.g. Qwen4-35B-A3B experimental, as --list-models says it)
         sizes[m.alias] = m.bytes;
         // the loaded model first (clients that take the first entry get the running one)
         if (front) {
@@ -2749,6 +2752,7 @@ static int server_main(int argc, char** argv) {
         j.set("context_length", cur->eng->ctx);
         set_window(j, cur->eng->ctx, 0, cur->eng->hp.n_vocab, cur->eng->hp.n_embd);
         set_modalities(j, cur->srv->has_vision(), cur->srv->has_audio());
+        if (cur->eng->hp.qwen4) j.set("note", qwen4_note());
         sizes[cur->alias] = cur->srv->model_bytes_;
         d2.push(j);
         for (const Json& e : d.items()) d2.push(e);

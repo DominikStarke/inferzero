@@ -258,6 +258,12 @@ static std::string models_fingerprint() {
   return fp;
 }
 
+// Qwen4-35B-A3B's note in the model lists (--list-models, /v1/models), for an entry of the catalog and for the loaded
+// model alike
+static const char* qwen4_note() {
+  return "Qwen4-35B-A3B: experimental (today's Flash Next path; the shared GEMM layer's faster version comes later)";
+}
+
 static std::vector<ModelInfo> scan_models() {
   namespace fs = std::filesystem;
   const std::string hub = hf_hub_dir();
@@ -451,7 +457,7 @@ static std::vector<ModelInfo> scan_models() {
     // (Qwen4-35B-A3B: offered as experimental on today's Flash Next path (the user, 2026-12-04 evening, reversing the
     //  morning's "never released on this path"), for users to test. Its KL is within the limit (0.0133 sparse,
     //  docs/design-qwen4.md); speed is untuned, and the shared GEMM layer's version will replace this path)
-    if (qwen4) m.note = "Qwen4-35B-A3B: experimental (today's Flash Next path; the shared GEMM layer's faster version comes later)";
+    if (qwen4) m.note = qwen4_note();
     (void)gsq;
     m.vision = mmproj;  // (Gemma 4 12B: gemma4uv; E2B / E4B: gemma4v)
     m.audio = audio;
