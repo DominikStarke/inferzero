@@ -53,10 +53,10 @@ if (-not (Test-Path $ids)) {
 # --- what the model has: from a first run's start-up lines
 $probe = Invoke-Exe $runz @($Model, "--tokens-file", $ids, "--n", "1") @{}
 $h8 = $probe -match "H8 on for the prompt GEMMs"
-$fn = $probe -match "Flash Next with"
+$fn = $probe -match "Flash Next with|Qwen4 with"   # (Qwen4-35B-A3B runs on Flash Next's path, with its switches)
 $qsa27 = $probe -match "QSA indexer present"
 $qsa = $fn -or $qsa27
-Stamp ("model: " + (Split-Path $Model -Leaf) + " | H8 " + $(if ($h8) { "on" } else { "off" }) + " | " + $(if ($fn) { "Flash Next (sparse attention by default)" } elseif ($qsa27) { "QSA 27B (full attention by default)" } else { "no QSA indexer" }))
+Stamp ("model: " + (Split-Path $Model -Leaf) + " | H8 " + $(if ($h8) { "on" } else { "off" }) + " | " + $(if ($fn) { "Flash Next / Qwen4 (sparse attention by default)" } elseif ($qsa27) { "QSA 27B (full attention by default)" } else { "no QSA indexer" }))
 # --- the references: full attention (REF_DENSE=1, also the plain one for models without QSA) and, for the QSA models,
 #     sparse attention at 64 keys
 function Get-Ref([string]$name, [hashtable]$envs) {
