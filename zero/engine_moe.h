@@ -360,11 +360,32 @@
     }
     // standard expert types, per tile (zero/kernels/decode.cl moe_gateup_q / moe_down_q): the tiles in `tiles`
     auto gateup_q = [&](cl_mem tiles) {
+      static const bool asct_on = !getenv("ARC_MOE_ASCT") || atoi(getenv("ARC_MOE_ASCT")) != 0;
+      const bool asct = asct_on && tm > 1 && !q2f;
+      if (xc_ && xc_->st.nvfp4_xmx && L.ex_type[0] == GGML_NVFP4 && L.ex_type[1] == GGML_NVFP4 && !nv_fold && !q2f && !g4 && !hp.ds41) {
+        int M = Mp, K = E, FF = F;
+        cl_mem sc = asc_;
+        if (asct) {
+          cl_kernel t = kernel("ops", "", "asc_transpose");
+          int MM = Mp, KB = E / 32;
+          set_args(t, 0, asc_, MM, KB, asct_);
+          size_t g2[2] = {((size_t)KB + 15) / 16 * 16, (size_t)Mp};
+          run("moe_gateup", t, 2, g2, nullptr);
+          sc = asct_;
+        }
+        const std::string opts = "-DTM=" + std::to_string(tm) + hld + (asct ? " -DASCT" : "");
+        cl_kernel k = kernel("moe_xmx", opts, "moe_gateup_xmx_nvfp4");
+        set_args(k, 0, FF, K, aq_, sc, M, tiles, stok_, mh_, xtab_l, xoff(L, 0), xoff(L, 1));
+        if (ink) set_last_arg(k, ink_esc_gu(L.il));
+        size_t gws[2] = {((size_t)F + 255) / 256 * 256, max_tiles}, lws[2] = {256, 1};
+        if (T == 1 && tiles == mtiles_)
+          launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + E + E / 32 * 4 + (uint64_t)F * 4));
+        run("moe_gateup", k, 2, gws, lws);
+        return;
+      }
       const int grows = gr_gu;
       // (prompt tiles: the activation scales transposed first, a token's 80 scales then one coalesced read instead of
       //  16 lanes in 16 rows; Flash Next 4K prompt: gate / up 8.6 -> 7.0 s with the scales left out entirely)
-      static const bool asct_on = !getenv("ARC_MOE_ASCT") || atoi(getenv("ARC_MOE_ASCT")) != 0;
-      const bool asct = asct_on && tm > 1 && !q2f;
       // (tried 2026-11-05: the tile's activations loaded once per step into local memory for the work-group's 16
       //  rows, two work-group barriers a step: bit-identical but gate / up 6.2 -> 9.6 s of a Flash Next 4K prompt)
       static const std::string moe_grf_env = grf_env("ARC_MOE_GRF");  // (read once: every MoE layer of every token)
@@ -413,6 +434,17 @@
     auto down_q = [&](cl_mem tiles) {
       // (2..8 rows: 4 rows per sub-group too, Flash Next 2 slots down 27.5 -> 20.7 ms per step; ARC_MOE_GR_DN_S=n)
       static const int gr_dn_s = getenv("ARC_MOE_GR_DN_S") ? std::clamp(atoi(getenv("ARC_MOE_GR_DN_S")), 1, 8) : 4;
+      if (xc_ && xc_->st.nvfp4_xmx && L.ex_type[2] == GGML_NVFP4 && !nv_fold && !q2f) {
+        const std::string opts = "-DTM=" + std::to_string(tm);
+        cl_kernel k = kernel("moe_xmx", opts, "moe_down_xmx_nvfp4");
+        int NN = E, K = Fp, S = slots_;
+        set_args(k, 0, NN, K, mhq_, mhsc_, S, tiles, swt_, my_, xtab_l, xoff(L, 2));
+        size_t gws[2] = {((size_t)E + 255) / 256 * 256, max_tiles}, lws[2] = {256, 1};
+        if (T == 1 && tiles == mtiles_)
+          launch_bytes((uint64_t)NU * ((uint64_t)E * (Fp / 256) * gguf_sb_bytes(L.ex_type[2]) + Fp + Fp / 32 * 4 + (uint64_t)E * 4));
+        run("moe_down", k, 2, gws, lws);
+        return;
+      }
       const int grows = T == 1 ? gr_dn : T <= 8 ? gr_dn_s : 1;
       // (two passes fused: the 256-register file, as gate / up; with 128 the sums spilled, ocloc: 28-61 scratch messages)
       // (ARC_MOE_GRF=256, 2026-11-29: the down projection's prompt tiles (TM 8 / 16) at 256 too, as gate / up already take

@@ -15,6 +15,11 @@
 // section 6, step 4).
 
   bool xe2_ = false;  // (set before the XMX check: the GPU offers XMX, or ARC_XMX_TRY)
+  // 16-lane XMX MoE NVFP4 kernels with 16-row interleaved expert repacking on read (opt-in via ARC_MOE_NVFP4_XMX=1)
+  bool xe2_moe_nvfp4_xmx() const {
+    static const int env = getenv("ARC_MOE_NVFP4_XMX") ? atoi(getenv("ARC_MOE_NVFP4_XMX")) : 0;
+    return env > 0 && cl_.xmx && !cl_.sg8;
+  }
   // ---- the Arc 140T preset (iGPUs with 8-lane DPAS, weights decoded just in time; issue #5, 2026-11-08). A 140T's 27B
   // prompt with XMX + H8 + 32 tokens per sub-group + 2 column groups + the default register file, against DP4a:
   // 512 tokens 154-159 / 154, 2K 221 / 180, 8K 230-232 / 184-186 tok/s; KL against DP4a 0.00154. Per GEMM: chunks

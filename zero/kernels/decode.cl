@@ -689,6 +689,9 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
 #define XR(b, n, sb) ((b) + ((size_t)(n) * nsb + (sb)) * BBP)
 // The conversion, one work-item per (row, superblock) with the codebooks staged in local memory once per
 // work-group. grid (N, K/256), local (LSZ, 1) with LSZ dividing N.
+#ifdef NVFP4_XMX
+__attribute__((intel_reqd_sub_group_size(16)))
+#endif
 __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global const uint* tabs, __global uint* wq,
                            __global uint* wh XARGS_W8) {
 #ifdef GRID_OFF
@@ -747,6 +750,23 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
   const uchar* p = (const uchar*)sbu;
 #else
   uint sbu[BBP / 4];
+#ifdef NVFP4_XMX
+  {
+    const int e_idx = xe0 + n / xn, r_in = n % xn;
+    const int rg = r_in / 16;
+    __global const uint* tile = (__global const uint*)((__global const uchar*)xaddr[e_idx] + xoff + ((size_t)rg * nsb + s) * (16 * 144));
+    const uint4 h = intel_sub_group_block_read4(tile);
+    sbu[0] = h.x; sbu[1] = h.y; sbu[2] = h.z; sbu[3] = h.w;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const uint8 q = intel_sub_group_block_read8(tile + 64 + j * 128);
+      sbu[4 + 8 * j + 0] = q.s0; sbu[4 + 8 * j + 1] = q.s1;
+      sbu[4 + 8 * j + 2] = q.s2; sbu[4 + 8 * j + 3] = q.s3;
+      sbu[4 + 8 * j + 4] = q.s4; sbu[4 + 8 * j + 5] = q.s5;
+      sbu[4 + 8 * j + 6] = q.s6; sbu[4 + 8 * j + 7] = q.s7;
+    }
+  }
+#else
   {
 #ifdef XCACHE
     __global const uint* src = (__global const uint*)XROW(raw, xoff, xe0 + n / xn, 0, n % xn, s);
@@ -760,6 +780,7 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
       sbu[2 * i + 1] = v.y;
     }
   }
+#endif
   const uchar* p = (const uchar*)sbu;
 #endif
   __global uint* hd = wh + ((size_t)g * nsb + s) * HSTR * GL;

@@ -515,6 +515,7 @@
       attnx_src_ = ax + "\n" + ops_.for_kernel("attn_q8");
     }
     const std::string& src = which == "gemm" ? gemm_src_ : which == "decode" ? dec_.for_kernel(name) : which == "moe" ? moe_src_
+                             : which == "moe_xmx" ? moe_xmx_src_
                              : which == "asr" ? asr_src_ : which == "x16" ? x16_src_ : which == "h8" ? h8_src_ : which == "x8" ? x8_src_
                              : which == "gdnx" ? gdnx_src_ :which == "attnx" ? attnx_src_ : which == "attnfx" ? attnfx_src_ : which == "xw" ? xw_src_ : which == "gemv_xmx" ? gv_xmx_src_ : which == "xw8" ? xw8_src_
                              : ops_.for_kernel(name);

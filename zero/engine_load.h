@@ -6,7 +6,10 @@
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);
-    if (hp.moe) moe_src_ = read_file(dir + "/moe.cl");
+    if (hp.moe) {
+      moe_src_ = read_file(dir + "/moe.cl");
+      if (xe2_moe_nvfp4_xmx()) moe_xmx_src_ = read_file(dir + "/moe_xmx.cl");
+    }
     auto p = [&](const char* n) { return kernel("ops", "", n); };
     // (h8f_defs_: H8's float copy of the activations, zero/engine_h8.h; empty otherwise)
     // (Xe-LPG with the float copy: 256 registers. ocloc 26.40 mtl spills its -DH8F form, one register written to
