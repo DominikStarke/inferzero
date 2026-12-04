@@ -24,9 +24,21 @@
       //  ARC_HC_UPQ=0: the separate quant_rows as before)
       static const bool upq_env = !getenv("ARC_HC_UPQ") || atoi(getenv("ARC_HC_UPQ")) != 0;
       const bool upq = upq_env && E % 256 == 0;
-      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()), "hc_up1");
+      // (a split model: this GPU's share of the up projection's output columns, in whole 256-value superblocks (the
+      //  quantization's unit), then the shards' pieces gathered into every GPU's hco_. The columns are independent, so
+      //  a piece is the same arithmetic as the whole: bit-identical. ARC_HC_SPLIT=0: every GPU the whole mixer)
+      static const bool split_env = !getenv("ARC_HC_SPLIT") || atoi(getenv("ARC_HC_SPLIT")) != 0;
+      const bool split = split_env && tp_on() && upq && E % 256 == 0 && E / 256 >= opt.tp_size;
+      // (split: the quantization cannot stay inside hc_up1, which then sees only its own columns; the whole hco_ is
+      //  quantized after the gather, as quant_rows does when -DHC_UPQ is off)
+      const bool upq_k = upq && !split;
+      const int nblk = E / 256, c0 = split ? (int)(tp_range(nblk, 1, opt.tp_size, opt.tp_rank).first * 256) : 0;
+      const int nc = split ? (int)((tp_range(nblk, 1, opt.tp_size, opt.tp_rank).second -
+                                    tp_range(nblk, 1, opt.tp_size, opt.tp_rank).first) * 256) : E;
+      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + (upq_k ? " -DHC_UPQ " + h8f_defs_ : std::string()) +
+                                     (split ? " -DHC_COLS" : std::string()), "hc_up1");
       set_args(k2, 0, x_, rr, normw, hc_rinv_, hc_xn_, n, hc_lo_, lr, kp, e, hc, up.raw, hco_);
-      if (upq) {
+      if (upq_k) {
         if (!hc_cnt_) {
           const std::vector<int> z((size_t)E / 256, 0);
           hc_cnt_ = buf(z.size() * sizeof(int), z.data());
@@ -34,10 +46,12 @@
         int mm = Mp, a32 = act32;
         set_args(k2, 13, mm, aq_, asc_, absum_, a32, hc_cnt_);  // (after hc_up1's 13 arguments)
       }
-      size_t g2 = (size_t)256 * ((E + 15) / 16), l2 = 256;
+      if (split) set_args(k2, 13, c0, nc);  // (after hc_up1's 13 arguments)
+      size_t g2 = (size_t)256 * ((nc + 15) / 16), l2 = 256;
       run("hc_up1", k2, 1, &g2, &l2);
+      if (split) hc_gather(c0, nc, T);
       rd_bytes += raw_bytes(down) + raw_bytes(up);
-      if (!upq) quant_rows(hco_, E, Mp, T, act32);
+      if (!upq_k) quant_rows(hco_, E, Mp, T, act32);
       return;
     }
     {
@@ -132,6 +146,12 @@
     size_t gws[2] = {(size_t)256 * ((nwi + 255) / 256), (size_t)(Mp + hcf_rows - 1) / hcf_rows}, lws[2] = {256, 1};
     run("hc_gemm_f32", k, 2, gws, lws);
   }
+  // A split model's mixer pieces gathered into every GPU's hco_ (hc_mix, -DHC_COLS): GPU k computed the columns
+  // [c0_k, c0_k + nc_k) of the E and wrote them at their own place in its hco_; here each GPU's piece goes to the
+  // shared host buffer, a barrier, and every GPU reads all the pieces back into its own hco_. The pieces do not
+  // overlap and cover the E, so the result is the whole mixer's output, bit for bit (no sum: a column is one GPU's).
+  // T rows of E floats: 2 x T x E x 4 bytes through host memory a mixer, ~20 KB a token.
+  void hc_gather(int c0, int nc, int T);  // (zero/mgpu/engine_tp.h: TpComm is incomplete here)
   // x_ streams += 2 sigmoid(inject / hc_n) * block output (hco_), inject = columns hc_lr.. of hc_lo_ (row stride ld)
   void hc_combine(int ld, int T) {
     cl_kernel k = kernel("ops", "", "hc_combine");

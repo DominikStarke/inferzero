@@ -299,6 +299,38 @@ inline bool Engine::tp_cancelled() {
   return v;
 }
 
+// A split model's mixer pieces gathered into every GPU's hco_ (Engine::hc_gather, engine_flashnext.h): GPU k computed
+// the columns [c0_k, c0_k + nc_k) of the E and wrote them at their own place in its hco_; here each GPU's piece goes to
+// the shared host buffer, a barrier, and every GPU reads all the pieces back into its own hco_. The pieces do not
+// overlap and cover the E, so the result is the whole mixer's output, bit for bit (no sum: a column is one GPU's).
+inline void Engine::hc_gather(int c0, int nc, int T) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank, E = hp.n_embd;
+  const size_t n = (size_t)T * E;
+  if (n > c.slot_floats) throw std::runtime_error("tensor parallel: more rows than the shared buffer holds");
+  tp_wrap_host();
+  const int h = c.half[r];
+  const cl_ulong off = (cl_ulong)h * c.n * c.slot_floats;
+  zrt::sync();  // (hc_up1 ran on the engine's queue: the copies below are on the immediate list, which it does not order)
+  // (this GPU's piece, row by row: the columns are a run inside each row)
+  for (int t = 0; t < T; ++t)
+    ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), c.host + off + (size_t)r * c.slot_floats + (size_t)t * E + c0,
+                                           hco_->ptr + ((size_t)t * E + c0) * 4, (size_t)nc * 4, nullptr, 0, nullptr));
+  zrt::sync();
+  c.barrier(r);
+  // (every piece back: the shards' ranges, from tp_range, the same on every GPU)
+  for (int k = 0; k < c.n; ++k) {
+    const TpRange rr = tp_range(E / 256, 1, c.n, k);
+    const int k0 = (int)(rr.first * 256), kn = (int)((rr.second - rr.first) * 256);
+    for (int t = 0; t < T; ++t)
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), hco_->ptr + ((size_t)t * E + k0) * 4,
+                                             c.host + off + (size_t)k * c.slot_floats + (size_t)t * E + k0,
+                                             (size_t)kn * 4, nullptr, 0, nullptr));
+  }
+  zrt::sync();
+  c.half[r] = h ^ 1;
+}
+
 inline void Engine::tp_wrap_host() {
   TpComm& c = *tp_;
   if (!tp_host_) {

@@ -782,6 +782,9 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
                      , int M, __global char* aq, __global float* asc, __global ushort* absum, int act32,
                      __global volatile int* cnt
 #endif
+#ifdef HC_COLS
+                     , int c0, int nc
+#endif
                      ) {
   __local float xs[HC_RT][1024];
   const int li = get_local_id(0);
@@ -800,14 +803,19 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
     }
   barrier(CLK_LOCAL_MEM_FENCE);
   const int i = get_group_id(0) * 16 + get_sub_group_id(), nsb = KP / 256;
+#ifdef HC_COLS
+  const int col = c0 + i;  // (this GPU's columns of the E; the grid is nc / 16 work-groups)
+#else
+  const int col = i;
+#endif
 #ifndef HC_UPQ
-  if (i >= E) return;
+  if (col >= E) return;
 #endif
   float m[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) m[r] = 0.0f;
   for (int c = 0; c < HC; ++c) {
-    const int n = c * E + i;
+    const int n = c * E + col;
     float acc[HC_RT];
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) acc[r] = 0.0f;
@@ -830,11 +838,11 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
   }
   if (get_sub_group_local_id() == 0)
 #pragma unroll
-    for (int r = 0; r < HC_RT; ++r) mixed[(size_t)r * E + i] = m[r] / (float)HC;
+    for (int r = 0; r < HC_RT; ++r) mixed[(size_t)r * E + col] = m[r] / (float)HC;
 #ifdef HC_UPQ
   __local int last;
   barrier(CLK_GLOBAL_MEM_FENCE | CLK_LOCAL_MEM_FENCE);  // (this work-group's values written)
-  const int sb = get_group_id(0) / 16;                  // (16 values a work-group, 256 a superblock)
+  const int sb = col / 256;                             // (16 values a work-group, 256 a superblock)
   // (device-scope release before the count and acquire after it: mem_fence and the barrier order memory within one
   //  work-group only, and the superblock's other work-groups may run on other Xe-cores; self audit 2026-11-19)
   if (get_local_id(0) == 0) {

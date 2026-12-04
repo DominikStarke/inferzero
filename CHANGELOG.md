@@ -890,6 +890,27 @@
   which 1.10 GiB is the KV cache a shard); `--session-cache-gb` still caps the total, oldest first.
 - Each state's save was already streaming to the disk a piece at a time (2026-11-27), so a turn's state costs one
   piece of RAM, not the whole state.
+## 2026-11-28 (unreleased): Flash Next's mixers split across the GPUs
+
+- **A split model's Flash Next mixers run on every GPU at once.** The up projection (`hc_up1`, 23.5 % of a generated
+  token on 4 Pro B60s) ran whole on every GPU, because its output feeds the next layer's hyper-connections on all of
+  them. Its output columns are independent, so each GPU now computes its share, in whole 256-value superblocks (the
+  quantization's unit), writes them at their own place in its `hco_`, and `hc_gather` copies each piece to the shared
+  host buffer, barriers, and every GPU reads all the pieces back into its own `hco_`. No sum: a column is one GPU's.
+  `ARC_HC_SPLIT=0` keeps the whole mixer on every GPU. The switch's default is on; it applies only to a split model
+  whose embeddings divide into at least one superblock per GPU.
+  - The quantization cannot stay inside `hc_up1` (it would see only its own columns), so the split path turns
+    `-DHC_UPQ` off and quantizes the whole `hco_` after the gather, as `quant_rows` does. 2 × 3200 floats a token
+    through host memory a mixer.
+  - `hc_up1` falls from 280.7 ms to 55.2 ms of a 64-token generation on 4 Pro B60s (`hc_down1` stays whole: 14 %).
+  - Bit for bit: `runz --dump-logits` on 4 GPUs, `ARC_HC_SPLIT=0` against `=1`, the same file. KL against the f32
+    reference 0.00000 on 1, 2 and 4 GPUs, prompt and decode path.
+  - Generation: the median step is 23.0-23.1 ms either way on 4 GPUs; the gain is in the slow steps (the worst of
+    eight runs: 36.6 ms against 32.5). On 2 GPUs the median step 29.1 / 27.1 / 24.0 against 25.4 / 25.8 / 22.9 ms.
+- **A kernel's fixed `sb = col / 16` was `col / 256`**, from the `-DHC_COLS` change itself; with `ARC_HC_SPLIT=0`
+  (`-DHC_COLS` off) the compiler folds `col` to `i` and the old expression was right, but the split path read the
+  wrong superblock's quantization count from the first layer on (KL 10.8, garbage text). The superblock holds 256
+  values, 16 a work-group.
 
 ## 2026-11-28 (unreleased): the RAM tier no longer runs a split model out of memory (PR #100)
 
