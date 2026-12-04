@@ -1038,17 +1038,15 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       const int T = std::min(step, n - c0);
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
-      // (ARC_REPLAY=1, zero/replay.h: a generated token's step recorded once and replayed; until here the step's code
-      //  runs unchanged, the launches compared with the recording. Opt-in, every model, replay_family)
+      // (ARC_REPLAY=1, zero/replay.h: a generated token's step (or a drafting verification pass, 1..8 rows, keyed by
+      //  row count) recorded once and replayed; until here the step's code runs unchanged, the launches compared with
+      //  the recording. Opt-in, every model, replay_family)
       //  (QSA (Qwen4, Flash Next, the QSA 27B): a step that completes a block of a layer's ratio launches qsa_pool too,
       //   and past the dense range qsa_q: such steps get keys of their own, so each kind replays its own recording.
       //   One key for all fell back every time the kinds alternated: Qwen4 on a B580 and the laptop, 9 of 9 recordings,
       //   "another kernel or count", ARC_REPLAY_WHY=1 naming qsa_pool where qsa_tail was recorded; 2026-12-04, #123)
-      zrt::RpScope replay_step(n == 1 && replay_family(), n == 1 ? replay_key() : 1);
-      // (ARC_REPLAY=1, zero/replay.h: a generated token's step (or a drafting verification pass, 1..8 rows, keyed by
-      //  row count) recorded once and replayed; until here the step's code runs unchanged, the launches compared with
-      //  the recording. Opt-in, every model, replay_family)
-      zrt::RpScope replay_step(n >= 1 && n <= 8 && replay_family(), n);
+      //  (a verification pass's key is its row count, 2..8: no QSA step has that many rows)
+      zrt::RpScope replay_step(n >= 1 && n <= 8 && replay_family(), n == 1 ? replay_key() : n);
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);

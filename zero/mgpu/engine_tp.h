@@ -345,7 +345,6 @@ inline void Engine::hc_gather(int c0, int nc, int T) {
   c.half[r] = h ^ 1;
 }
 
-inline void Engine::tp_wrap_host() {
 // MTP drafting over a split model's vocabulary rows (Engine::tp_draft_conf, engine_tp_shard.h): the shards' highest
 // logit and token, then their softmax sums. Two barriers, no GPU wait of its own: the logits are on the host already.
 inline void Engine::tp_draft_conf(const float* l, size_t nl, int& tok, double& p, const std::vector<int>* ids) {
@@ -373,7 +372,8 @@ inline void Engine::tp_draft_conf(const float* l, size_t nl, int& tok, double& p
   p = 1.0 / z;  // (the highest row's probability: exp(gm - gm) / z)
 }
 
-inline void Engine::tp_wrap_host() {  TpComm& c = *tp_;
+inline void Engine::tp_wrap_host() {
+  TpComm& c = *tp_;
   if (!tp_host_) {
     tp_host_ = zrt::wrap(c.host, (size_t)2 * c.n * c.slot_floats * 4);
     mems_.push_back(tp_host_);
@@ -452,7 +452,6 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   const int h = c.half[r];
   // (direct: the part to every GPU's inbox, its own included, packed; a part too large for a half, which only
   //  ARC_TP_SUM=f32 makes, goes through host memory as before; every GPU decides alike, from the same rows)
-  const bool p2p = c.p2p && !c.p2p_prompt_only && !a.bg && (size_t)c.n * n * 4 <= c.half_b;
   // (a generated token's / a draft pass's one-step sum takes the small inbox (TpComm::inbox_tok) whenever it fits: a
   //  few rows, so it fits however large the chunk is. The chunk's inbox serves the reduce-scatter, which needs n + 1
   //  chunk-sized parts; where a large chunk made that fail, the whole direct path used to be off, and these sums, 134
@@ -726,9 +725,8 @@ inline void Engine::tp_reduce_rs_pipe(int rows, const TpSum& a) {
     c.wait_all(c.put_n.get(), t, r, "all pieces of its part");
   }
   for (int p = 0; p < P; ++p) {
-    if (p > 0) {
-      const auto q = std::chrono::steady_clock::now();
     if (p > 0 && !(p2p && N > 2)) {
+      const auto q = std::chrono::steady_clock::now();
       zrt::event_wait(ev_put(p));
       if (prof_on) c.prof_evwait += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - q).count();
       const auto q2 = std::chrono::steady_clock::now();
