@@ -2,6 +2,12 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The contributor kit keeps the server's host-weights line (#123).** Section F's excerpt of `serverz --ctx auto`
+  now includes "X GiB of the weights in host memory". The server's plan counts the encoder reserve and the snapshots,
+  so it can put more of the weights on the host than `runz` does: 7.80 GiB against 0.52 on a B580 12 GB with the 27B.
+  The excerpt dropped that line, so the kit didn't show why the server's generation can be slower than `runz`'s.
+  Both `contrib_kit.ps1` and `contrib_kit.sh`.
+
 - **`ARC_XPLACE=3`: the placement check again after the prompt runs (#123).** `runz --bench-pp` rates every large
   buffer and the expert cache's pieces once more after its prompt passes. A buffer the driver moved to system memory
   after the load then shows. With `=2` or `=3` each buffer's line names where it was made (`engine_alloc.h:164` is
