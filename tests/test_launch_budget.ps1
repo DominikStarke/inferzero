@@ -34,14 +34,24 @@ if (-not $Budget) { $Budget = Join-Path $PSScriptRoot "launch_budget.txt" }
 if (-not (Test-Path $runz)) { throw "no bin\runz.exe: build it first (.\build.ps1 zero\runz.cpp zero\serverz.cpp)" }
 $Models = @($Models | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 
-# the budget's rows: model file, card, launches a token, floor a token, launches a chunk, floor a chunk, ways
+# the budget's rows: model file, card, launches a token, floor a token, launches a chunk, floor a chunk, ways; then,
+# optional (design 3.8's other budgets; "-" or absent: not checked):
+#   8  activation bytes a token        ARC_LAUNCH_STATS' "activation bytes: N per token" (the planned dense products'
+#                                      int8 activations, scales and f32 outputs, zero/gemm/gemm_op.h act_bytes)
+#   9  activation bytes a 512 chunk    "activation bytes: N a 512-row prompt"
+#   10 host us a token                 "host X ms appending + Y ms setting arguments per token", (X + Y) * 1000
+# The bytes come from the plan's values, so they are compared exactly (OVER / UNDER as the launches). The host time is
+# measured, so it is OVER only above 1.5 times its row, and never UNDER (a faster run lowers no row by itself).
 $rows = @()
+function Get-Col($c, [int]$i) { if ($c.Count -gt $i -and $c[$i].Trim() -match '^\d+(\.\d+)?$') { [double]$c[$i].Trim() } else { -1 } }
 foreach ($l in (Get-Content $Budget -Encoding UTF8)) {
   if ($l -match '^\s*(#|$)') { continue }
   $c = $l -split "`t"
   if ($c.Count -lt 7) { throw "launch_budget.txt: a row with fewer than 7 columns: $l" }
-  $rows += [pscustomobject]@{ model = $c[0]; card = $c[1]; tok = [int]$c[2]; floor = $c[3]; chunk = [int]$c[4]; ways = $c[6] }
+  $rows += [pscustomobject]@{ model = $c[0]; card = $c[1]; tok = [int]$c[2]; floor = $c[3]; chunk = [int]$c[4]; ways = $c[6]
+                              abtok = (Get-Col $c 7); abchunk = (Get-Col $c 8); hostus = (Get-Col $c 9) }
 }
+$hostTol = 1.5
 
 # the models: those given, else every model file named in the budget, found in the Hugging Face cache
 if ($Models.Count -eq 0) {
@@ -98,6 +108,12 @@ try {
     $tok = if ($o1 -match 'launches: (\d+) per token') { [int]$matches[1] } else { -1 }
     $chunk = 0
     foreach ($mm in [regex]::Matches($o2, '\((\d+) launches\)')) { $chunk += [int]$mm.Groups[1].Value }
+    $abtok = if ($o1 -match 'activation bytes: (\d+) per token') { [double]$matches[1] } else { -1 }
+    $abchunk = if ($o1 -match 'activation bytes: (\d+) a 512-row prompt') { [double]$matches[1] } else { -1 }
+    $hostus = if ($o1 -match 'host ([\d.]+) ms appending \+ ([\d.]+) ms setting arguments per token') {
+      [math]::Round(([double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture) +
+                     [double]::Parse($matches[2], [Globalization.CultureInfo]::InvariantCulture)) * 1000)
+    } else { -1 }
     # (no card read is an error, not a skip: a test that skips every model would pass without checking anything)
     if ($c1 -ne 0 -or $c2 -ne 0 -or $tok -lt 0 -or $chunk -le 0 -or -not $card) {
       Write-Host "ERROR    $name : a run failed (exit $c1 / $c2) or printed no counts or no GPU name"
@@ -106,7 +122,7 @@ try {
     }
     $r = $rows | Where-Object { $_.model -eq $name -and $_.card -eq $card } | Select-Object -First 1
     if (-not $r) {
-      Write-Host "skipped  $name : no row for this card ($card); measured $tok a token, $chunk a 512 chunk"
+      Write-Host "skipped  $name : no row for this card ($card); measured $tok a token, $chunk a 512 chunk; activation bytes $abtok a token, $abchunk a 512 chunk; host $hostus us a token"
       continue
     }
     $checked++
@@ -116,6 +132,24 @@ try {
       if ($st -eq "UNDER") { $under++ }
       $gap = if ($p.what -eq "a token" -and $r.floor -match '^\d+$') { ", floor $($r.floor) ($([math]::Round($p.now / [double]$r.floor, 1))x; ways $($r.ways))" } else { "" }
       Write-Host ("{0,-8} {1} : {2} launches {3}, row {4}{5}" -f $st, $name, $p.now, $p.what, $p.row, $gap)
+    }
+    # the activation bytes: exact, where the row has them (a row without them: the measured values printed, to add)
+    foreach ($p in @(@{ what = "a token"; now = $abtok; row = $r.abtok }, @{ what = "a 512 chunk"; now = $abchunk; row = $r.abchunk })) {
+      if ($p.row -lt 0) { Write-Host ("-        {0} : {1} activation bytes {2} (no row)" -f $name, $p.now, $p.what); continue }
+      if ($p.now -lt 0) { Write-Host "ERROR    $name : no activation bytes printed ($($p.what))"; $errors++; continue }
+      $st = if ($p.now -gt $p.row) { "OVER" } elseif ($p.now -lt $p.row) { "UNDER" } else { "ok" }
+      if ($st -eq "OVER") { $over++ }
+      if ($st -eq "UNDER") { $under++ }
+      Write-Host ("{0,-8} {1} : {2} activation bytes {3}, row {4}" -f $st, $name, $p.now, $p.what, $p.row)
+    }
+    # the host's time a token: measured, OVER only past the tolerance
+    if ($r.hostus -lt 0) { Write-Host ("-        {0} : host {1} us a token (no row)" -f $name, $hostus) }
+    elseif ($hostus -lt 0) { Write-Host "ERROR    $name : no host time printed"; $errors++ }
+    else {
+      $st = if ($hostus -gt $r.hostus * $hostTol) { "OVER" } else { "ok" }
+      if ($st -eq "OVER") { $over++ }
+      # (the tolerance as invariant text: PowerShell 7's -f writes "1,5" under a comma locale)
+      Write-Host ("{0,-8} {1} : host {2} us a token, row {3} (OVER above {4}x)" -f $st, $name, $hostus, $r.hostus, $hostTol.ToString([Globalization.CultureInfo]::InvariantCulture))
     }
   }
 } finally {

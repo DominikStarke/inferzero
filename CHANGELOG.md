@@ -2,6 +2,14 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Two more budgets checked: activation bytes and host time a token.** Nothing changes for users; the logits are bit
+  for bit the same.
+  - With `ARC_LAUNCH_STATS=1`, runz prints the dense products' activation bytes a token and a prompt chunk. They are
+    computed from each product's plan (the int8 rows and scales it reads, the f32 output it writes).
+  - `tests/launch_budget.txt` has three optional columns: activation bytes a token, a 512 chunk, host µs a token.
+    `tests/test_launch_budget.ps1` checks the bytes exactly and fails a host time above 1.5 times its row. Rows
+    without the columns are checked as before.
+
 - **Source layout: the CPU's code has a folder of its own, `zero/cpu/`.** `engine_hostcpu.h` (`ARC_HOST_CPU`),
   `engine_xcpu.h` (`ARC_XCPU`) and `cpu_experts.h` moved there from `zero/xe2/`, which keeps the GPU kinds' switches and
   the XMX code. Nothing else changes: the same code, the same results. AGENTS.md and docs/architecture.md show the new
