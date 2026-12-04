@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, replay off by default for the qwen4exp family (Qwen4-35B-A3B, Flash Next) on the B-series**
+  (`zero/xe2/engine_xe2.h` `xe2_replay_default`: `!hp.hc`). `ARC_REPLAY=1` still turns it on. Users' cards on release
+  2026.12.05.01, Qwen4 `--bench-pp 4096 --n 256`, two runs each (tok/s, median step), before = replay on by default:
+
+  | Card, file (issue) | Before (replay on) | After (= `ARC_REPLAY=0`) | |
+  |---|---|---|---|
+  | Pro B60, Q4_K_M (#121) | 44.66 / 45.18 (21.6 ms) | 46.97 / 46.40 (21.0 ms) | +3.6 % |
+  | Pro B60, IQ4_XS (#131) | 44.83 / 44.80 (22.1 ms) | 45.11 / 45.09 (22.0 ms) | +0.6 % |
+  | Pro B50 (#124) | 28.12 / 28.58 (33.4 ms) | 30.14 / 29.86 (31.55 ms) | +5.8 % |
+
+  - Answers: replay is bit for bit against `ARC_REPLAY=0` (checked 2026-12-05 with the lists by segment shape), so the
+    logits do not change. The laptop, not a B-series card, runs as before.
+  - Memory: the recorded lists (a few hundred KB) no longer made for these two models by default.
+
 - **2026-12-05, Phase 2's item 3 (Qwen4 as the pilot, the 35B second): the expert strategy** (`zero/gemm/strategies/`
   `expert.h`: `plan_experts` and the expert route functions; the experts' per-kind defaults in
   `zero/gemm/kind_defaults.h`, `xe2_moe_grf` out of `zero/xe2/engine_xe2.h`). Meant to change nothing in speed or

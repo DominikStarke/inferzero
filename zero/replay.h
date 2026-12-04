@@ -80,7 +80,8 @@ struct RpFns {
 };
 // (where ARC_REPLAY is not set: on by default on the B-series (discrete 16-lane XMX, Xe2-HPG), off on Alchemist and
 //  the iGPUs, whose probes measured it slower; the engine sets it from its GPU kind, engine_xe2.h xe2_replay_default.
-//  The user, 2026-12-03, on a Pro B60's runs: 127 steps replayed, 0 fallen back, on every model)
+//  The user, 2026-12-03, on a Pro B60's runs: 127 steps replayed, 0 fallen back, on every model; not for the
+//  qwen4exp family since 2026-12-05, slower there on three B-series cards)
 //  (per GPU, a bit by its index: a process with engines on two kinds replays only on the B-series card's)
 inline std::atomic<uint64_t> rp_default_gpus{0};
 inline int rp_env_set() {  // (1 ARC_REPLAY=1, 0 ARC_REPLAY=0, -1 not set)

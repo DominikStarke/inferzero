@@ -1290,6 +1290,21 @@ both Inkling 2 Mini files, the 4B, the 27B and the 35B-A3B were bit-identical to
 back. At a 4K prompt, Qwen4's host waits went from 81.7 to 41.0 a token (the 40.7 waits before each update gone) and
 its appending from 0.77 to 0.09 ms a token. No second list was needed there: the token's read had waited for the GPU.
 
+**Off by default for Qwen4 and Flash Next since 2026-12-05.** On release 2026.12.05.01, Qwen4 at `--bench-pp 4096
+--n 256` replayed 250-254 of 256 steps whole with nothing falling back, but the replayed steps were slower than
+`ARC_REPLAY=0` on three cards:
+
+| Card, file (issue) | `ARC_REPLAY` on, tok/s | off, tok/s | |
+|---|---|---|---|
+| Pro B60, Q4_K_M (#121) | 44.66 / 45.18 (21.6 ms) | 46.97 / 46.40 (21.0 ms) | -3.5 % |
+| Pro B60, IQ4_XS (#131) | 44.83 / 44.80 (22.1 ms) | 45.11 / 45.09 (22.0 ms) | -0.6 % |
+| Pro B50 (#124) | 28.12 / 28.58 (33.4 ms) | 30.14 / 29.86 (31.55 ms) | -5 % |
+
+The B50 made about 150 argument updates a step (39,177 in a run), each a host call into the driver. Replay is the
+default only where it is not slower, so the qwen4exp family (Qwen4-35B-A3B, Flash Next) no longer replays by default
+on the B-series; `ARC_REPLAY=1` still turns it on. The other models keep the default. A replayed step that needs no
+argument updates is the next work (Phase 2 item 4).
+
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
 | Model | Prompt / generation, 11.25.01 | Prompt / generation, 12.02.03 |
