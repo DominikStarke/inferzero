@@ -174,8 +174,8 @@ foreach ($k in @("INK_ATTN_PS", "INK_ATTN_QB", "INK_ATTN_QB_QPS", "INK_ATTN_QB_R
 foreach ($k in @("INK_CTRL_TILE")) { $overrides[$k] = $item7 }  # (fix/ink-ctrl-gemm-r)
 # (design-step-waits step 1: ARC_XCPU's rows by the copy kernel, opt-in until a B60 / B70's hashes; the Researcher)
 $overrides["XCPU_KCOPY"] = "decide after the owners' check: the default once a B60 / B70 hashes it equal to =0"
-# (issue #133: the RAM tier as the GPU cache's complement, opt-in until the owner's B580 run)
-$overrides["XTIER_COMP"] = "decide after the owner's check: the default once a B580 run reads less from the SSD"
+# (issue #133: the RAM tier as the GPU cache's complement, the default since 2026-12-04; =0 the old tier)
+$overrides["XTIER_COMP"] = "the default since 2026-12-04 (three owners: the SSD's reads 815 -> 215, 62.3 -> 20.7, 196.5 -> 132.3 GB); =0 the old tier"
 $rows = New-Object System.Collections.ArrayList
 $none = 0
 $guard = @()  # (a switch users set whose fate would drop it)

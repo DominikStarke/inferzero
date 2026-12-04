@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-04 (unreleased)
+
+- **The RAM tier holds the experts the GPU's cache does not, by default (#133).** `ARC_XTIER_COMP` is now on wherever
+  there is a RAM tier (discrete cards) and the tier can't hold every expert by itself; `ARC_XTIER_COMP=0` gives the
+  old tier, which kept the experts read first. Three owners' runs on 2026.12.03.03, the same answers both ways:
+  StealthDrifter's B580 12 GB, the 35B-A3B Q3_K_M, 35 recorded requests: the SSD read 815 -> 215 GB (automatic
+  5.7 GiB tier) or 21.9 GB (`--expert-ram-gb 7.5`), generation median 23.5 -> 41.0 / 45.0 tok/s. menaechus' B580,
+  Inkling 2 Mini Q4_K_M, a 1,484-token prompt and 268 tokens: generation 6.19 -> 12.23 tok/s, first token
+  12.9 -> 10.7 s, the SSD 62.3 -> 20.7 GB. hb12za45b-collab's Pro B70, Inkling Q4_K, six requests: the SSD
+  196.5 -> 132.3 GB. The load line says the tier holds what the cache doesn't; `ARC_XRAM_FILL=1` is ignored unless
+  `ARC_XTIER_COMP=0`. Integrated GPUs have no RAM tier and are unchanged.
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts

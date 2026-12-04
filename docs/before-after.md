@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, the RAM tier as the GPU cache's complement made the default (`ARC_XTIER_COMP`, #133)**
+  (`zero/engine_stream.h`; the user). Measured by three owners on 2026.12.03.03, `ARC_XTIER_COMP=1` against the old
+  tier, the same answers both ways:
+
+  | Card, model, run | Old tier (now `ARC_XTIER_COMP=0`) | Complement (now the default) |
+  |---|---|---|
+  | B580 12 GB, Windows, 35B-A3B Q3_K_M, 35 recorded requests (StealthDrifter) | SSD 815 GB, generation median 23.5 tok/s, ensure 0.535 ms a wait | SSD 215 GB (automatic 5.7 GiB tier) / 21.9 GB (`--expert-ram-gb 7.5`), 41.0 / 45.0 tok/s, 0.069 / 0.011 ms |
+  | B580, Windows, Inkling 2 Mini Q4_K_M, 1,484-token prompt + 268, A B B A (menaechus) | 6.19 tok/s, first token 12.9 s, SSD 62.3 GB | 12.23 tok/s, 10.7 s, 20.7 GB; golden hash equal |
+  | Pro B70, Linux, Inkling Q4_K, ARC_GPU_MEM_GB=18 ARC_XRAM_GB=4, six requests (hb12za45b-collab) | SSD 196.5 GB, reads 22.0 s | 132.3 GB, 13.3 s; the same text |
+
+  Memory: the same (the tier's size is unchanged; it holds other experts). iGPUs have no tier: the laptop's logits
+  are the same bit for bit (below).
+
 - **2026-12-03, the RAM tier as the GPU cache's complement (`ARC_XTIER_COMP=1`, opt-in, #133)**
   (`zero/expert_store.h` the complement's records, `zero/xcache.h` demote / settle, `zero/engine_stream.h`;
   `bench/xtrace_sim.cpp --tier`).
