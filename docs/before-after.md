@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2's second part, Qwen4 as the pilot: the routes' parameters are in the plan**
+  (`zero/gemm/gemm_op.h` `GemvParams` / `GemvMtParams` / `TileParams`; `zero/gemm/layer.h` `plan_gemv`,
+  `plan_gemv_mt`, `plan_tile`; `zero/engine.h` `mm_host_cpu`, `mm_gemv`, `mm_gemv_mt`, `mm_tile`;
+  `zero/xe2/engine_hostcpu.h` `host_cpu_takes`). Meant to change nothing.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), on main 86f60447. The baseline is step 0's golden.
+    "Off" and "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **Logits:** bit for bit, off and on:
+    - Qwen4 base 9022F2FA10582843, short 0718BB0210A1001A, mtp A6DCD027346E9F12, slots ok, tp2 9E9D1D2453D9AA40;
+    - the 4B, 9B, 27B, 35B and Inkling 2 Mini, base and short: equal to their rows.
+  - **The CPU share** (`ARC_HOST_CPU=1`, `ARC_HOST_WEIGHTS_GB=1`, the 4B): the same logits as main
+    (5B0091E489ED8C8D). The plan now names the CPU's products as a route of their own, so the GEMV's register
+    rows are no longer worked out for them.
+  - **Launches:** the `ARC_GEMM_PLAN=1` lists equal main's (Qwen4, 27B); the launch budget 12 / 12 ok, off and on.
+  - **gemm_check --quick** on Qwen4's file: 1,260 ok, 0 failed, as before.
+  - **Per-call cost:** the register-file option strings are worked out once per engine, not per product.
+  - **Speed:** not claimed; nothing in a kernel changed. **VRAM / RAM:** none.
+
 - **2026-12-04, Phase 2's first part, Qwen4 as the pilot: the planner, the catalogs' selectors, the layer's coverage
   check** (`zero/gemm/layer.h` `plan_dense`, `gemm_check_plan`, `gemm_note_outside`; `zero/gemm/catalog.h`;
   `zero/engine.h` `matmul1` split into `mm_gemv` / `mm_gemv_mt` / `mm_tile`). Meant to change nothing.
