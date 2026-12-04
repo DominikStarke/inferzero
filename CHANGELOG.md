@@ -2,6 +2,21 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Replay no longer turns itself off when a generation step changes shape** (on by default on the B-series).
+  - **Before:** a step was one recording. When a step launched other kernels than the one before it (a kernel built
+    during the first generation step, a QSA block step, an expert cache miss), the step fell back and recorded again,
+    and after 8 such steps in a row replay was off for the run. Inkling on a B580 and Qwen4's first 4K run on a Pro B60
+    turned off this way (#121, #123).
+  - **Now:** each segment of a step (the kernels between two host waits or copies) has a list of its own, found by
+    its kernels. A shape that comes back keeps its list; a new shape records only its own segments. On the laptop,
+    every model replayed with nothing falling back, the logits bit for bit the same as without replay.
+  - **Less host work a token:** a list is no longer waited for before its update when its last run is over (Qwen4: 41
+    waits a token fewer, 0.77 -> 0.09 ms appending a token on the laptop). If a list's last run is still going, a
+    second list of the same shape takes turns with it, so the host does not wait. The speed on a B-series card is not
+    measured yet.
+  - `ARC_REPLAY_WHY=1` now says, for each list recorded after the first step, why (a new shape, a second list, memory
+    freed). The exit line counts steps replayed whole, steps with a list recorded, lists, and arguments updated.
+
 - **Fixed: `/v1/models` now says that Qwen4-35B-A3B is experimental**, as `--list-models` already did. The note is on
   the loaded model and on its catalog entries, so the web UI and other clients can show it.
 
