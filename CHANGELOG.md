@@ -2,6 +2,11 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Source layout: the CPU's code has a folder of its own, `zero/cpu/`.** `engine_hostcpu.h` (`ARC_HOST_CPU`),
+  `engine_xcpu.h` (`ARC_XCPU`) and `cpu_experts.h` moved there from `zero/xe2/`, which keeps the GPU kinds' switches and
+  the XMX code. Nothing else changes: the same code, the same results. AGENTS.md and docs/architecture.md show the new
+  folder.
+
 - **Phase 2 of the shared GEMM layer, third part: each GPU kind has an entry of defaults.** Nothing changes for users.
   The logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
   - **The entries** (`zero/gemm/kind_defaults.h`): the GEMV rules of the 16-lane cards, the one-token rows by type

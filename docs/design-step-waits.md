@@ -44,7 +44,7 @@ laptop while that line said 1 ms over the run. Read the routing waits from the n
   writing instead of adding.
 - **Inkling's `ink_copy`** (`engine_inkling.h` ~1214-1216, ~1312, ~1317-1319): a copy kernel instead of
   `clEnqueueCopyBuffer`, so no cut and no change to replay.
-- **`ARC_XCPU`'s result copy into `my_`** (`xe2/engine_xcpu.h` ~236) and the expert cache's `fill()` /
+- **`ARC_XCPU`'s result copy into `my_`** (`cpu/engine_xcpu.h` ~236) and the expert cache's `fill()` /
   `commit_front()` barriers (`xcache.h` ~705, ~733): appended on the copy engine or as kernels, so they don't cut.
 - **The split layer's expert table** (`engine_moe.h` ~545, `ARC_XSPLIT_TAB=1`, the default): the row of `xaddr` that
   the missed experts' kernels read was copied into `xt_tab_` by a blocking write, two waits a split layer (most of

@@ -1071,7 +1071,7 @@ These are the fixes. Each is binding on every step below.
 **5. The pilot covers its neighbours (Phase 2):**
 - **the 4B and 9B,** whose iGPU H8 routes the 27B never takes;
 - **the NPU path:** `best-setups.tsv`'s `mtl-npu` applies it to the 27B on Meteor Lake;
-- **the host-CPU GEMV and the CPU experts** (`zero/xe2/engine_hostcpu.h`, `engine_xcpu.h`, `cpu_experts.h`);
+- **the host-CPU GEMV and the CPU experts** (`zero/cpu/engine_hostcpu.h`, `engine_xcpu.h`, `cpu_experts.h`);
 - **MTP and DFlash2;**
 - **load-time stacking** (`engine_load.h`, `engine_stream.h`);
 - **the 27B's discrete H8 / XMX routes,** through contributors;
@@ -1266,7 +1266,7 @@ From a read of the code on 2026-11-24 (line numbers of that tree):
   - `moe_rg` (574), with XMX variants in xe2/engine_moe_xw.h;
   - `moe_gemm` (635): decode_w8 then gemm.cl MOE_TILES;
   - GSQ legacy: moe.cl;
-  - CPU misses: xe2/engine_xcpu.h:146;
+  - CPU misses: cpu/engine_xcpu.h:146;
   - multi-GPU: tp.cl.
 - **f32 / bf16:**
   - `gemv_bf16` / `gemv_f32` (the router, Flash Next);

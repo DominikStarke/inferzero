@@ -577,7 +577,7 @@
       return il >= lb && il < le;
     };
     // (the same tensors' CPU copy, for the RAM a byte of them costs below: int8 and a scale per 32 values, ~1.125
-    //  bytes a value; with ARC_HOST_CPU_NATIVE an IQ3_S tensor's own bytes once more, zero/xe2/engine_hostcpu.h)
+    //  bytes a value; with ARC_HOST_CPU_NATIVE an IQ3_S tensor's own bytes once more, zero/cpu/engine_hostcpu.h)
     double cpu_copy = 0;
     for (const GgufTensor& t : f_.tensors)
       if (!(t.name == "token_embd.weight" && !tied) && t.name != "per_layer_token_embd.weight" &&
@@ -758,7 +758,7 @@
                     "its buffers may not fit and the GPU may page (issue #37)\n", keep / GiB, keep_auto / GiB);
     double want = opt.host_weights_gb >= 0 ? opt.host_weights_gb * GiB : 0;
     if (opt.host_weights_gb < 0 && tight_ && disc) {
-      // (the RAM a byte in host memory costs: with ARC_HOST_CPU (the discrete default, zero/xe2/engine_hostcpu.h) also
+      // (the RAM a byte in host memory costs: with ARC_HOST_CPU (the discrete default, zero/cpu/engine_hostcpu.h) also
       //  its CPU copy, int8 and a scale per 32 values, ~1.125 bytes a value: an IQ3_S byte (~0.43 a value) costs ~3.6
       //  bytes of RAM. The cap counted the raw bytes only: a 16 GB PC paged or failed (audit 2026-11-23, M3; the B580
       //  of the Discord report has 15.4 GiB))

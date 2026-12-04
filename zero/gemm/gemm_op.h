@@ -26,7 +26,7 @@ enum class OpKind : int { Dense, GateUp, Experts, F32, F16 };
 // and ARC_GEMM_PLAN name the route as well as the kernel
 enum class Route : int {
   None,
-  HostCpuGemv,  // matmul1: a matrix in host memory computed by the CPU (ARC_HOST_CPU, zero/xe2/engine_hostcpu.h)
+  HostCpuGemv,  // matmul1: a matrix in host memory computed by the CPU (ARC_HOST_CPU, zero/cpu/engine_hostcpu.h)
   Gemv,         // matmul1, T = 1: decode.cl gemv / gemv_v (+ SPLITK, Q2F, host pieces)
   GemvGu,       // gemv_gu: gate and up in one gemv launch (ARC_GEMV_GU)
   GemvMt,       // matmul1, T 2-8: gemv_mt / gemv_mt_v

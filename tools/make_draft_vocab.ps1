@@ -20,7 +20,7 @@ $root = Split-Path $PSScriptRoot -Parent
 if (-not $Runz) { $Runz = Join-Path $root "bin\runz.exe" }
 $utf8 = New-Object Text.UTF8Encoding $false
 $pats = @("README.md", "USAGE.md", "CHANGELOG.md", "docs\*.md", "tools\*.cpp", "tools\*.h", "zero\*.h", "zero\*.cpp",
-  "zero\xe2\*.h", "src\*.h", "zero\kernels\*.cl", "scripts\*.ps1", "*.sh", "bench\*.ps1", "bench\*.sh", "webui\index.html",
+  "zero\xe2\*.h", "zero\cpu\*.h", "src\*.h", "zero\kernels\*.cl", "scripts\*.ps1", "*.sh", "bench\*.ps1", "bench\*.sh", "webui\index.html",
   "tests\data\*.jinja", "tests\chat_golden\*.cases", "site\*.html")
 $files = @(foreach ($p in $pats) { Get-ChildItem -Path (Join-Path $root $p) -File -ErrorAction SilentlyContinue })
 if (-not $files.Count) { throw "no corpus files under $root" }

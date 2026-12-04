@@ -463,12 +463,12 @@
       skip_x = xc_->all_in_ok;
       if (skip_x) xc_->skip_layer(L.il, NU);
     }
-    std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/xe2/engine_xcpu.h)
+    std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
     if (skip_x) {
     } else if (xc_ && T == 1 && !use_gemm && hp.moe_std && xsplit && !q2g && (!tp_moe() || xsplit_tp())) {
       tl1.resize(1 + 3 * (size_t)NU);
       const bool xcpu = xcpu_layer_ok(L);
-      if (xcpu)  // (with the CPU's inputs, one wait: zero/xe2/engine_xcpu.h)
+      if (xcpu)  // (with the CPU's inputs, one wait: zero/cpu/engine_xcpu.h)
         xcpu_read_tiles(Mp, tl1, q2f && xcpu_q2());  // (two-pass mode: the residual's too, audit 2026-11-20 A2)
       else {
         const zrt::Why why("MoE routing read");  // (ARC_LAUNCH_STATS: its wait by cause)

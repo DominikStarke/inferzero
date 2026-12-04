@@ -1,4 +1,4 @@
-// CPU dot products for MoE expert rows (ARC_XCPU, zero/xe2/engine_xcpu.h): one token's activations as the GPU's expert
+// CPU dot products for MoE expert rows (ARC_XCPU, zero/cpu/engine_xcpu.h): one token's activations as the GPU's expert
 // kernels read them (int8, one f32 scale per 32 values: aq_ / asc_, moe_quant's hq / hsc) against a weight row in its
 // quantized blocks, neither requantized. A row is read
 // either as the GGUF holds it (ggml's block layout) or as the expert file / RAM tier hold it (the GPU raw form,

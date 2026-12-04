@@ -102,7 +102,7 @@ ARC_BATCH 64 (Windows and Linux), XSPLIT_TAB, the GEMV switches off); a B580 / B
 
 **5.1 Dense rows.** The RAM share of a matrix (3.4) is computed by the CPU while the stage's GPU computes the other
 rows; the GPU and CPU outputs meet in host-visible memory before the next kernel. Today `ARC_HOST_CPU` waits on the
-host per matrix (`zero/xe2/engine_hostcpu.h`); this makes it concurrent. The split of rows comes from the probes, so
+host per matrix (`zero/cpu/engine_hostcpu.h`); this makes it concurrent. The split of rows comes from the probes, so
 both finish together.
 
 **5.2 Fewer bytes.** The CPU's form is int8 with one scale per 32 values (~1.1 bytes a weight), ~2.5x the reads of a
@@ -171,7 +171,7 @@ it is kept in presets.
 | P1 | Device profiles + the planner + the printed plan (`--place-dry`) | `zero/mgpu/` (a `place.h`), `zero/engine_setup.h` | the plan for each catalog model on 1-4 cards of the testers' kinds, by hand against their memory | medium |
 | P2 | Stages over layer ranges (L1) with the hand-off (L2), fastest last, KV with its layers | `zero/mgpu/` (`PpEngine`), `engine.h` / `engine_load.h` | `ARC_TP_SIM`: 2-3 stages on one GPU bit for bit (4B, 27B, 35B, Flash Next, Gemma 4 12B / 26B, DeepSeek) | large |
 | P3 | MoE: each stage's expert cache, ranked by use; the RAM tier and SSD per stage | `zero/xcache.h`, `expert_store.h` | hit rates and tok/s against today's single-card streaming | medium |
-| P4 | The RAM row share, concurrent CPU (5.1), the 4-bit CPU form (5.2) and the user's choices of 6a (--cpu-work none / experts / dense / all, --cpu-threads, --gpus, --ram-gb, --ssd, --kv-on) | `zero/xe2/engine_hostcpu.h`, the matmul dispatch | KL; tok/s on d-dorok's B580 (27B partly in RAM; llama.cpp 11.4, `ARC_HOST_CPU` 13.7) | medium |
+| P4 | The RAM row share, concurrent CPU (5.1), the 4-bit CPU form (5.2) and the user's choices of 6a (--cpu-work none / experts / dense / all, --cpu-threads, --gpus, --ram-gb, --ssd, --kv-on) | `zero/cpu/engine_hostcpu.h`, the matmul dispatch | KL; tok/s on d-dorok's B580 (27B partly in RAM; llama.cpp 11.4, `ARC_HOST_CPU` 13.7) | medium |
 | P5 | Prompts pipelined over the stages (L3), servers with two requests in flight (L4) | the prompt loop, `tools/server.cpp` | 4K / 16K / 64K prompts against one card and the tensor split | medium |
 | P6 | `--split auto` and the launcher (L5, O0-O6) | `zero/mgpu/engine_tp.h`, `tools/server.cpp`, `scripts/zero-launcher.ps1`, `zero-launcher.sh` | the choice printed; presets keep it | small |
 | P7 | Measure on real boxes: skipzx-lab (B60 + A770), hansong80 (2 x A770), manoreken2 (4 x B60; Xeon 6330), an A580 + A770 owner, d-dorok (B580), hibagus (Max 1550 stacks) | issues #58, #45, #4, #37, #48 | tok/s and KL against one card, the tensor split and RAM-only | – |
