@@ -32,7 +32,10 @@ fi
 #  whose name holds this one, gemv's count from gemv_v's or gemv_mt's file; 2026-11-26)
 asm=$(find "$out" -name ".text.$kern.asm" | head -1)
 [ -n "$asm" ] || { echo "== $label: no assembly for $kern"; exit 1; }
-sc=$(grep -ci "scratch" "$asm")  # (grep -c prints 0 and fails on no match: no '|| echo' here)
+# (scratch: the older families' "scratch block" messages, and Xe2's (bmg, lnl, ptl): an LSC load / store through the
+#  scratch surface, "load.ugm.d32x32t.a32.ss[a0.2][A-0x10000]", which never says "scratch". Before 2026-12-04 only the
+#  first was counted, so every Xe2 spill read 0: h8r_act -DQ2 on bmg-g21 has 10 of them)
+sc=$(grep -ciE 'scratch|ugm[^;]*\.ss\[' "$asm")  # (grep -c prints 0 and fails on no match: no '|| echo' here)
 ins=$(grep -cE "^\s+\(?[A-Za-z0-9~&|.]*\)?\s*[a-z][a-z0-9_.]* \(" "$asm")
 spl=$(printf '%s\n' "$log" | grep -ioE "allocated [0-9]+ regs and spilled[^,;]*" | head -1)
 echo "== $label: scratch messages $sc, instructions ~$ins${spl:+ | compiler: $spl}"
