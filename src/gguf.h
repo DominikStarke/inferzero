@@ -269,6 +269,8 @@ class GgufFile {
   // hold: views of the fused rows (no copy), under the names the loaders read. A file with the separate tensors is
   // unchanged. qwen4exp: attn_qkv_gate = attn_qkv | attn_gate (attn_gate: ssm.inner_size rows), ssm_beta_alpha =
   // ssm_beta | ssm_alpha (half each), hc_{attn,ffn}_down_inject = hc_*_down | hc_*_inject (hyper_connection.count rows).
+  // A tensor without data in this file (a package's, its rows elsewhere: !f.data) gets no views; no Qwen4 package is
+  // planned, and one would need its fused rows split the same way where the package reads them.
   void split_fused() {
     const std::string a = get_str("general.architecture");
     struct Rule { const char* fused; const char* first; const char* second; int64_t second_rows; };

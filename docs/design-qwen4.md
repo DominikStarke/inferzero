@@ -130,6 +130,9 @@ point 4 above; `general.sampling` temp 1, top_p 0.95, top_k 20.
 - The tokenizer's `qwen4` pre: Qwen3.5's split with `ignore_merges`.
 - The chat template (`src/chat.h` `render_qwen4`) and the server's effort words, preserve_thinking and forced
   `</think>`.
+- The HC shape check takes 4 × 2048 (any HC × E up to 10,240 in eight slices of whole superblocks), and `hc_up1` writes
+  the inject logits past the padded low rank (N 272 against KP 256; Flash Next's N 336 stays under its KP 512).
+- The server's scan lists a Qwen4 file as unsupported (section 5): `-m <file>` and runz still load it, for the tests.
 
 ## 2. How it is built: the shared layer's pilot, with its own bit-for-bit baseline
 
