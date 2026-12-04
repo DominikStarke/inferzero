@@ -1559,6 +1559,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
                          lb_bytes_, lb_ops_, lb_xmx_});
     if (plan_on()) plan_note(name, k, dims, gws, lws, loc);  // (after the launch: the group size clrt chose is set)
+    if (gemm_shared()) gemm_note_outside(name, k);  // (a product run outside the shared layer, zero/gemm/layer.h)
     if (gc_log_) gc_note(k);  // (tools/gemm_check.cpp: the kernels a check launched, zero/gemm_check.h)
     // (the hang marker's bytes=: this launch's, 0 when unknown, so a later launch never shows an earlier one's;
     //  one relaxed store, src/gpu_fail.h)
@@ -1914,143 +1915,16 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     }
     return true;
   }
+  // One pass of a dense matrix: the planner's pick (plan_dense, zero/gemm/layer.h: today's tests, in today's order) run
+  // by its route's function, with the shared layer off and on alike. Each route function sets its GemmRouteScope: the
+  // layer's route and its spill record, nothing with the layer off
   void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
-    int a = acc;
-    // (GemmRouteScope: the shared layer's route for each branch below, its spill record; nothing with the layer off,
-    //  zero/gemm/layer.h)
-    if (cur_T_ == 1) {
-      const GemmRouteScope rs(*this, gemm::Route::Gemv);  // (the CPU's share, host_cpu_gemv, builds no kernel)
-      // rows per sub-group: enough sub-groups for small N; very tall matrices (an lm_head of short rows) do better
-      // with more sub-groups again (gemv1_rows)
-      if (act32 && host_cpu_gemv(w, Mp, C, c_off, a)) {  // (a matrix in host memory, ARC_HOST_CPU=1: zero/xe2)
-        rd_bytes += raw_bytes(w);
-        if (profile) {  // (the CPU's time in the profile, a row of its own: "gemm_up (CPU)")
-          const std::string n = std::string(name) + " (CPU)";
-          prof_ms[n] += hcpu_last_ms_;
-          prof_n[n]++;
-        }
-        return;
-      }
-      const int fz = q2_fuse_ ? 1 : 0;
-      if (!w.g1k[fz]) {
-        bool vk = false;
-        w.g1rows = gemv1_rows(w, vk);
-        w.g1vk = vk;
-        // (ARC_GV_PROBE=1 / 2: a measurement, not for use, the output is wrong. 1: gemv reads the weights and skips the
-        //  decode (bandwidth of the access pattern); 2: it decodes the row's first superblocks again and again, no
-        //  streaming (the decode's own speed). Compare the `gemm_gate / up / down` rows of --prof-gen. Every type on the
-        //  gemv path, not the output head; gemv_v's types (IQ3_XXS, IQ4_XS, IQ2, Q6_K) run as usual. Probe 1's
-        //  stand-in reads (stride 8 words across lanes) cost local-memory bank conflicts of their own: an upper bound)
-        static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;
-        const std::string probe_def = gv_probe && !vk && &w != &lm_head_ ? " -DGV_PROBE=" + std::to_string(gv_probe) : std::string();
-        // (ARC_GEMV_SPLITK: S sub-groups share a row group of G rows; not the fused two-pass GEMV, tiled IQ3_S, the
-        //  output head, the probes or ARC_GEMV_DEEP's ring, whose prefetch assumes the unsplit order of steps)
-        int grows = w.g1rows, split = 1;
-        if (!fz && !w.iq3t && probe_def.empty() && &w != &lm_head_ && xe2_gemv_pf().find("GEMV_DEEP") == std::string::npos &&
-            !gemv_splitk(w, grows, split))
-          grows = w.g1rows, split = 1;
-        if (!fz) w.g1srows = grows, w.g1split = split;
-        const std::string split_def = split > 1 ? " -DSPLITK=" + std::to_string(split) : std::string();
-        // (the output head's argmax in its own launch, -DHEAD_AMAX: engine_compact.h head_argmax)
-        if (&w == &lm_head_ && !fz) am_head_ = split == 1 && amax_wanted();
-        const std::string am_def = &w == &lm_head_ && !fz && am_head_ ? " -DHEAD_AMAX=" + std::to_string(amax_vocab()) : std::string();
-        w.g1k[fz] = kernel("decode", xe2_gemv_grf() + "-DQT=" + std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) +
-                                         head_defs(w) + am_def + probe_def + split_def + (q2_fuse_ ? " -DQ2F" + q2_defs_ : std::string()) +
-                                         (vk ? std::string() : xe2_gemv_pf()) + iq3t_def(w) + xe2_gv_sgn(),
-                           vk ? "gemv_v" : "gemv");
-      }
-      const bool vk = w.g1vk;
-      const int grows = fz ? w.g1rows : w.g1srows, split = fz ? 1 : w.g1split;
-      int N = w.N, K = w.K, M = Mp;
-      rd_bytes += raw_bytes(w);
-      if (q2_fuse_ && a > 1) throw std::logic_error(std::string("fused two-pass GEMV with an epilogue: ") + name);
-      cl_kernel k = w.g1k[fz];
-      q2_fused_ = q2_fuse_;
-      // (a matrix in host memory, plan_tight: the GEMV in pieces of whole rows, each reading at most ARC_HOST_GEMV_MB
-      //  (default 4) of host memory, so no launch reads over PCIe for long. #99, an Arc A380's 4B at a 131K context,
-      //  0.43 GiB of the weights in host memory: a GPU hang at the first generated token, the last launch gemv_v. Each
-      //  piece is the same kernel on a view of its rows, so every row's sum is the one of the whole launch, bit for bit.
-      //  Not the fused two-pass GEMV (its stores), a split-K launch or gemv_gu's gate + up (it leaves host weights to
-      //  this path); ARC_HOST_GEMV_MB=0: one launch as before.
-      //  Discrete cards only: an iGPU's host memory is its own DRAM, no PCIe, and the pieces cost launches there (the
-      //  laptop's 4B with 1.2 GiB forced into host memory, ARC_HOST_WEIGHTS_GB: 53.1 -> 56.7 ms a token, logits equal).
-      //  Decided for this engine's GPU at each launch, not once a process: a layer split over an iGPU and a card, or a
-      //  second model on another GPU, kept the first GPU's choice (the Researcher's review)
-      const double host_mb = host_gemv_mb();
-      const size_t row_bytes = (size_t)(K / 256) * raw_padded_sb_bytes(w.type);
-      if (w.host && !fz && split == 1 && host_mb > 0 && row_bytes > 0 && (double)row_bytes * N > host_mb * 1048576.0) {
-        int rp = (int)std::max(1.0, host_mb * 1048576.0 / (double)row_bytes);
-        rp = std::max(grows, rp / grows * grows);  // (whole row groups: each piece starts a sub-group's rows)
-        for (int r0 = 0; r0 < N; r0 += rp) {
-          int n = std::min(rp, N - r0), co = c_off + r0;
-          set_args(k, 0, from(w.raw, (size_t)r0 * row_bytes), n, K, tabs_, aq_, asc_, absum_, M, C, co, a);
-          if (&w == &lm_head_ && !fz) amax_args(k);  // (the pieces' rows by c_off: one slot over all of them)
-          const size_t sgp = (size_t)(n + grows - 1) / grows, lp = vk ? 256 : xe2_gemv_wg(sgp);
-          size_t gp = (sgp * 16 + lp - 1) / lp * lp;
-          launch_bytes(gemv_bytes((uint64_t)row_bytes * n, K, n, 1, a));
-          run(name, k, 1, &gp, &lp);
-        }
-        if (&w == &lm_head_ && !fz) amax_done();
-        return;
-      }
-      set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a);
-      if (&w == &lm_head_ && !fz) amax_args(k);
-      // (gemv_v stages its tables with the first 64 items of a work-group: it keeps 256)
-      const size_t sgs = (size_t)(N + grows - 1) / grows * split, l1 = vk || split > 1 ? 256 : xe2_gemv_wg(sgs);  // (S sub-groups of a row group in one work-group)
-      size_t g1 = (sgs * 16 + l1 - 1) / l1 * l1;
-      // (ARC_PROF_GVTYPE=1, profiling: each one-token GEMV's row of --prof-gen split by weight type, "gemm_gate Q4_K")
-      static const bool by_type = getenv("ARC_PROF_GVTYPE") && atoi(getenv("ARC_PROF_GVTYPE")) != 0;
-      // (the two-pass GEMV, -DQ2F: the same weights once, both passes' activations and outputs)
-      launch_bytes(gemv_bytes(raw_bytes(w), K, N, fz ? 2 : 1, a));
-      if (by_type && profile) {
-        const std::string nm = std::string(name) + " " + ggml_type_name(w.type);
-        run(nm.c_str(), k, 1, &g1, &l1);
-      } else {
-        run(name, k, 1, &g1, &l1);
-      }
-      if (&w == &lm_head_ && !fz) amax_done();
-      return;
-    }
-    if (cur_T_ > 1 && cur_T_ <= 8) {
-      const GemmRouteScope rs(*this, gemm::Route::GemvMt);
-      // small batch (e.g. speculative verification): read each weight once for all tokens
-      // token-outer kernels (each token's activations loaded once for all of a sub-group's rows, no per-token
-      // branches; bit-identical to the earlier row-outer ones), built for exactly T tokens with 256 registers.
-      // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now
-      // gemv_mt_v) 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
-      const int tb = cur_T_;
-      // (Qwen3-ASR's Q8_0 in two-pass mode, 2-4 rows (batched parts): gemv_mt_v, both passes over one read of the
-      //  weights (gemv_mt has no -DQ2F: two launches, every matrix read twice))
-      // (tiled IQ3_S, ARC_IQ3S_TILE: gemv_mt with the IQ3T decode; gemv_mt_v reads one superblock a lane)
-      const bool vk = gemv_v_ok(w) || (w.type == GGML_IQ3_S && !w.iq3t) || (hp.qwen3 && w.type == GGML_Q8_0 && q2_fuse_ && a <= 1);
-      int gr = vk ? gemv_v_rows(w) : w.N <= 4096 ? 1 : w.N <= 8192 ? 2 : 4;
-      // Below 6 tokens (MTP verification of prose: 2-3 rows) 4 rows per sub-group for the codebook types and for long
-      // rows (K >= 8192, the FFN down projection), Q4_K / IQ4_XS short rows 2: 27B, bench/gemv_bench, 3 tokens: gate
-      // IQ3_XXS 57.8 -> 64.7 GB/s, down Q4_K 57.5 -> 70.6; Indonesian prose with MTP 6.95 -> 7.2 tok/s. With 6-8
-      // tokens the earlier rule stays: there 4 for the down projection and 2 for gate / up were faster only in
-      // bench/gemv_bench (code with 7 drafts or DFlash2 2 % slower in the model). Bit-identical either way.
-      {
-        const bool cb = vk && w.type != GGML_IQ4_XS;
-        if (w.type == GGML_Q6_K) gr = 1;
-        else if (cur_T_ < 6 && (vk || w.type == GGML_Q4_K)) gr = w.K >= 8192 || cb ? 4 : 2;
-        else gr = w.type == GGML_IQ3_S ? 2 : vk ? (w.N >= 8192 ? 4 : 2) : std::min(gr, 2);
-      }
-      // (two-pass mode, 2-4 tokens: gemv_mt_v with the residuals as TB further slots, -DQ2F, both passes in one launch)
-      const bool fuse = q2_fuse_ && vk && a <= 1;
-      gr = xe2_gemv_mt_rows(w, cur_T_, gr, fuse);  // (discrete cards: by the GPU's thread count, zero/xe2/engine_xe2.h)
-      cl_kernel k = kernel("decode", xe2_gemv_mt_grf() + "-DQT=" +
-                                         std::to_string(w.type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
-                                         std::to_string(fuse ? 2 * tb : tb) + head_defs(w) +
-                                         (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + xe2_gv_sgn(),
-                           vk ? "gemv_mt_v" : "gemv_mt");
-      q2_fused_ = fuse;
-      int N = w.N, K = w.K, M = Mp, T = cur_T_;
-      rd_bytes += raw_bytes(w);
-      set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
-      size_t g1 = ((size_t)(N + gr - 1) / gr * 16 + 255) / 256 * 256, l1 = 256;
-      launch_bytes(gemv_bytes(raw_bytes(w), K, N, fuse ? 2 * T : T, a));
-      run(name, k, 1, &g1, &l1);
-      return;
+    const gemm::Plan p = plan_dense(w, Mp);
+    gemm_check_plan(gemm::OpKind::Dense, p, name, &w);  // (the layer on: its catalog entry, ARC_GEMM_PLAN's line)
+    switch (p.route) {
+      case gemm::Route::Gemv: return mm_gemv(name, w, Mp, C, c_off, acc, act32);
+      case gemm::Route::GemvMt: return mm_gemv_mt(name, w, Mp, C, ldc, c_off, acc);
+      default: break;
     }
     // (the GEMM kernels write C a sub-group's 16 floats at a time with block writes, which need 16-byte aligned
     //  addresses: a row stride or column offset that is not a multiple of 4 floats would write wrong places without
@@ -2058,12 +1932,156 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     if (ldc % 4 || c_off % 4)
       throw std::runtime_error(std::string("gemm ") + name + ": row stride " + std::to_string(ldc) + " / column offset " +
                                std::to_string(c_off) + " not a multiple of 4 floats (16-byte block writes)");
-    // (ARC_H8=1, zero/engine_h8.h; the 140T preset: H8 only where it takes the GEMM, p140_take)
-    const bool pt = p140_take(w, Mp);
-    if (h8_takes(w, Mp)) {  // (the same test as layer_ffn's, engine_h8.h)
+    if (p.route == gemm::Route::H8) {  // (ARC_H8=1, zero/engine_h8.h; h8_takes, the same test as layer_ffn's)
       const GemmRouteScope rs(*this, gemm::Route::H8);
-      return h8_matmul(name, w, Mp, C, ldc, c_off, a, act32);
+      return h8_matmul(name, w, Mp, C, ldc, c_off, acc, act32);
     }
+    mm_tile(name, w, Mp, C, ldc, c_off, acc, act32);
+  }
+  // the one-token GEMV (gemv / gemv_v; a matrix in host memory: the CPU's share or the GEMV in pieces)
+  void mm_gemv(const char* name, const GpuWeight& w, int Mp, cl_mem C, int c_off, int acc, bool act32) {
+    int a = acc;
+    const GemmRouteScope rs(*this, gemm::Route::Gemv);  // (the CPU's share, host_cpu_gemv, builds no kernel)
+    // rows per sub-group: enough sub-groups for small N; very tall matrices (an lm_head of short rows) do better
+    // with more sub-groups again (gemv1_rows)
+    if (act32 && host_cpu_gemv(w, Mp, C, c_off, a)) {  // (a matrix in host memory, ARC_HOST_CPU=1: zero/xe2)
+      rd_bytes += raw_bytes(w);
+      if (profile) {  // (the CPU's time in the profile, a row of its own: "gemm_up (CPU)")
+        const std::string n = std::string(name) + " (CPU)";
+        prof_ms[n] += hcpu_last_ms_;
+        prof_n[n]++;
+      }
+      return;
+    }
+    const int fz = q2_fuse_ ? 1 : 0;
+    if (!w.g1k[fz]) {
+      bool vk = false;
+      w.g1rows = gemv1_rows(w, vk);
+      w.g1vk = vk;
+      // (ARC_GV_PROBE=1 / 2: a measurement, not for use, the output is wrong. 1: gemv reads the weights and skips the
+      //  decode (bandwidth of the access pattern); 2: it decodes the row's first superblocks again and again, no
+      //  streaming (the decode's own speed). Compare the `gemm_gate / up / down` rows of --prof-gen. Every type on the
+      //  gemv path, not the output head; gemv_v's types (IQ3_XXS, IQ4_XS, IQ2, Q6_K) run as usual. Probe 1's
+      //  stand-in reads (stride 8 words across lanes) cost local-memory bank conflicts of their own: an upper bound)
+      static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;
+      const std::string probe_def = gv_probe && !vk && &w != &lm_head_ ? " -DGV_PROBE=" + std::to_string(gv_probe) : std::string();
+      // (ARC_GEMV_SPLITK: S sub-groups share a row group of G rows; not the fused two-pass GEMV, tiled IQ3_S, the
+      //  output head, the probes or ARC_GEMV_DEEP's ring, whose prefetch assumes the unsplit order of steps)
+      int grows = w.g1rows, split = 1;
+      if (!fz && !w.iq3t && probe_def.empty() && &w != &lm_head_ && xe2_gemv_pf().find("GEMV_DEEP") == std::string::npos &&
+          !gemv_splitk(w, grows, split))
+        grows = w.g1rows, split = 1;
+      if (!fz) w.g1srows = grows, w.g1split = split;
+      const std::string split_def = split > 1 ? " -DSPLITK=" + std::to_string(split) : std::string();
+      // (the output head's argmax in its own launch, -DHEAD_AMAX: engine_compact.h head_argmax)
+      if (&w == &lm_head_ && !fz) am_head_ = split == 1 && amax_wanted();
+      const std::string am_def = &w == &lm_head_ && !fz && am_head_ ? " -DHEAD_AMAX=" + std::to_string(amax_vocab()) : std::string();
+      w.g1k[fz] = kernel("decode", xe2_gemv_grf() + "-DQT=" + std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) +
+                                       head_defs(w) + am_def + probe_def + split_def + (q2_fuse_ ? " -DQ2F" + q2_defs_ : std::string()) +
+                                       (vk ? std::string() : xe2_gemv_pf()) + iq3t_def(w) + xe2_gv_sgn(),
+                         vk ? "gemv_v" : "gemv");
+    }
+    const bool vk = w.g1vk;
+    const int grows = fz ? w.g1rows : w.g1srows, split = fz ? 1 : w.g1split;
+    int N = w.N, K = w.K, M = Mp;
+    rd_bytes += raw_bytes(w);
+    if (q2_fuse_ && a > 1) throw std::logic_error(std::string("fused two-pass GEMV with an epilogue: ") + name);
+    cl_kernel k = w.g1k[fz];
+    q2_fused_ = q2_fuse_;
+    // (a matrix in host memory, plan_tight: the GEMV in pieces of whole rows, each reading at most ARC_HOST_GEMV_MB
+    //  (default 4) of host memory, so no launch reads over PCIe for long. #99, an Arc A380's 4B at a 131K context,
+    //  0.43 GiB of the weights in host memory: a GPU hang at the first generated token, the last launch gemv_v. Each
+    //  piece is the same kernel on a view of its rows, so every row's sum is the one of the whole launch, bit for bit.
+    //  Not the fused two-pass GEMV (its stores), a split-K launch or gemv_gu's gate + up (it leaves host weights to
+    //  this path); ARC_HOST_GEMV_MB=0: one launch as before.
+    //  Discrete cards only: an iGPU's host memory is its own DRAM, no PCIe, and the pieces cost launches there (the
+    //  laptop's 4B with 1.2 GiB forced into host memory, ARC_HOST_WEIGHTS_GB: 53.1 -> 56.7 ms a token, logits equal).
+    //  Decided for this engine's GPU at each launch, not once a process: a layer split over an iGPU and a card, or a
+    //  second model on another GPU, kept the first GPU's choice (the Researcher's review)
+    const double host_mb = host_gemv_mb();
+    const size_t row_bytes = (size_t)(K / 256) * raw_padded_sb_bytes(w.type);
+    if (w.host && !fz && split == 1 && host_mb > 0 && row_bytes > 0 && (double)row_bytes * N > host_mb * 1048576.0) {
+      int rp = (int)std::max(1.0, host_mb * 1048576.0 / (double)row_bytes);
+      rp = std::max(grows, rp / grows * grows);  // (whole row groups: each piece starts a sub-group's rows)
+      for (int r0 = 0; r0 < N; r0 += rp) {
+        int n = std::min(rp, N - r0), co = c_off + r0;
+        set_args(k, 0, from(w.raw, (size_t)r0 * row_bytes), n, K, tabs_, aq_, asc_, absum_, M, C, co, a);
+        if (&w == &lm_head_ && !fz) amax_args(k);  // (the pieces' rows by c_off: one slot over all of them)
+        const size_t sgp = (size_t)(n + grows - 1) / grows, lp = vk ? 256 : xe2_gemv_wg(sgp);
+        size_t gp = (sgp * 16 + lp - 1) / lp * lp;
+        launch_bytes(gemv_bytes((uint64_t)row_bytes * n, K, n, 1, a));
+        run(name, k, 1, &gp, &lp);
+      }
+      if (&w == &lm_head_ && !fz) amax_done();
+      return;
+    }
+    set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a);
+    if (&w == &lm_head_ && !fz) amax_args(k);
+    // (gemv_v stages its tables with the first 64 items of a work-group: it keeps 256)
+    const size_t sgs = (size_t)(N + grows - 1) / grows * split, l1 = vk || split > 1 ? 256 : xe2_gemv_wg(sgs);  // (S sub-groups of a row group in one work-group)
+    size_t g1 = (sgs * 16 + l1 - 1) / l1 * l1;
+    // (ARC_PROF_GVTYPE=1, profiling: each one-token GEMV's row of --prof-gen split by weight type, "gemm_gate Q4_K")
+    static const bool by_type = getenv("ARC_PROF_GVTYPE") && atoi(getenv("ARC_PROF_GVTYPE")) != 0;
+    // (the two-pass GEMV, -DQ2F: the same weights once, both passes' activations and outputs)
+    launch_bytes(gemv_bytes(raw_bytes(w), K, N, fz ? 2 : 1, a));
+    if (by_type && profile) {
+      const std::string nm = std::string(name) + " " + ggml_type_name(w.type);
+      run(nm.c_str(), k, 1, &g1, &l1);
+    } else {
+      run(name, k, 1, &g1, &l1);
+    }
+    if (&w == &lm_head_ && !fz) amax_done();
+    return;
+  }
+  // the 2-8 row GEMV (gemv_mt / gemv_mt_v: each weight read once for every row)
+  void mm_gemv_mt(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc) {
+    int a = acc;
+    const GemmRouteScope rs(*this, gemm::Route::GemvMt);
+    // small batch (e.g. speculative verification): read each weight once for all tokens
+    // token-outer kernels (each token's activations loaded once for all of a sub-group's rows, no per-token
+    // branches; bit-identical to the earlier row-outer ones), built for exactly T tokens with 256 registers.
+    // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now
+    // gemv_mt_v) 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
+    const int tb = cur_T_;
+    // (Qwen3-ASR's Q8_0 in two-pass mode, 2-4 rows (batched parts): gemv_mt_v, both passes over one read of the
+    //  weights (gemv_mt has no -DQ2F: two launches, every matrix read twice))
+    // (tiled IQ3_S, ARC_IQ3S_TILE: gemv_mt with the IQ3T decode; gemv_mt_v reads one superblock a lane)
+    const bool vk = gemv_v_ok(w) || (w.type == GGML_IQ3_S && !w.iq3t) || (hp.qwen3 && w.type == GGML_Q8_0 && q2_fuse_ && a <= 1);
+    int gr = vk ? gemv_v_rows(w) : w.N <= 4096 ? 1 : w.N <= 8192 ? 2 : 4;
+    // Below 6 tokens (MTP verification of prose: 2-3 rows) 4 rows per sub-group for the codebook types and for long
+    // rows (K >= 8192, the FFN down projection), Q4_K / IQ4_XS short rows 2: 27B, bench/gemv_bench, 3 tokens: gate
+    // IQ3_XXS 57.8 -> 64.7 GB/s, down Q4_K 57.5 -> 70.6; Indonesian prose with MTP 6.95 -> 7.2 tok/s. With 6-8
+    // tokens the earlier rule stays: there 4 for the down projection and 2 for gate / up were faster only in
+    // bench/gemv_bench (code with 7 drafts or DFlash2 2 % slower in the model). Bit-identical either way.
+    {
+      const bool cb = vk && w.type != GGML_IQ4_XS;
+      if (w.type == GGML_Q6_K) gr = 1;
+      else if (cur_T_ < 6 && (vk || w.type == GGML_Q4_K)) gr = w.K >= 8192 || cb ? 4 : 2;
+      else gr = w.type == GGML_IQ3_S ? 2 : vk ? (w.N >= 8192 ? 4 : 2) : std::min(gr, 2);
+    }
+    // (two-pass mode, 2-4 tokens: gemv_mt_v with the residuals as TB further slots, -DQ2F, both passes in one launch)
+    const bool fuse = q2_fuse_ && vk && a <= 1;
+    gr = xe2_gemv_mt_rows(w, cur_T_, gr, fuse);  // (discrete cards: by the GPU's thread count, zero/xe2/engine_xe2.h)
+    cl_kernel k = kernel("decode", xe2_gemv_mt_grf() + "-DQT=" +
+                                       std::to_string(w.type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
+                                       std::to_string(fuse ? 2 * tb : tb) + head_defs(w) +
+                                       (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + xe2_gv_sgn(),
+                         vk ? "gemv_mt_v" : "gemv_mt");
+    q2_fused_ = fuse;
+    int N = w.N, K = w.K, M = Mp, T = cur_T_;
+    rd_bytes += raw_bytes(w);
+    set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, T, C, ldc, c_off, a);
+    size_t g1 = ((size_t)(N + gr - 1) / gr * 16 + 255) / 256 * 256, l1 = 256;
+    launch_bytes(gemv_bytes(raw_bytes(w), K, N, fuse ? 2 * T : T, a));
+    run(name, k, 1, &g1, &l1);
+    return;
+  }
+  // a prompt chunk's GEMM on the weight's W8 form (gemm.cl, gemm_x8.cl; gemm_x16.cl where x16_ takes it), the form
+  // decoded into the role's staging buffers unless resident
+  void mm_tile(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
+    int a = acc;
+    // (the 140T preset: XMX with 32 tokens where it takes the GEMM, p140_take)
+    const bool pt = p140_take(w, Mp);
     const GemmRouteScope rs(*this, gemm::Route::Tile);  // (its W8 form's decode too; X16 below in a scope of its own)
     cl_mem wq = w.wq, wh = w.wh;
     if (!wq) {

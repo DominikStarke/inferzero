@@ -8,108 +8,126 @@
 
 namespace gemm {
 
+// (Phase 2's first part: each entry's selector, the product kinds and shape classes it serves (design 3.5's
+//  "selector"). The planner's pick must find an entry of its route whose selector covers the product, or the layer
+//  says so once (gemm_check_plan, zero/gemm/layer.h). The weight types and the restrictions come with the per-kind
+//  strategies)
 struct Entry {
   Route route;
   const char* kernels;  // the kernel files and kernels the route builds on this kind
+  uint32_t ops;         // the product kinds it serves (OpKind bits, op_bit)
+  uint32_t shapes;      // the shape classes it serves (Shape bits)
 };
+inline constexpr uint32_t op_bit(OpKind k) { return 1u << (int)k; }
 struct Catalog {
   Kind kind;
   const Entry* entries;
   int n;
-  bool has(Route r) const {
+  bool has(Route r) const { return find(r) != nullptr; }
+  // the entry of route r, or (with op / shape) the one of route r whose selector covers that product; null: none
+  const Entry* find(Route r) const {
     for (int i = 0; i < n; ++i)
-      if (entries[i].route == r) return true;
-    return false;
+      if (entries[i].route == r) return &entries[i];
+    return nullptr;
+  }
+  const Entry* find(Route r, OpKind op, Shape s) const {
+    for (int i = 0; i < n; ++i)
+      if (entries[i].route == r && (entries[i].ops & op_bit(op)) && (entries[i].shapes & s)) return &entries[i];
+    return nullptr;
   }
 };
+constexpr uint32_t kDense = op_bit(OpKind::Dense), kGateUp = op_bit(OpKind::GateUp), kExperts = op_bit(OpKind::Experts),
+                   kF32 = op_bit(OpKind::F32), kF16 = op_bit(OpKind::F16);
 
-// (the routes every kind has: the GEMVs, the DP4a forms, the experts' kernels without XMX, the CPU's and the f32 ones)
+// (the routes every kind has: the GEMVs, the DP4a forms, the experts' kernels without XMX, the CPU's and the f32 ones.
+//  ExpertSmall / ExpertTile / ExpertCpu serve every shape class: layer_moe's own rules choose between them per chunk
+//  (step 2 of the migration moves them into the planner). F32 and VitF16 likewise: one route over every row count)
 #define GEMM_COMMON_ENTRIES                                                                                            \
-  {Route::HostCpuGemv, "the CPU (zero/xe2/engine_hostcpu.h)"},                                                         \
-  {Route::Gemv, "decode.cl gemv, gemv_v"},                                                                             \
-  {Route::GemvGu, "decode.cl gemv / gemv_v -DGU2"},                                                                    \
-  {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v"},                                                                     \
-  {Route::ExpertSmall, "decode_moe.cl moe_gateup_q, moe_down_q"},                                                      \
-  {Route::ExpertTile, "moe.cl moe_gateup, moe_down (GSQ experts)"},                                                    \
-  {Route::ExpertCpu, "the CPU (zero/xe2/engine_xcpu.h)"},                                                              \
-  {Route::F32, "decode.cl gemv_bf16, gemv_f32; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32"},                   \
-  {Route::VitF16, "ops_vit.cl vit_gemm_f16"}
+  {Route::HostCpuGemv, "the CPU (zero/xe2/engine_hostcpu.h)", kDense, T1},                                             \
+  {Route::Gemv, "decode.cl gemv, gemv_v", kDense, T1},                                                                 \
+  {Route::GemvGu, "decode.cl gemv / gemv_v -DGU2", kGateUp, T1},                                                       \
+  {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v", kDense, T2_8},                                                       \
+  {Route::ExpertSmall, "decode_moe.cl moe_gateup_q, moe_down_q", kExperts, TAny},                                      \
+  {Route::ExpertTile, "moe.cl moe_gateup, moe_down (GSQ experts)", kExperts, TAny},                                    \
+  {Route::ExpertCpu, "the CPU (zero/xe2/engine_xcpu.h)", kExperts, TAny},                                              \
+  {Route::F32, "decode.cl gemv_bf16, gemv_f32; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32", kF32, TAny},       \
+  {Route::VitF16, "ops_vit.cl vit_gemm_f16", kF16, TAny}
 
 // ---- Xe-LP: Iris Xe / UHD (no XMX, no 256-register mode)
 inline const Entry kXeLP[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm.cl QTYPE 110 / 111 (DP4a)"},
-    {Route::Tile, "gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (DP4a)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm.cl QTYPE 110 / 111 (DP4a)", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (DP4a)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe-LPG: Meteor Lake, Arrow Lake-S / U without XMX (the laptop's 125H)
 inline const Entry kXeLPG[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm.cl QTYPE 110 / 111 (DP4a)"},
-    {Route::Tile, "gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (DP4a)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm.cl QTYPE 110 / 111 (DP4a)", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (DP4a)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe-LPG+: Arrow Lake-H's Arc 140T (8-lane XMX)
 inline const Entry kXeLPGPlus[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw8.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw8.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm_x8.cl gemm_x8; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm_x8.cl / gemm.cl -DMOE_TILES"},
+    {Route::H8, "gemm_xw8.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw8.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm_x8.cl gemm_x8; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm_x8.cl / gemm.cl -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe2-LPG: Lunar Lake's Arc 140V (16-lane XMX)
 inline const Entry kXe2LPG[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe3-LPG: Panther Lake's Arc B390 (16-lane XMX)
 inline const Entry kXe3LPG[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe-HPG: Alchemist (8-lane XMX)
 inline const Entry kXeHPG[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw8.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw8.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm_x8.cl gemm_x8; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm_x8.cl / gemm.cl -DMOE_TILES"},
+    {Route::H8, "gemm_xw8.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw8.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm_x8.cl gemm_x8; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm_x8.cl / gemm.cl -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe2-HPG: Battlemage (16-lane XMX)
 inline const Entry kXe2HPG[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 // ---- Xe-HPC: Data Center GPU Max (16-lane XMX; presets only, zero/xe2/engine_xe2.h xehpc_on)
 inline const Entry kXeHPC[] = {
     GEMM_COMMON_ENTRIES,
-    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111"},
-    {Route::XwGu, "gemm_xw.cl -DXW_GU"},
-    {Route::X16, "gemm_x16.cl"},
-    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)"},
-    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)"},
-    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES"},
+    {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},
+    {Route::XwGu, "gemm_xw.cl -DXW_GU", kGateUp, TChunk},
+    {Route::X16, "gemm_x16.cl", kDense, TChunk},
+    {Route::Tile, "gemm.cl gemm -DXMX; gemm.cl gemm (DP4a)", kDense, TChunk},
+    {Route::ExpertRg, "moe.cl moe_rg (+ RG_XMX)", kExperts, TAny},
+    {Route::ExpertGemm, "decode.cl decode_w8_*; gemm.cl gemm -DMOE_TILES", kExperts, TAny},
 };
 #undef GEMM_COMMON_ENTRIES
 

@@ -64,6 +64,30 @@ inline const char* route_name(Route r) {
   }
 }
 
+// The shape classes (design 3.5): the rows a product runs over, one bit each, so a catalog entry lists the classes it
+// serves. One token; 2-8 rows (drafts' verification, batched slots); a short prompt chunk; a long one
+enum Shape : uint32_t { T1 = 1, T2_8 = 2, T9_255 = 4, T256 = 8, TChunk = T9_255 | T256, TAny = 15 };
+inline Shape shape_of(int T) { return T <= 1 ? T1 : T <= 8 ? T2_8 : T < 256 ? T9_255 : T256; }
+inline const char* shape_name(Shape s) {
+  switch (s) {
+    case T1: return "1";
+    case T2_8: return "2-8";
+    case T9_255: return "9-255";
+    case T256: return ">=256";
+    default: return "?";
+  }
+}
+
+// The planner's pick for one product (design 3.5; Phase 2's first part): the route, the shape class it was chosen
+// for, and why. Phase 2 starts with the pick today's code makes (Engine::plan_dense, zero/gemm/layer.h), so the
+// results stay bit for bit. The route's parameters (rows per sub-group, split-K, the register file, the work-group)
+// move into the plan with the per-kind catalog entries that follow
+struct Plan {
+  Route route = Route::None;
+  Shape shape = T1;
+  const char* why = "";
+};
+
 // One product (design 3.1). Phase 1 carries what today's calls take; the fields Phase 2's planner needs (batching,
 // epilogue kinds, exactness) are added as the routes move
 struct GemmOp {
