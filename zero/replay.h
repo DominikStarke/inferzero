@@ -313,6 +313,13 @@ inline bool rp_new_seg(Dev& d, RpStep& s) {
 // the step leaves the replay: what it had taken of the current segment goes to the immediate list now (recording:
 // the list as recorded so far; replaying: each command with its own arguments, then every kernel's current arguments
 // and group size set back), the rest of the step as without ARC_REPLAY, the recording dropped at the step's end.
+// (ARC_REPLAY_WHY=1, a diagnostic, 2026-12-04: each step that does not match its recording says where: the step's
+//  key, the segment and the launch in it, and what differed (the kernel launched against the one recorded, more or
+//  fewer launches or segments). For finding what changes between steps on a model's path; nothing else changes)
+inline void rp_why_say(int key, size_t seg, size_t cmd, const std::string& what) {
+  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
+  if (on) zlog::eprintf("inferzero: ARC_REPLAY_WHY: step %d, segment %zu, launch %zu: %s\n", key, seg, cmd, what.c_str());
+}
 // (broken first, and the taken count cleared: an out-of-memory hook that waits comes back through flush, which then
 //  finds nothing of the step's to append)
 inline void rp_break(Dev& d, RpWhy why) {
@@ -376,11 +383,30 @@ inline bool rp_launch(Dev& d, ZKernel* k, const ze_group_count_t& gc, const uint
     return true;
   }
   if (mem_gen.load(std::memory_order_relaxed) != s.gen) { rp_break(d, RpMemGen); return false; }
-  if (r.seg >= s.segs.size() || r.cmd >= s.segs[r.seg].cmds.size()) { rp_break(d, RpKernel); return false; }
+  if (r.seg >= s.segs.size() || r.cmd >= s.segs[r.seg].cmds.size()) {
+    rp_why_say(r.key.load(), r.seg, r.cmd,
+               (r.seg >= s.segs.size() ? "a segment more than the " + std::to_string(s.segs.size()) + " recorded"
+                                       : "a launch more than the " + std::to_string(s.segs[r.seg].cmds.size()) +
+                                             " recorded in the segment") +
+                   ": " + k->name + " [" + k->opts + "]");
+    rp_break(d, RpKernel);
+    return false;
+  }
   RpCmd& c = s.segs[r.seg].cmds[r.cmd];
-  if (c.k != k || (int)c.args.size() != k->rp_nargs) { rp_break(d, RpKernel); return false; }
+  if (c.k != k || (int)c.args.size() != k->rp_nargs) {
+    rp_why_say(r.key.load(), r.seg, r.cmd,
+               c.k != k ? k->name + " [" + k->opts + "] where " + c.k->name + " [" + c.k->opts + "] was recorded"
+                        : k->name + ": " + std::to_string(k->rp_nargs) + " arguments, " + std::to_string(c.args.size()) +
+                              " recorded");
+    rp_break(d, RpKernel);
+    return false;
+  }
   for (size_t i = 0; i < c.args.size(); ++i)
-    if (c.args[i].sz != k->args[i].sz) { rp_break(d, RpKernel); return false; }
+    if (c.args[i].sz != k->args[i].sz) {
+      rp_why_say(r.key.load(), r.seg, r.cmd, k->name + ": argument " + std::to_string(i) + " of another size");
+      rp_break(d, RpKernel);
+      return false;
+    }
   for (size_t i = 0; i < c.args.size(); ++i) {
     const ZKernel::Arg& now = k->args[i];
     if (memcmp(c.args[i].v, now.v, now.sz) != 0) {
@@ -412,7 +438,13 @@ inline void rp_flush(Dev& d) {
   if (r.rec) {
     ZE_CHECK(batch_fns(false).close(g.l));
   } else {
-    if (r.cmd != g.cmds.size()) { rp_break(d, RpKernel); return; }  // (fewer launches than recorded: those taken one by one)
+    if (r.cmd != g.cmds.size()) {  // (fewer launches than recorded: those taken one by one)
+      rp_why_say(r.key.load(), r.seg, r.cmd,
+                 std::to_string(r.cmd) + " launches where " + std::to_string(g.cmds.size()) + " were recorded; the next recorded: " +
+                     g.cmds[r.cmd].k->name + " [" + g.cmds[r.cmd].k->opts + "]");
+      rp_break(d, RpKernel);
+      return;
+    }
     // (its previous run first; the event reset only after the update went through, so a refused update leaves it
     //  signalled and rp_drop's wait returns: the Researcher's review of ede9772, 1)
     if (g.used) {  // (ARC_LAUNCH_STATS: a wait of its own, under its own cause; its cut is the caller's)
@@ -544,6 +576,8 @@ inline void rp_end() {
   }
   if (!keep) {
     ++rp_n_fall;
+    if (!r.broken && !r.rec)
+      rp_why_say(key, r.seg, 0, std::to_string(r.seg) + " segments where " + std::to_string(s.segs.size()) + " were recorded");
     if (!r.broken) ++rp_n_why[r.rec ? RpMemGen : RpKernel];  // (a recording with a free in it; fewer segments)
   }
   s.complete = keep;

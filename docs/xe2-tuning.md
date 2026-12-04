@@ -1273,6 +1273,12 @@ process with engines on two kinds only the B-series card's replays. Its lines sa
 the switch was not set. The host waits left inside a step are next
 ([design-step-waits.md](design-step-waits.md)).
 
+**QSA models replay too since 2026-12-04.** Qwen4 and Flash Next fell back on every recording: one step in four (a
+QSA block of 4 positions complete) launches `qsa_pool` before `qsa_tail`, and the others don't. On menaechus' B580 that
+was 15 replayed, 9 recorded, 9 fell back (#123). `ARC_REPLAY_WHY=1` named the kernel. Such steps now have a replay key
+of their own (`Engine::replay_key`), and so do steps past the dense range (`qsa_q`). On the laptop, 64 tokens of
+Qwen4 fell back once instead of 9 times, with the logits bit-identical to `ARC_REPLAY=0`.
+
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
 | Model | Prompt / generation, 11.25.01 | Prompt / generation, 12.02.03 |
@@ -1295,6 +1301,7 @@ user's log could not show whether it ran).
 | `ARC_COPY_DRAFT=1` | copy drafting without `--copy-draft`: drafts copied from an earlier place in the context where the last tokens appear (`zero/engine_drafters.h`) |
 | `ARC_COPY_NGRAM=n` / `ARC_COPY_MIN=m` | copy drafting's match length: the last n tokens (default 8) down to m (default 4) |
 | `ARC_QSA_ALWAYS=1` | QSA's sparse attention even where every row sees all its blocks (a test of the sparse path) |
+| `ARC_REPLAY_WHY=1` | replay: a line for each step that does not match its recording, naming the step, the segment, the launch and what differed (the kernel launched against the one recorded, more or fewer launches or segments) (`zero/replay.h`) |
 | `ARC_DBG_PLE=file` | Flash Next: the last row's key, value, streams and gated values written to a file, to compare with `tools/ref_forward REF_DBG_PLE` |
 | `ARC_TEST_DRIVER=x.y.z.w` | the driver-version warning checked as if the driver were that one (a test of the warning) |
 | `ARC_DS_LM=n` | DeepSeek-V4.1: the layer-major segment's length (0: the default) |
