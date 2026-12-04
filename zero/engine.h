@@ -80,6 +80,10 @@ struct Hparams {
   // Qwen3.8 Flash Next (qwen4exp): hyper-connections (hc_n residual streams of n_embd, low rank hc_lr) and the PLE
   // n-gram embedding block at layer ple_layer (docs/flash-next-spec.md)
   bool hc = false;
+  // Qwen4-35B-A3B (qwen4exp too, Flash Next's blocks at the 35B-A3B's shapes; docs/design-qwen4.md): known by its
+  // shapes, 40 layers of 2048 (a fine-tune keeps them; its name may change). The family's code is Flash Next's (hc);
+  // this flag names it and picks its own defaults where they differ
+  bool qwen4 = false;
   int hc_n = 1, hc_lr = 0, ple_layer = -1, ple_dim = 0, ple_ng = 0, ple_per = 0, ple_taps = 0;
   int64_t ple_eos = -1;
   int ple_img = -1;  // (ple.image_token_id, <|image_pad|>: the id of an image's rows in the n-gram hash)

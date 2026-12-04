@@ -1,0 +1,13 @@
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>system
+  You are terse.  <|im_end|>
+<|im_start|>user
+ Hi there 
+<|im_end|>
+<|im_start|>assistant
+<think>The user greets.</think>Hello!<|im_end|>
+<|im_start|>user
+What is 2+2?<|im_end|>
+<|im_start|>assistant
+<think>

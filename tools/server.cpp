@@ -275,8 +275,11 @@ class Server {
   }
   Server(Engine& e, Tokenizer& t, std::string id, std::string webui) : eng_(e), tok_(t), model_id_(std::move(id)), webui_(std::move(webui)) {
     const auto& g = e.gguf();
-    q38_ = g.get_str("tokenizer.chat_template").find("reasoning_effort") != std::string::npos;
-    can_preserve_ = !q38_ && g.get_str("tokenizer.chat_template").find("preserve_thinking") != std::string::npos;
+    // (Qwen4: its own template, src/chat.h render_qwen4; reasoning kept in earlier turns by default, preserve_thinking
+    //  false drops it)
+    q4_ = e.hp.qwen4;
+    q38_ = !q4_ && g.get_str("tokenizer.chat_template").find("reasoning_effort") != std::string::npos;
+    can_preserve_ = q4_ || (!q38_ && g.get_str("tokenizer.chat_template").find("preserve_thinking") != std::string::npos);
     defaults_.temperature = (float)g.get_float("general.sampling.temp", 1.0);
     defaults_.top_p = (float)g.get_float("general.sampling.top_p", 0.95);
     defaults_.top_k = (int)g.get_int("general.sampling.top_k", 20);
@@ -379,7 +382,7 @@ class Server {
     try {
       const Json msgs = defuse_contents(body["messages"]);
       prompt = jinja_ ? jinja_->render(gemma_ ? gemma_history(msgs) : msgs, body["tools"], true, co.enable_thinking)
-                      : chat::render(msgs, body["tools"], co, q38_);
+                      : render_qwen(msgs, body["tools"], co);
     } catch (const std::exception&) {
       return -1;
     }
@@ -464,6 +467,8 @@ class Server {
         Json eff = Json::array();
         if (q38_)
           for (const char* e : {"low", "medium", "xhigh"}) eff.push(e);
+        if (q4_)
+          for (const char* e : {"low", "high", "xhigh"}) eff.push(e);
         r.set("reasoning_effort", eff);
         Json smp = Json::object();
         smp.set("temperature", (double)defaults_.temperature);
@@ -873,6 +878,11 @@ class Server {
   int default_think_budget_ = -1;  // -1 = unlimited
   bool can_preserve_ = false;      // the template has Qwen3.6's preserve_thinking option
   bool default_preserve_ = false;  // --preserve-thinking (requests can override it: chat_template_kwargs)
+  bool q4_ = false;                // Qwen4's template (src/chat.h render_qwen4): preserve_thinking on by default
+  // the prompt text of the Qwen family's templates (not Gemma's or Inkling's)
+  std::string render_qwen(const Json& messages, const Json& tools, const ChatOptions& co) const {
+    return q4_ ? chat::render_qwen4(messages, tools, co) : chat::render(messages, tools, co, q38_);
+  }
  private:
 
   void serve_ui(HttpResponse& rs) {

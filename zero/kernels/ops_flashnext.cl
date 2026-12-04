@@ -756,14 +756,18 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
                      ) {
   __local float xs[HC_RT][1024];
   const int li = get_local_id(0);
+  // (k up to N too: Qwen4's inject logits, rows 256..259, lie past its padded low rank KP = 256; Flash Next's N 336 is
+  //  within its KP 512, so its loop is the same as before)
   for (int r = 0; r < HC_RT; ++r)
-    for (int k = li; k < KP; k += get_local_size(0)) {
+    for (int k = li; k < max(KP, N); k += get_local_size(0)) {
       float v = 0.0f;
       if (k < N)
         for (int q = 0; q < HC_KS; ++q) v += part[((size_t)r * HC_KS + q) * N + k];
       if (get_group_id(0) == 0 && k < N) lo[(size_t)r * N + k] = v;  // (the inject logits for hc_combine)
-      v = k < LR ? v / (float)HC : 0.0f;
-      xs[r][HC_XT(k)] = v / (1.0f + exp(-v));
+      if (k < KP) {
+        v = k < LR ? v / (float)HC : 0.0f;
+        xs[r][HC_XT(k)] = v / (1.0f + exp(-v));
+      }
     }
   barrier(CLK_LOCAL_MEM_FENCE);
   const int i = get_group_id(0) * 16 + get_sub_group_id(), nsb = KP / 256;

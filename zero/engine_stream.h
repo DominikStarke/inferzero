@@ -626,7 +626,12 @@
     // (ARC_FN_RT32=1, a test of 2026-11-22: only this part of precise mode, the router and shared gate in f32 on BF16
     //  rows, the default mode otherwise: whether the int8 router's near-tie choices carry Flash Next's KL on markdown)
     static const bool rt32 = getenv("ARC_FN_RT32") && atoi(getenv("ARC_FN_RT32")) != 0;
-    if ((hp.hc && (fn_precise() || rt32)) || hp.ds41) {  // (BF16 as in the file: v holds exactly those values)
+    // (Qwen4-35B-A3B: an F32 router (and shared gate) in the file, kept as f32 rows: cut to BF16 they would no longer
+    //  be the file's values, and the reference's near-tie expert choices come from those)
+    if (hp.hc && (fn_precise() || rt32) && r.type == GGML_F32) {
+      L.router_bf16 = buf(v.size() * sizeof(float), v.data());
+      L.router_w32 = true;
+    } else if ((hp.hc && (fn_precise() || rt32)) || hp.ds41) {  // (BF16 as in the file: v holds exactly those values)
       std::vector<uint16_t> bf(v.size());
       for (size_t i = 0; i < v.size(); ++i) {
         uint32_t u;

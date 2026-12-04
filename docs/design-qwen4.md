@@ -76,6 +76,61 @@ read 16 rows a token, as Flash Next's is: from the SSD, on the CPU.
 - QSA: one compress ratio for every QSA layer, top_k a multiple of the pool, the incomplete tail always kept.
 - MTP: `eh_proj` takes [embedding norm | hidden norm], as Flash Next's head.
 
+### The rest of `qwen4exp.cpp`, read 2026-12-04 (step 0): every difference from flash-next-spec.md
+
+The whole file (72,477 characters at master after 74e7f446) and the QSA mask rules in `llama-memory-hybrid-idx.cpp`
+`set_input_kpool`. The graph is Flash Next's: no block computes differently. What differs is in the numbers the
+metadata gives, which inferzero already reads from the file:
+
+- **PLE** (`build_ple`, `llm_graph_input_qwen4exp_ple::set_input`):
+  - the conv's dilation is `ple.ngram_size` (3) and its taps `ple.conv_kernel` (4), so the history is 9 tokens, as
+    Flash Next's; `out[c, t] = sum_k w[k, c] x[c, t - (K - 1 - k) * dil]`, then silu;
+  - the gate's scale is 1 / sqrt(n_embd): 2048 here, not 2560;
+  - the n-gram window: a missing predecessor (before the sequence) and everything at or before an EOS read as EOS;
+    the token's own EOS does not cut. The EOS is `ple.eos_token_id` = **248044** (`<|endoftext|>`, the pad token), not
+    the chat EOS 248046;
+  - image rows hash `ple.image_token_id` (248056); a file without that key falls back to the EOS;
+  - an FP8 table may carry `per_layer_token_embd.scale` (F32), applied after the gather. Not in Qwen4's files.
+- **MoE** (`build_layer_ffn`): softmax over all 256 router logits, the top 8, their weights renormalized to sum 1
+  (`norm_w`); `expert_weights_scale` is absent from the file, so nothing more. The shared expert is scaled by
+  sigmoid(`ffn_gate_inp_shexp` · x). As Flash Next.
+- **QSA's own-block rule** (`set_input_kpool`, in order mode): a token at rank r in its sequence sees the
+  floor((r + 1) / 4) complete blocks, its own block among them when it completes it (that block then competes by score
+  like the others; it is not forced in), and the tail: the last (r + 1) % 4 cells, its own cell included, always kept.
+  The top min(n_blocks, 2048 / 4 = 512) blocks by score. inferzero's `qsa_score` (nv = (pos + 1) / QR) and the
+  selection without `QSA_OWN` do the same; `QSA_OWN` is the QSA 27B's rule only.
+- **The attention's q / gate split** (`build_layer_attn`): `attn_q` [2048, 8192] holds, per head, 256 query values then
+  256 gate values (interleaved per head, not two halves); q / k RMS-normed per head, IMRoPE on 64 dims, scale
+  1 / sqrt(256) (no `attention.scale` key), the output times sigmoid(gate). As Flash Next.
+- **Hyper-connections:** the fused `down_inject` product is scaled by 1 / hc before the split, as the separate pair is;
+  the final mixer has no inject rows. As Flash Next.
+- **MTP:** one full-attention QSA layer; `eh_proj` on [enorm(e) | hnorm(h)] per stream, `hnorm` one row per stream;
+  its own head mixer (`nextn.hc_head_*`), the model's output matrix. unsloth's files hold it in the model file
+  (`blk.40`, `nextn_predict_layers` 1); a separate `mtp-*.gguf` is the same block.
+- **Loader only:** the fused tensors (`create_merged`: the fused name, else the pair); `create_tensor_qkv` for the
+  attention layers would also take a fused `attn_qkv`, which no Qwen4 file has.
+
+### unsloth's UD-IQ4_XS, part 1's header (read 2026-12-04, during the download)
+
+41 blocks (40 + the MTP block), 911 tensors in part 1, 912 in all (part 2: the PLE table). Types: experts' gate / up
+IQ4_XS, down Q4_K; `attn_qkv_gate` Q5_K, `ssm_beta_alpha` Q8_0, `ssm_out` Q8_0; `hc_*_down_inject` Q8_0 [8192, 260],
+`hc_*_up` Q6_K; the router F32, `ffn_gate_inp_shexp` F32; `ple_key` / `ple_value` **BF16** (not Q4_K: that is
+ggml-org's file), `ple_conv1d` F16; the indexer BF16; the MTP block Q5_K. The chat template is the one described in
+point 4 above; `general.sampling` temp 1, top_p 0.95, top_k 20.
+
+### What step 0 changed for this
+
+- `src/gguf.h` `split_fused`: a fused tensor is added as the two tensors it holds, views of its rows under the names the
+  loaders read (`attn_qkv` | `attn_gate`, `ssm_beta` | `ssm_alpha`, `hc_*_down` | `hc_*_inject`), kept out of the
+  file's own list so the packer and byte counts see each fused tensor once. Beta-first in the file becomes our
+  alpha / beta stack by name, with no swap of halves to get wrong. `tools/ref_forward.cpp` reads them the same way.
+- `hp.qwen4` (40 layers of 2048), for the names and defaults; everything else was read from the metadata already
+  (PLE head size, conv taps, EOS, QSA).
+- The F32 router kept as f32 rows in precise mode (`gemv_bf16 -DW_F32`), not cut to BF16.
+- The tokenizer's `qwen4` pre: Qwen3.5's split with `ignore_merges`.
+- The chat template (`src/chat.h` `render_qwen4`) and the server's effort words, preserve_thinking and forced
+  `</think>`.
+
 ## 2. How it is built: the shared layer's pilot, with its own bit-for-bit baseline
 
 The plan of 2026-11-30 made the 27B the pilot of Phase 2, because the 27B could be proven bit for bit on the simplest

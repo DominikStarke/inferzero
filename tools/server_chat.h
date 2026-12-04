@@ -115,6 +115,7 @@
     if (body["chat_template_kwargs"]["enable_thinking"].is_bool()) co.enable_thinking = body["chat_template_kwargs"]["enable_thinking"].as_bool();
     const std::string effort = body["reasoning_effort"].str(body["chat_template_kwargs"]["reasoning_effort"].str());
     if (effort == "none" || effort == "minimal" || effort == "off") co.enable_thinking = false;
+    else if (q4_) co.reasoning_effort = effort;  // (Qwen4: render_qwen4 maps the word, high by default)
     else if (effort == "low") co.reasoning_effort = "low";
     else if (effort == "medium") co.reasoning_effort = "medium";
     else if (!effort.empty()) co.reasoning_effort = "xhigh";
@@ -186,7 +187,7 @@
       prompt = raw_prompt ? body["__raw_prompt"].str()
                : ink_     ? inkling::render(messages, tools, ink_effort)
                : jinja_   ? jinja_->render(rmsgs, tools, true, co.enable_thinking)
-                          : chat::render(messages, tools, co, q38_);
+                          : render_qwen(messages, tools, co);
     } catch (const std::exception& e) {
       return rs.send(400, "application/json", err(e.what()).dump());
     }
@@ -670,8 +671,9 @@
       d0.set("content", "");
       rs.sse_event(chunk(id, created, d0, Json()).dump());
     }
+    // (Qwen4: "</think>" alone, as its template writes a closed reasoning: no newlines around it)
     const std::vector<int> close_think = tok_.encode(gemma_ ? "<channel|>" : ink_ ? "<|end_message|><|message_model|><|content_text|>"
-                                                                             : "\n</think>\n\n", true);
+                                                     : q4_ ? "</think>" : "\n</think>\n\n", true);
     bool in_think = co.enable_thinking;
     int think_n = 0;
     std::vector<int> forced;  // tokens to emit instead of sampling (budget-forced end of reasoning)
