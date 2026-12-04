@@ -12,6 +12,7 @@
 #include "npu/npu_rt.h"  // (the NPU experiment, ARC_NPU=1: zero/npu/engine_npu.h)
 #include "../src/gguf.h"
 #include "../src/quants.h"
+#include "../src/igpu_share.h"  // (an integrated GPU's share of the RAM, the arithmetic: Engine::igpu_share)
 #include "xe2/cpu_experts.h"  // (CPU dot products for expert rows in their GGUF blocks, ARC_XCPU: zero/xe2/engine_xcpu.h)
 #include "gemm/catalog.h"  // (the shared GEMM layer's types and per-GPU-kind catalogs, zero/gemm/: Phase 1)
 #include "xram_plan.h"  // (the RAM tier's room and its runtime guard, pure functions: engine_stream.h, tests/test_xram_plan.cpp)
@@ -521,6 +522,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   Engine(const std::string& path, const EngineOptions& o) : opt(o), f_(path), path_(path) {
     plan_dev_ = &zrt::D();  // (this engine's GPU: the caller set zrt::cur to it; ARC_GEMM_PLAN's memory line)
     dev_bytes0_ = (double)plan_dev_->device_bytes.load();  // (what other engines on this GPU hold: w8_part_auto)
+    // (the RAM available before this engine's own allocations, for an iGPU's share on Linux: runz and the tools; the
+    //  server notes it before each model's load, its catalog's plans included, and that figure is kept)
+    if (ram_at_load() == 0) note_ram_available();
     // (a constructor that throws runs no destructor: what init() made on the GPU so far is freed here, or a failed
     //  model switch in the server would keep it until the process ends)
     try {

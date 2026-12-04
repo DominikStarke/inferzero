@@ -101,22 +101,50 @@
   // An integrated GPU's share is system RAM, and on Linux the driver reports nearly all of it: every plan that fills
   // the share left the system almost nothing. tof06's Arc 140T (31 GB of RAM, a 28.51-GiB share) got Inkling at
   // 487,424 tokens with 0.00 GiB left and lost the GPU at its first prompt (ENOMEM, #127). So an iGPU's share counts
-  // at most the RAM less max(4 GiB, 1/8 of it), the floor the host-weight plans keep too (engine_sessions.h). On
-  // Windows the share is about half the RAM and this never binds: the 125H's (31.71 GiB, an 18.34-GiB share) plans
-  // are unchanged. ARC_GPU_MEM_GB lowers it further, never raises it.
+  // at most the RAM less max(4 GiB, 1/8 of it), the floor the host-weight plans keep too (engine_sessions.h).
+  // That alone did not hold where other programs use RAM: the same 140T (30.8 GiB, 8.6 GiB used by services at boot)
+  // got 434K tokens with a 26.80-GiB share and lost the GPU again (VM worker error -12). On Linux the share also
+  // counts at most the RAM available at load less max(2 GiB, 1/16 of the RAM): 22 GiB available there gives 20.0,
+  // under the 20.2 GiB his working --ctx 262144 used (src/igpu_share.h, tests/test_igpu_share.cpp). The available RAM
+  // is read once a load (note_ram_available: the server before each model, runz at the engine's start), so a model
+  // loaded after an unload counts the memory it freed, and every plan of one load sees the same figure. On Windows
+  // the share is about half the RAM and pageable: neither cap binds there, so the 125H's (31.71 GiB, an 18.34-GiB
+  // share) plans stay as they were and do not move with what else is open. ARC_GPU_MEM_GB lowers it further.
+  static std::atomic<uint64_t>& ram_at_load() {
+    static std::atomic<uint64_t> v{0};
+    return v;
+  }
+  static std::atomic<int>& share_said() {
+    static std::atomic<int> v{0};
+    return v;
+  }
+  // the RAM available now, for this load's plans (Linux; a no-op on Windows, where it is not counted)
+  static void note_ram_available() {
+#ifndef _WIN32
+    ram_at_load() = plat::ram_available();
+    share_said() = 0;
+#endif
+  }
   static uint64_t igpu_share(uint64_t v) {
-    static const uint64_t lim = [] {
-      const uint64_t ram = plat::ram_total();
-      const uint64_t keep = std::max<uint64_t>(4ull << 30, ram / 8);
-      return ram > keep ? ram - keep : 0;
-    }();
-    if (lim == 0 || v <= lim) return v;
-    static bool said = false;
-    if (!said) {
-      said = true;
-      zlog::eprintf("inferzero: the integrated GPU's share %.2f GiB counted as %.2f GiB: %.2f GiB of the %.2f GiB of RAM "
-                    "kept for the system (ARC_GPU_MEM_GB lowers it further)\n", v / 1073741824.0, lim / 1073741824.0,
-                    (plat::ram_total() - lim) / 1073741824.0, plat::ram_total() / 1073741824.0);
+#ifdef _WIN32
+    const bool use_avail = false;
+#else
+    const bool use_avail = true;
+    if (ram_at_load() == 0) note_ram_available();  // (a tool that loads without noting it: the first use's figure)
+#endif
+    const uint64_t ram = plat::ram_total(), avail = ram_at_load();
+    const uint64_t lim = igpu::share(v, ram, avail, use_avail);
+    if (lim < v && share_said().exchange(1) == 0) {
+      const uint64_t ta = igpu::total_cap(ram), aa = use_avail ? igpu::avail_cap(ram, avail) : 0;
+      if (aa > 0 && (ta == 0 || aa < ta))
+        zlog::eprintf("inferzero: the integrated GPU's share %.2f GiB counted as %.2f GiB: the %.2f GiB of RAM available at "
+                      "load less %.2f GiB kept for the system (%.2f GiB of RAM; ARC_GPU_MEM_GB lowers it further)\n",
+                      v / 1073741824.0, lim / 1073741824.0, avail / 1073741824.0, igpu::avail_floor(ram) / 1073741824.0,
+                      ram / 1073741824.0);
+      else
+        zlog::eprintf("inferzero: the integrated GPU's share %.2f GiB counted as %.2f GiB: %.2f GiB of the %.2f GiB of "
+                      "RAM kept for the system (ARC_GPU_MEM_GB lowers it further)\n", v / 1073741824.0,
+                      lim / 1073741824.0, (ram - lim) / 1073741824.0, ram / 1073741824.0);
     }
     return lim;
   }
