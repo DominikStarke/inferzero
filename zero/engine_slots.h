@@ -96,7 +96,29 @@
     //  on a smaller card: to see here what a 16 GB card's user gets, or to keep room free on the GPU)
     static const double cap = getenv("ARC_GPU_MEM_GB") ? atof(getenv("ARC_GPU_MEM_GB")) : 0;
     if (cap > 0) v = std::min<cl_ulong>(v, (cl_ulong)(cap * 1073741824.0));
-    return v;
+    return zrt::integrated() ? igpu_share(v) : v;
+  }
+  // An integrated GPU's share is system RAM, and on Linux the driver reports nearly all of it: every plan that fills
+  // the share left the system almost nothing. tof06's Arc 140T (31 GB of RAM, a 28.51-GiB share) got Inkling at
+  // 487,424 tokens with 0.00 GiB left and lost the GPU at its first prompt (ENOMEM, #127). So an iGPU's share counts
+  // at most the RAM less max(4 GiB, 1/8 of it), the floor the host-weight plans keep too (engine_sessions.h). On
+  // Windows the share is about half the RAM and this never binds: the 125H's (31.71 GiB, an 18.34-GiB share) plans
+  // are unchanged. ARC_GPU_MEM_GB lowers it further, never raises it.
+  static uint64_t igpu_share(uint64_t v) {
+    static const uint64_t lim = [] {
+      const uint64_t ram = plat::ram_total();
+      const uint64_t keep = std::max<uint64_t>(4ull << 30, ram / 8);
+      return ram > keep ? ram - keep : 0;
+    }();
+    if (lim == 0 || v <= lim) return v;
+    static bool said = false;
+    if (!said) {
+      said = true;
+      zlog::eprintf("inferzero: the integrated GPU's share %.2f GiB counted as %.2f GiB: %.2f GiB of the %.2f GiB of RAM "
+                    "kept for the system (ARC_GPU_MEM_GB lowers it further)\n", v / 1073741824.0, lim / 1073741824.0,
+                    (plat::ram_total() - lim) / 1073741824.0, plat::ram_total() / 1073741824.0);
+    }
+    return lim;
   }
   // Whether this engine's GPU memory fits the GPU's share less the driver's part, and the largest context (a multiple
   // of 1024, up to the one it has) that would: everything it holds but the context, plus the context's bytes (KV
