@@ -35,10 +35,16 @@ lines, 50 kernel and GPU pairs. What it shows:
   the laptop's driver reports 0 for both (the 4B's spill scan: 0 of 61 forms); the other families' scans to come.
 - **The fused H8 norms on Alchemist and the 140T:** `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` 1.3-1.5 KB
   under Linux 26.35 / 26.40, in their default forms there (1,024-value rotation blocks, the packed order of the 8-lane
-  XMX GEMM). The laptop's driver builds the same forms with 0, so only the owners can tell; `ARC_H8N_FORM=1` / `=2`
-  (2026-12-02, opt-in) build the rotation in two other shapes with the same words and scales bit for bit, and their
-  spill scans pick the one to keep. ocloc 26.40 (a hint only: it said 1,472 for a form the laptop's driver builds with
-  0) gives form 2 0 on dg2-g10 and arl-h, form 1 the default's 1.2-1.6 KB.
+  XMX GEMM). The laptop's driver builds the same forms with 0, so only the owners can tell. `ARC_H8N_FORM=1` / `=2`
+  (2026-12-02) build the rotation in two other shapes with the same words and scales bit for bit. ocloc 26.40 (a hint
+  only: it said 1,472 for a form the laptop's driver builds with 0) gives form 2 0 on every family it targets, form 0
+  37-50 scratch messages on dg2-g10, arl-h and mtl-h, form 1 about the same. Since 2026-12-04 form 2 is the default on
+  the kinds with 8-lane sub-groups (Alchemist, the 140T, Xe-LPG; `zero/xe2/engine_xe2.h` `xe2_h8n_form2`); the
+  B-series and Lunar Lake keep form 0, which does not spill there. The owners' next kits show whether their drivers
+  agree.
+- **`h8r_weights` on Alchemist:** 128 bytes (#99). ocloc 26.40 gives the same 128 for SRC 100 in the packed order on
+  dg2-g10 and arl-h. Since 2026-12-04 it builds with `-DROT_BYVAL` (`zero/kernels/rot.cl`: the lane stages value by
+  value, the same results): 0 on every family. Only `h8r_weights`: the same order in `h8r_act` made it spill.
 - **Float attention with 4 q heads a sub-group under Linux:** `attn_fa -DGQ=4` 2,592 bytes on the A750, the 140T and
   ARL-S. Flash Next takes it in its precise mode, and any Qwen model with `--attn-f32`. `ARC_ATTN_FA_DEFS=-DFA_U1`
   (2026-12-02, opt-in) runs its score and P.V loops one step at a time instead of two, with the same results bit for

@@ -160,11 +160,12 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
 // from the f32 copy: the same floats, the same transform and scale. The kernels below that make a GEMM input's row
 // call it after their own values (rmsnorm_h8r; gated_norm_h8r and ops_attn.cl attn_gate_h8r, ARC_H8_OUT). A
 // work-group of 256 (16 sub-groups), red[16]
-// -DH8N_FORM (ARC_H8N_FORM, 2026-12-02, opt-in, for the drivers' spill counts): the same rotated words and scale in
-// other code shapes. The fused forms with -DXW_PACKA_OUT spill 1.3-1.5 KB a thread on Alchemist and the 140T under
-// Linux 26.35 / 26.40 (#117) and 0 on the laptop's Windows driver, which is all this laptop can measure; ocloc 26.40
-// disagrees with the laptop's driver on them, so the owners' spill scans pick:
-//  0 (default): the scale and the stores in one `if (mine)`, the rotated values held across it;
+// -DH8N_FORM (ARC_H8N_FORM, 2026-12-02, for the drivers' spill counts): the same rotated words and scale in other
+// code shapes. The fused forms with -DXW_PACKA_OUT spill 1.3-1.5 KB a thread in form 0 on Alchemist and the 140T
+// under Linux 26.35 / 26.40 (#117) and 0 on the laptop's Windows driver; ocloc 26.40 builds form 2 with no spill on
+// every family it targets, so since 2026-12-04 the engine takes form 2 for blocks of 1,024 on the kinds where form 0
+// spills (8-lane sub-groups: Alchemist, the 140T, Xe-LPG; engine_h8.h h8n_form_defs), form 0 elsewhere:
+//  0: the scale and the stores in one `if (mine)`, the rotated values held across it;
 //  1: the scale by every sub-group, each store tested on its own (no branch around the stores);
 //  2: the rotated values back into the row's own block in local memory (the sub-groups past the row read zeros, not
 //     the last block, so a block has one reader), then read back one 4-value group a store: none held across the

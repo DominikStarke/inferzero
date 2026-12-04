@@ -181,7 +181,10 @@
       run("h8_colmax", km, 2, gws, lws);
       it = h8_col_.emplace(&w, col).first;
     }
-    cl_kernel k = h8r_kernel(hb, w.gemm_qtype, "h8r_weights", packed ? std::string(" -DXW_PACKW_OUT") : std::string());
+    // (-DROT_BYVAL: rot.cl's lane stages value by value, the same results; without it ocloc 26.40 spilled 128 bytes on
+    //  dg2-g10 / arl-h for SRC 100 in the packed order, an Alchemist owner's driver too, #99; 2026-12-04)
+    cl_kernel k = h8r_kernel(hb, w.gemm_qtype, "h8r_weights",
+                             std::string(" -DROT_BYVAL") + (packed ? " -DXW_PACKW_OUT" : ""));
     set_args(k, 0, wq, wh, it->second, K);
     run("h8_weights", k, 2, gws, lws);
     return it->second;
@@ -324,9 +327,11 @@
   //  H8N_FORM; the same words and scales bit for bit. For the drivers' spill counts on Alchemist and the 140T, where
   //  the default form spills 1.3-1.5 KB under Linux (#117) and the laptop cannot tell: their spill scans pick one.
   //  =0: form 0 everywhere, Xe-LPG's blocks of 1,024 included)
+  // (since 2026-12-04 the default per GPU kind: zero/xe2/engine_xe2.h xe2_h8n_form2, form 2 on the kinds with 8-lane
+  //  sub-groups, where form 0 spills)
   std::string h8n_form_defs(int hb) const {
     static const int f = getenv("ARC_H8N_FORM") ? atoi(getenv("ARC_H8N_FORM")) : -1;
-    const int g = f >= 0 ? f : (h8_dp4a_ && hb >= 1024 ? 2 : 0);
+    const int g = f >= 0 ? f : (xe2_h8n_form2(hb) ? 2 : 0);
     return g == 1 || g == 2 ? " -DH8N_FORM=" + std::to_string(g) : std::string();
   }
   bool h8_norm_env(int hb = 0) const {

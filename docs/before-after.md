@@ -80,6 +80,45 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, the fused H8 norms in form 2 on the 8-lane kinds, `h8r_weights` value by value**
+  - **What changed:**
+    - `zero/xe2/engine_xe2.h` `xe2_h8n_form2`: the fused norms get `-DH8N_FORM=2` for blocks of 1,024 on GPUs with
+      8-lane sub-groups. That adds Alchemist and the 140T; Xe-LPG already had it.
+    - `zero/kernels/rot.cl` `-DROT_BYVAL`, set for `h8r_weights` only: each value's 4 lane stages run one after the
+      other instead of each stage over all values. A value's stages read only that value's lanes, so the results are
+      the same.
+    - Form 2 writes the rotated floats into the row's local block and reads them back. The same rotation and amax, so
+      the same words and scale.
+  - **Spills, ocloc 26.40 under WSL.** Scratch messages; main → branch.
+
+    | Kernel, form | dg2-g10 | arl-h | mtl-h | lnl-m | bmg-g21 |
+    |---|---|---|---|---|---|
+    | `rmsnorm_h8r`, form 0 (main's default off Xe-LPG) | 37 | 41 | 45 | 0 | 0 |
+    | `gated_norm_h8r`, form 0 | 40 | 50 | 47 | 0 | 0 |
+    | `attn_gate_h8r`, form 0, packed | 40 | 44 | 47 | 0 | 0 |
+    | all three, form 2 (now the default on dg2, arl-h, mtl-h) | 0 | 0 | 0 | 0 | 0 |
+    | `h8r_weights` SRC 100, packed, main → branch | 8 → 0 | 8 → 0 | 0 | 0 | 0 |
+
+    - Blocks of 1,024, `H8N_K` 6,144, plain and packed order. The norms' spill sizes the owners reported were
+      1.3-1.5 KB (Alchemist, the 140T; #117, #99).
+    - `h8r_weights`: 128 bytes reported on Alchemist (#99). On arl-h, main's compiler also noted "spilled around 24" for
+      SRC 101; the branch has no such note.
+    - Every other `rot.cl` user is unchanged on all five families: `h8r_colmax`, `h8r_act` (plain, `-DH8F`, `-DQ2`,
+      packed), `h8r_decode`, and form 0 at HB 512.
+    - Instructions, form 0 → 2: `rmsnorm_h8r` packed 1,720 → 2,268 on dg2-g10 (+32 %), 1,634 → 2,011 on bmg-g21
+      (+23 %). That is why the 16-lane kinds keep form 0.
+  - **A first try was dropped.** Value-by-value lane stages for every kernel moved `h8r_act -DH8F` from 0 to 14
+    scratch messages on dg2-g10 and arl-h, and `attn_gate_h8r` plain form 0 from 0 to 21-28.
+  - **Answers, laptop:** the golden base / short / fusion of the 4B, 9B and 27B equal main's (27 runs, 0 not ok). The
+    9B's base logits are 5E65E3BD605C2168 with `ARC_H8N_FORM` unset, `0`, `1` and `2`.
+  - **The laptop's driver (9175), `runz --spill-scan`:** the 4B 0 of 62 kernel forms spill, the 9B 0 of 57, with every
+    `h8r_weights` form built with `-DROT_BYVAL`. `test_launch_budget`: 5 models, 0 over, 0 under.
+  - **Speed:**
+    - The laptop's 9B (HB 1,024, form 2 since 2026-12-02): a 4K prompt, A B B A with `--prof`, the norm + `h8_act`
+      367-369 ms in form 0 against 358-362 in form 2. That is the 2026-12-02 measurement.
+    - Alchemist and the 140T: not measured. The owners' kits on the next release will show it.
+  - **Memory:** no change (form 2 uses the row's local block, already allocated).
+
 - **2026-12-04, the RAM tier as the GPU cache's complement made the default (`ARC_XTIER_COMP`, #133)**
   (`zero/engine_stream.h`; the user). Measured by three owners on 2026.12.03.03, `ARC_XTIER_COMP=1` against the old
   tier, the same answers both ways:
