@@ -11,24 +11,24 @@ holds **its own commits only**, never the commits of the branches it does not ne
 
 ```
 origin/main
- ├── feat/mtp-split            2   MTP drafting on a split model
- ├── feat/tp-sums              5   the sum kernel, its benchmark, the P2P switch
- ├── feat/session-cache        7   the prompt and session caches on a split model
- ├── feat/fn-mixer-split       1   Flash Next's mixer up projection split
- ├── feat/replay-split         2   ARC_REPLAY=1 on a split model and on verify() passes
- ├── feat/gemv-mt-db           1   gemv_mt: one-window read-ahead (-DGEMV_DB)
- ├── feat/gemv-mt-gu           1   gemv_mt: gate and up in one launch (-DGU2)
- ├── feat/moe-nvfp4-xmx        1   16-lane XMX MoE NVFP4 kernels, 16-row repacking
- ├── fix/tp-pipe-4gpu-p2p      1   drain put pieces before res copies (4+ GPUs, P2P)
- ├── docs/branch-structure     3   this file
+ ├── feat/mtp-split              MTP drafting on a split model
+ ├── feat/tp-sums                the sum kernel, its benchmark, the P2P switch
+ ├── feat/session-cache          the prompt and session caches on a split model
+ ├── feat/fn-mixer-split         Flash Next's mixer up projection split
+ ├── feat/replay-split           ARC_REPLAY=1 on a split model and on verify() passes
+ ├── feat/gemv-mt-db             gemv_mt: one-window read-ahead (-DGEMV_DB)
+ ├── feat/gemv-mt-gu             gemv_mt: gate and up in one launch (-DGU2)
+ ├── feat/moe-nvfp4-xmx          16-lane XMX MoE NVFP4 kernels, 16-row repacking
+ ├── fix/tp-pipe-4gpu-p2p        drain put pieces before res copies (4+ GPUs, P2P)
+ ├── docs/branch-structure       this file
  │
- ├── feat/tp-sum-stride        7   = feat/tp-sums + 2 (the parts' distance)
- ├── feat/tp-sum-batch        12   = feat/mtp-split + feat/tp-sums + 4 (the inboxes)
- ├── feat/gemv-mt-xmx          2   the 16-lane XMX Q4_K GEMV for 2..8 tokens
- ├── feat/q4k-repack           5   = feat/gemv-mt-xmx + 3 (the 16-row Q4_K layout)
+ ├── feat/tp-sum-stride          = feat/tp-sums + the parts' distance
+ ├── feat/tp-sum-batch           = feat/mtp-split + feat/tp-sums + the inboxes
+ ├── feat/gemv-mt-xmx            the 16-lane XMX Q4_K GEMV for 2..8 tokens
+ ├── feat/q4k-repack             = feat/gemv-mt-xmx + the 16-row Q4_K layout
  │
- ├── test/b60-optimizations   50   = a merge of every branch above
- └── feat/vision-split        51   = test/b60-optimizations + 1 (images on a split model)
+ ├── test/b60-optimizations      = a merge of every branch above
+ └── feat/vision-split           = test/b60-optimizations + images on a split model
 ```
 
 **Why some branches carry others.** `feat/tp-sum-stride` changes the line `feat/tp-sums` introduces, and
