@@ -90,7 +90,8 @@ struct GemvParams {
   int split = 1;        // sub-groups sharing a row group (1: no split-K)
   bool fused = false;   // the two-pass form (-DQ2F: both passes over one read of the weights)
   bool grf256 = false;  // the large register file (ARC_GEMV_GRF=256)
-  int pf = 0;           // the reads ahead: 0 none, 1 -DGEMV_DB, 2 -DGEMV_PF, 3 -DGEMV_DEEP (xe2_gemv_pf_kind)
+  int pf = 0;           // the reads ahead: 0 none, 1 -DGEMV_DB, 2 -DGEMV_PF, 3 -DGEMV_DEEP (gemv_pf_kind)
+  bool head = false;    // the output head: its softcap and argmax in the epilogue (-DSOFTCAP, -DHEAD_AMAX), no split-K
 };
 // 2-8 rows' GEMV (gemv_mt / gemv_mt_v)
 struct GemvMtParams {
@@ -98,7 +99,8 @@ struct GemvMtParams {
   int rows = 1;         // rows per sub-group
   int tb = 0;           // the rows the kernel is built for (twice the tokens in the two-pass form)
   bool fused = false;   // the two-pass form (-DQ2F, the residuals as TB further rows)
-  bool grf256 = false;  // the large register file (xe2_gemv_mt_grf)
+  bool grf256 = false;  // the large register file (gemv_mt_grf_opt)
+  bool head = false;    // the output head: its softcap in the epilogue (-DSOFTCAP)
 };
 // a prompt chunk's GEMM on the W8 form (gemm.cl, gemm_x8.cl)
 struct TileParams {
@@ -110,9 +112,34 @@ struct TileParams {
   int rgroup = 4;  // token rows swept together per weight slice (ARC_GEMM_RG)
 };
 
+// The f32 / BF16 strategy's product (design 3.3 `f32_small`; zero/gemm/strategies/f32.h): C[rows][ldc] = the f32 input
+// rows times the exact rows w [N][K] (f32 or BF16), f32 sums. Its two forms: gemv_bf16 (each weight row read once for
+// every row of the chunk; 1 x 1 rows and tokens a sub-group up to 8 rows, 4 x 4 beyond) and hc_gemm_f32's tiles of 16
+// rows (which also take silu(in / hc_n) of the first hc_lr inputs, lo_in). Each caller says from how many rows the
+// tiles take over (tiles_from), as today's code decided it per product: the HC mixers always (0), the PLE block from 9
+// rows, the router and DeltaNet's alpha / beta never
+struct F32In {
+  cl_mem in = nullptr;   // the f32 input rows
+  int ld_in = 0, K = 0;  // their stride and length (gemv_bf16: ld_in == K)
+  int lo_in = 0;         // hc_gemm_f32: the input's first hc_lr columns as silu(in / hc_n)
+  cl_mem w = nullptr;    // the rows
+  int wtype = 0;         // their GGML type: F32 or BF16 (hc_gemm_f32: another type is its default form)
+  int N = 0;             // the rows of w
+  cl_mem C = nullptr;    // the output and its row stride
+  int ldc = 0;
+  int T = 0, Mp = 0;     // the chunk's rows and its padded rows (the tiles run over Mp)
+  int tiles_from = 0;    // hc_gemm_f32's tiles from this many rows (0: always; a large value: never)
+};
+struct F32Params {
+  int form = 0;        // 0 gemv_bf16, 1 hc_gemm_f32
+  int rt = 1, tt = 1;  // gemv_bf16: rows and tokens a sub-group (-DRT, -DTT)
+  int rows = 16;       // hc_gemm_f32: rows a work-group (-DHCF_ROWS, ARC_HCF_ROWS)
+  int nb = 1;          // hc_gemm_f32: output columns a work-item (-DHCF_NB, ARC_HCF_NB)
+};
+
 // The planner's pick for one product (design 3.5): the route, the shape class it was chosen for, why, and the route's
-// parameters (the one of gemv / gemv_mt / tile its route reads). Phase 2 starts with the pick and the values today's
-// code makes, so the results stay bit for bit
+// parameters (the one of gemv / gemv_mt / tile / f32 its route reads). Phase 2 starts with the pick and the values
+// today's code makes, so the results stay bit for bit
 struct Plan {
   Route route = Route::None;
   Shape shape = T1;
@@ -120,6 +147,7 @@ struct Plan {
   GemvParams gemv;
   GemvMtParams mt;
   TileParams tile;
+  F32Params f32;
 };
 
 // The activation bytes of one planned product (design 3.8's activation-bytes budget): the int8 activations with their
@@ -138,6 +166,12 @@ inline uint64_t act_bytes(const Plan& p, uint64_t K, uint64_t N, uint64_t T, uin
     default: break;
   }
   return rows * (K + K / 32 * 4) + rows * N * 4 * outs;
+}
+// (the f32 strategy's: f32 input rows, K * 4 bytes each, and f32 outputs; gemv_bf16 over the chunk's T rows,
+//  hc_gemm_f32's tiles over the padded Mp)
+inline uint64_t act_bytes_f32(const Plan& p, uint64_t K, uint64_t N, uint64_t T, uint64_t Mp) {
+  const uint64_t rows = p.f32.form == 1 ? Mp : T;
+  return rows * K * 4 + rows * N * 4;
 }
 // (ARC_LAUNCH_STATS=1: the planned products' activation bytes so far, all engines; runz prints them a token and a
 //  prompt chunk, tests/launch_budget.txt keeps a row's)
@@ -159,6 +193,7 @@ struct GemmOp {
   Route route = Route::None;     // Experts / F32 / F16: the branch of today's code that runs (gemm_run notes it)
   void (*body)(void*) = nullptr; // Experts / F32 / F16: today's code for the product, unchanged (Phase 1)
   void* ctx = nullptr;           // its captures
+  const F32In* f32 = nullptr;    // F32 on the f32 strategy (no body): its operands
   const std::source_location* from = nullptr;  // the model file's line (ARC_GEMM_PLAN)
 };
 

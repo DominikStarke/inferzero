@@ -4,14 +4,11 @@
 
   void gdn_ab_input(Layer& L, int Mp, int act32) {
     if (!L.ab_f32) return gdn_ab(L, Mp, act32);
-    linear_f32("gemm_ab", [&] {
-      const int rt = cur_T_ > 8 ? 4 : 1, tt = cur_T_ > 8 ? 4 : 1;
-      cl_kernel k = kernel("ops", "-DW_F32 -DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt), "gemv_bf16");
-      int K = hp.n_embd, N = 2 * hp.ssm_nv, T = cur_T_, ld = N;
-      set_args(k, 0, hco_, K, L.ab_f32, N, T, gb_, ld);
-      size_t global[2] = {(size_t)16 * ((N + rt - 1) / rt), (size_t)(T + tt - 1) / tt}, local[2] = {16, 1};
-      run("gemm_ab", k, 2, global, local);
-    });
+    // (the f32 strategy's gemv_bf16 at any rows, zero/gemm/strategies/f32.h; f32 rows: fn_ab32)
+    gemm::F32In a;
+    a.in = hco_, a.ld_in = hp.n_embd, a.K = hp.n_embd, a.w = L.ab_f32, a.wtype = (int)GGML_F32, a.N = 2 * hp.ssm_nv;
+    a.C = gb_, a.ldc = a.N, a.T = cur_T_, a.Mp = Mp, a.tiles_from = INT_MAX;
+    linear_f32("gemm_ab", a);
   }
   void layer_gdn(Layer& L, int T, int Mp) {
     const int E = hp.n_embd, C = hp.conv_dim(), nv = hp.ssm_nv, nk = hp.ssm_nk, Di = hp.ssm_d_inner;

@@ -18,12 +18,20 @@ gemm::Kind gemm_kind() const {
 const gemm::Catalog& gemm_catalog() const { return gemm::catalog(gemm_kind()); }
 // This GPU's defaults from its kind's entry (zero/gemm/kind_defaults.h): the GEMV rules, the rows by thread count, the
 // register file, the W8 tile's values. Once per engine (each GPU of a split its own), on the GEMVs' path, so not
-// recomputed. The MoE-dependent default (the one-token GEMV's reads ahead) is xe2_gemv_pf_kind's, also once
+// recomputed. The MoE-dependent default (the one-token GEMV's reads ahead) is gemv_pf_kind's, also once
 mutable std::once_flag gd_once_;
 mutable gemm::GpuDefaults gd_;
 const gemm::GpuDefaults& gemm_defaults() const {
   std::call_once(gd_once_, [this] { gd_ = gemm::defaults_for(gemm_kind(), cl_.xmx, (int)zrt::hw_threads(), false); });
   return gd_;
+}
+// The prompt GEMMs' and the 2-8-row GEMVs' register file: 128 a thread by default where this is true, else 256
+// (gemv_mt_grf256, xe2_gemm_grf; moved from zero/xe2/engine_xe2.h, 2026-12-05)
+// (128 registers only where a register is 64 bytes: on a GPU with 8-lane sub-groups, 32-byte registers, ocloc shows
+//  the XMX GEMM spilling with 128. The kinds with 16-lane sub-groups only, their entry's grf128: zero/gemm/kind_defaults.h)
+bool gemm_grf128() const {
+  static const bool xmx_try = getenv("ARC_XMX_TRY") != nullptr;  // (read once: on the verification GEMVs' path)
+  return xe2_ && (gemm_defaults().grf128 || xmx_try);
 }
 // the route of the product running now, set by the branches of today's code as the layer takes them over (gemm_op.h)
 gemm::Route gemm_route_ = gemm::Route::None;
@@ -98,7 +106,10 @@ void experts(const char* name, gemm::Route route, Fn&& fn,
              const std::source_location from = std::source_location::current()) {
   gemm_body(gemm::OpKind::Experts, name, route, std::forward<Fn>(fn), from);
 }
+// (a product whose code is still a body: Gemma 4's router, Inkling's controllers, DSpark's; the ones on the f32
+//  strategy pass a gemm::F32In instead, zero/gemm/strategies/f32.h)
 template <class Fn>
+  requires std::is_invocable_v<Fn&>
 void linear_f32(const char* name, Fn&& fn, const std::source_location from = std::source_location::current()) {
   gemm_body(gemm::OpKind::F32, name, gemm::Route::F32, std::forward<Fn>(fn), from);
 }
@@ -128,8 +139,13 @@ bool gemm_run(const gemm::GemmOp& op) {
       if (taken) gemm_check_plan(op.op, {r, gemm::shape_of(cur_T_), op.fused ? "prompt chunk, fused" : "one token"}, op.name, op.w);
       return taken;
     }
-    case gemm::OpKind::Experts:
     case gemm::OpKind::F32:
+      if (op.f32) {  // (on the f32 strategy: planned and run there, zero/gemm/strategies/f32.h)
+        run_f32(op.name, *op.f32);
+        return true;
+      }
+      [[fallthrough]];
+    case gemm::OpKind::Experts:
     case gemm::OpKind::F16: {
       // (the route is the branch of today's code the caller took: layer_moe's rules, the f32 / f16 products' own)
       gemm_check_plan(op.op, {op.route, gemm::shape_of(cur_T_), "the caller's branch"}, op.name, nullptr);
@@ -175,95 +191,6 @@ gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32) const {
   }
   return p;
 }
-// One token's GEMV: the rows per sub-group by type and height (gemv1_rows), split-K where ARC_GEMV_SPLITK takes the
-// matrix, the reads ahead and the register file. Chosen at the weight's first use and kept on it (per form: plain and
-// the two-pass -DQ2F), as mm_gemv did
-void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
-  g.fused = q2_fuse_;
-  const int fz = g.fused ? 1 : 0;
-  if (!w.g1k[fz]) {
-    bool vk = false;
-    w.g1rows = gemv1_rows(w, vk);
-    w.g1vk = vk;
-    // (ARC_GEMV_SPLITK: S sub-groups share a row group of G rows; not the fused two-pass GEMV, tiled IQ3_S, the output
-    //  head, the probes (ARC_GV_PROBE, mm_gemv) or ARC_GEMV_DEEP's ring, whose prefetch assumes the unsplit order)
-    static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;
-    const bool probe = gv_probe && !vk && &w != &lm_head_;
-    int grows = w.g1rows, split = 1;
-    if (!fz && !w.iq3t && !probe && &w != &lm_head_ && xe2_gemv_pf_kind() != 3 && !gemv_splitk(w, grows, split))
-      grows = w.g1rows, split = 1;
-    if (!fz) w.g1srows = grows, w.g1split = split;
-  }
-  g.vk = w.g1vk;
-  g.rows = w.g1rows;
-  g.srows = fz ? w.g1rows : w.g1srows;
-  g.split = fz ? 1 : w.g1split;
-  // (both read once: no string copied or switch read a call; before, they were read only when the kernel was built)
-  static const bool grf256 = !xe2_gemv_grf().empty();
-  g.grf256 = grf256;
-  g.pf = g.vk ? 0 : xe2_gemv_pf_kind();  // (gemv_v reads its own way: no reads-ahead option; cached per engine)
-}
-// 2-8 rows: gemv_mt_v for the codebook types, IQ3_S and Qwen3-ASR's two-pass Q8_0; the rows per sub-group by type, row
-// length and token count, then by the GPU's thread count on discrete cards (xe2_gemv_mt_rows).
-// 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now gemv_mt_v)
-// 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
-void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
-  // (Qwen3-ASR's Q8_0 in two-pass mode, 2-4 rows (batched parts): gemv_mt_v, both passes over one read of the weights
-  //  (gemv_mt has no -DQ2F: two launches, every matrix read twice). Tiled IQ3_S, ARC_IQ3S_TILE: gemv_mt with the IQ3T
-  //  decode; gemv_mt_v reads one superblock a lane)
-  m.vk = gemv_v_ok(w) || (w.type == GGML_IQ3_S && !w.iq3t) || (hp.qwen3 && w.type == GGML_Q8_0 && q2_fuse_ && acc <= 1);
-  int gr = m.vk ? gemv_v_rows(w) : w.N <= 4096 ? 1 : w.N <= 8192 ? 2 : 4;
-  // Below 6 tokens (MTP verification of prose: 2-3 rows) 4 rows per sub-group for the codebook types and for long rows
-  // (K >= 8192, the FFN down projection), Q4_K / IQ4_XS short rows 2: 27B, bench/gemv_bench, 3 tokens: gate IQ3_XXS
-  // 57.8 -> 64.7 GB/s, down Q4_K 57.5 -> 70.6; Indonesian prose with MTP 6.95 -> 7.2 tok/s. With 6-8 tokens the earlier
-  // rule stays: there 4 for the down projection and 2 for gate / up were faster only in bench/gemv_bench (code with 7
-  // drafts or DFlash2 2 % slower in the model). Bit-identical either way.
-  {
-    const bool cb = m.vk && w.type != GGML_IQ4_XS;
-    if (w.type == GGML_Q6_K) gr = 1;
-    else if (cur_T_ < 6 && (m.vk || w.type == GGML_Q4_K)) gr = w.K >= 8192 || cb ? 4 : 2;
-    else gr = w.type == GGML_IQ3_S ? 2 : m.vk ? (w.N >= 8192 ? 4 : 2) : std::min(gr, 2);
-  }
-  // (two-pass mode, 2-4 tokens: gemv_mt_v with the residuals as TB further slots, -DQ2F, both passes in one launch)
-  m.fused = q2_fuse_ && m.vk && acc <= 1;
-  m.rows = xe2_gemv_mt_rows(w, cur_T_, gr, m.fused);
-  m.tb = m.fused ? 2 * cur_T_ : cur_T_;
-  m.grf256 = xe2_gemv_mt_grf256();
-}
-// A chunk's W8 tile: the 140T preset's forms where it takes the GEMM (p140_take), else the GPU's default; the tile's
-// tokens, column groups, split-K pieces, token tiles a work-group and the row sweep
-void plan_tile(const GpuWeight& w, int Mp, int acc, gemm::TileParams& t) const {
-  // (the 140T preset: XMX with 32 tokens, 2 column groups and 128 registers where it takes the GEMM, else the DP4a
-  //  default: 16 tokens, 256 registers, one column group)
-  const bool pt = p140_take(w, Mp);
-  t.form = pt ? 1 : p140_ ? 0 : -1;
-  // (the GPU's default, its kind's entry (zero/gemm/kind_defaults.h), unless a switch is set: ARC_GEMM_CG, ARC_GEMM_TM,
-  //  ARC_GEMM_SPLIT, ARC_GEMM_RG, ARC_GEMM_WGY)
-  const gemm::GpuDefaults& gd = gemm_defaults();
-  static const bool cg_set = getenv("ARC_GEMM_CG") != nullptr, tm_set = getenv("ARC_GEMM_TM") != nullptr;
-  const int cg_def = gd.tile_cg > 0 && (w.N / 16) % gd.tile_cg == 0 ? gd.tile_cg : 1;
-  t.cg = pt ? 2 : p140_ ? 1 : cg_set ? xe2_cg_for(w.N) : cg_def;
-  t.tm = pt ? 32 : p140_ ? 16 : tm_set ? gemm_tm() : gd.tile_tm;
-  static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 0;
-  static const bool wgy_set = getenv("ARC_GEMM_WGY") != nullptr;
-  static const int wgy_env = wgy_set ? atoi(getenv("ARC_GEMM_WGY")) : 0;
-  const int wgy_max = wgy_set ? wgy_env : gd.tile_wgy_max;
-  static const int sk_env = getenv("ARC_GEMM_SPLIT") ? std::clamp(atoi(getenv("ARC_GEMM_SPLIT")), 0, 4096) : -1;
-  const int sk_sb = sk_env >= 0 ? sk_env : gd.tile_split_sb;
-  // Long reductions are split into ~17-superblock pieces (the activation slab of a token-row group then stays in L3);
-  // later pieces accumulate into C. Token rows are swept together per weight slice (rgroup).
-  // (ARC_GEMM_SPLIT: superblocks per split-K piece, default 17; 0: no split-K; clamped: no overflow of the piece count.
-  //  Not bit-identical to one pass: the pieces' float sums are added in another order. 27B, 600-token prompt + 8
-  //  tokens, against ARC_GEMM_SPLIT=0: KL mean 0.00067, max 0.0017, the same greedy tokens (laptop, 2026-11-12, audit
-  //  "needs a GPU" #1). The fused SwiGLU, acc 2, needs the whole sum in one piece: silu(gate) * (u1 + u2), not
-  //  silu(gate) * u1 + u2; no model fuses it over rows longer than 8192 yet)
-  const int nsb = w.K / 256;
-  t.splits = acc != 2 && w.K > 8192 && sk_sb > 0 ? (nsb + sk_sb - 1) / sk_sb : 1;
-  t.rgroup = rg_env > 0 ? rg_env : gd.tile_rgroup;
-  t.wgy = 1;
-  if (t.tm > 0 && Mp % t.tm == 0)  // (a shape the tile does not cover: mm_tile throws before any launch)
-    while (t.wgy < wgy_max && (Mp / t.tm) % (t.wgy * 2) == 0) t.wgy *= 2;
-}
 // The layer's check mode, ARC_GEMM_SHARED=1 with ARC_GEMM_PLAN=1: the pick must have an entry of its route in this GPU
 // kind's catalog whose selector covers the product's kind and shape class, or the catalog is missing a branch of
 // today's code (said once per route and class; the product runs as it is); each distinct plan printed once, with its
@@ -300,6 +227,11 @@ static std::string plan_params_text(const gemm::Plan& p) {
       snprintf(b, sizeof b, "form %d tm %d cg %d splits %d wgy %d rgroup %d", p.tile.form, p.tile.tm, p.tile.cg,
                p.tile.splits, p.tile.wgy, p.tile.rgroup);
       return b;
+    case gemm::Route::F32:  // (a product on the f32 strategy; a body's plan has no form: "-")
+      if (!p.why || !p.why[0] || strcmp(p.why, "the caller's branch") == 0) return "-";
+      if (p.f32.form == 1) snprintf(b, sizeof b, "hc_gemm_f32 rows %d nb %d", p.f32.rows, p.f32.nb);
+      else snprintf(b, sizeof b, "gemv_bf16 rt %d tt %d", p.f32.rt, p.f32.tt);
+      return b;
     default: return "-";
   }
 }
@@ -321,3 +253,7 @@ void gemm_note_outside(const char* role, cl_kernel k) {
           k->name.c_str());
 }
 std::set<std::string> gemm_outside_;
+
+#include "strategies/gemv.h"  // (the GEMV strategies: one token, 2-8 rows, gate + up; zero/gemm/strategies/)
+#include "strategies/tile.h"  // (the W8 tile strategy of prompt chunks)
+#include "strategies/f32.h"  // (the f32 / BF16 strategy: f32_small)

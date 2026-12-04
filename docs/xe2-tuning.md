@@ -1063,10 +1063,10 @@ Intel gives. Its DPAS takes 8-lane sub-groups (8 x 8 x 32 int8 per instruction, 
   Level Zero: `zrt::hw_threads`). The 27B's 5,120-row matrices at 2 rows were 1.25 rounds, its 17,408-row gate / up
   at 4 rows 2.1: the last round mostly empty. In `gemv_bench` the codebook lookups cost only ~5 %, so the decode was
   not the main loss.
-- **One token** (`xe2_gemv_rows`): T < N <= 4T rows take 4 rows a sub-group (one round), N > 4T one row (many rounds,
+- **One token** (`gemv_rows_by_threads`, zero/gemm/strategies/gemv.h): T < N <= 4T rows take 4 rows a sub-group (one round), N > 4T one row (many rounds,
   so the part-filled last one costs little); N <= T and the output heads keep the rule by type. The B70's 27B: 32.3
   -> 35.2 tok/s.
-- **2-8 tokens** (`xe2_gemv_mt_rows`, the MTP verification passes): measured per matrix height with every height at
+- **2-8 tokens** (`gemv_mt_rows_by_threads`, the MTP verification passes): measured per matrix height with every height at
   one count, the best count is the one that fills the last round: `qkv` (10,240 rows) at 5 is exactly 2,048
   sub-groups, `q` (12,288) at 3 is 4,096, gate / up (17,408) at 3 is 2.83 rounds (2.1 at 4, 1.7 at 5). 6 rows or more
   were slower everywhere (registers); on the 1,024-row `k` / `v` 3-5 rows were much slower, so N <= T keeps its

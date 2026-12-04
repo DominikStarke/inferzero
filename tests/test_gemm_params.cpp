@@ -49,7 +49,7 @@ struct Got {
 };
 
 // the switches' own parts, the same before and after (they read the switch, then a default)
-static int cg_env(const Env& e, int N) {  // xe2_cg_for with ARC_GEMM_CG set: on any GPU (asked)
+static int cg_env(const Env& e, int N) {  // tile_cg_for with ARC_GEMM_CG set: on any GPU (asked)
   const int c = e.gemm_cg == 1 || e.gemm_cg == 2 || e.gemm_cg == 4 ? e.gemm_cg : 1;
   return (N / 16) % c == 0 ? c : 1;
 }
@@ -62,7 +62,7 @@ static bool gemm_grf256(const Env& e, bool grf128) {
   if (e.gemm_grf == "128") return false;
   return !(grf128 && e.gemm_grf != "256");
 }
-static int pf_kind(const Env& e, bool db_default, bool on_default) {  // xe2_gemv_pf_kind's switches
+static int pf_kind(const Env& e, bool db_default, bool on_default) {  // gemv_pf_kind's switches
   if (e.gemv_deep >= 2 && e.gv_probe != 2) return 3;
   const bool probe = e.gv_probe != 0, pf_set = e.gemv_pf >= 0;
   const bool db = !probe && (e.gemv_db < 0 ? (db_default && !pf_set) : e.gemv_db == 1);

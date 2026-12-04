@@ -193,6 +193,30 @@ section 2):
    - the hyper-connection products (f32 / BF16 today, `hc_gemm_f32`);
    - the PLE key and value;
    - the head.
+
+   Done in `phase2/dense` (2026-12-05), bit for bit against step 0's golden, off and on:
+   - **The strategy files** (`zero/gemm/strategies/`, parts of the Engine class included by `layer.h`):
+     - `gemv.h`: one token, 2-8 rows, and gate + up in one launch. It holds the rows rules, split-K, the plans
+       (`plan_gemv`, `plan_gemv_mt`) and the route functions (`mm_gemv`, `mm_gemv_mt`, `gemv_gu`).
+     - `tile.h`: the prompt chunk's W8 tile (`plan_tile`, `mm_tile`).
+     - `f32.h`: the f32 / BF16 products.
+   - **Moved out of `zero/xe2/engine_xe2.h`** with their switch reads, without the `xe2_` prefix, since they serve
+     every GPU kind:
+     - into `gemv.h`: the reads ahead (`gemv_pf_kind`), rows by thread count (`gemv_threads`,
+       `gemv_rows_by_threads`, `gemv_mt_rows_by_threads`), the register file switches, the small work-groups and the
+       sign table;
+     - into `tile.h`: the column groups (`tile_cg_for`);
+     - into `layer.h`: the 128-register rule (`gemm_grf128`).
+   - **The attention and DeltaNet projections** already went through `linear` and `plan_dense`. They now run on these
+     files' plans and route functions.
+   - **The f32 / BF16 products** (the HC mixers' `hc_gemm_f32`, the PLE key and value, the f32 router, DeltaNet's
+     f32 alpha / beta) were Phase 1 bodies. Each is now a planned product (`gemm::F32In`):
+     - `plan_f32` picks gemv_bf16 (1 x 1 up to 8 rows, 4 x 4 beyond) or hc_gemm_f32's tiles from the caller's
+       `tiles_from`;
+     - `mm_f32` runs the same kernels, options and grids as before.
+   - **The head is a fact of the plan** (`GemvParams::head`, `GemvMtParams::head`). Its softcap, argmax and the
+     split-K / probe exclusions are read from the plan, not from the weight's address in the route functions.
+   - Gemma 4's router, Inkling's controllers and DSpark's f32 products stay bodies until their models' turns.
 3. **ExpertTiles for its MoE** (256 x 512, Q4_K / Q6_K / IQ types). This part was item 7's (Inkling + the 35B's
    experts); it moves forward because the pilot is a mixture-of-experts model. The 35B shares the expert shape, so it
    is the second model through it.
