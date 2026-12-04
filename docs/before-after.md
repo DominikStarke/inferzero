@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2's last part of item 1: the activation-bytes and host-time budgets** (`zero/gemm/gemm_op.h`
+  `act_bytes`; `zero/engine.h` `matmul1`; `zero/runz.cpp`; `tests/test_launch_budget.ps1`, `tests/launch_budget.txt`).
+  Meant to change nothing: the count is only summed with `ARC_LAUNCH_STATS=1`.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), on main c5354a22. The baseline is step 0's golden. "Off" and
+    "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **Logits:** bit for bit, off and on, 12 runs each (the six models' base and short prompts).
+  - **Launches:** every row equal, off and on.
+  - **The new rows** (`ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32`; the bytes equal off and on; host µs the higher
+    of the two runs):
+
+    | Model | Activation bytes a token | Activation bytes a 512 chunk | Host µs a token (off / on) |
+    |---|---:|---:|---:|
+    | Qwen3.5 4B | 7,119,680 | 3,740,218,176 | 1,680 / 1,640 |
+    | Qwen3.5 9B | 9,081,344 | 4,945,033,728 | 1,580 / 1,720 |
+    | Qwen3.8 27B | 22,700,544 | 17,458,740,864 | 2,700 / 2,830 |
+    | Qwen3.6 35B-A3B | 4,492,544 | 1,989,357,824 | 1,770 / 1,900 |
+    | Inkling 2 Mini | 3,977,216 | 1,763,462,944 | 4,700 / 4,310 |
+    | Qwen4 35B-A3B | 8,411,648 | 4,767,769,088 | 2,970 / 2,950 |
+
 - **2026-12-05, Phase 2's third part, Qwen4 as the pilot: each GPU kind's entry of defaults**
   (`zero/gemm/kind_defaults.h` `kind_entry` / `defaults_for`; `zero/gemm/layer.h` `gemm_defaults`, `plan_tile`;
   `zero/xe2/engine_xe2.h` `xe2_grf128`, `xe2_gemv_pf_kind`, `xe2_gemv_threads`, `xe2_gemv_rows`). Meant to change

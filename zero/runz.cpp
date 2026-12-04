@@ -2042,10 +2042,15 @@ static int run_main(int argc, char** argv) {
       eng.reset();
       eng.prof_clear();
       eng.profile = prof && r == runs - 1;
+      const uint64_t ab0 = gemm::act_bytes_n.load();
       auto t0 = std::chrono::steady_clock::now();
       eng.forward(bt.data(), bench_pp);
       double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       printf("pp%d run %d: %.1f ms  ->  %.1f tokens/s\n", bench_pp, r, ms, bench_pp / ms * 1000.0);
+      // (ARC_LAUNCH_STATS: the planned products' activation bytes of the prompt, a pass of bench_pp rows; the last run's)
+      if (zrt::launch_stats && r == runs - 1)
+        printf("activation bytes: %llu a %d-row prompt (the planned products)\n",
+               (unsigned long long)(gemm::act_bytes_n.load() - ab0), bench_pp);
     }
     fflush(stdout);
     eng.placement_recheck("after the prompt runs");  // (ARC_XPLACE=3 only, issue #123)
@@ -2093,6 +2098,7 @@ static int run_main(int argc, char** argv) {
     const uint64_t b0 = eng.rd_bytes;
     std::vector<double> step_ms;
     const uint64_t ln0 = zrt::launch_n, lt0 = zrt::launch_ns, sa0 = zrt::setarg_ns, sy0 = zrt::sync_n;
+    const uint64_t ab0 = gemm::act_bytes_n.load();
     const std::vector<zrt::WhySnap> why0 = zrt::why_snap();
     auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < n_gen; ++i) {
@@ -2112,6 +2118,9 @@ static int run_main(int argc, char** argv) {
         printf("launches: %.0f per token, host waits %.1f; host %.2f ms appending + %.2f ms setting arguments per token (%.1f us per launch)\n",
                (double)(zrt::launch_n - ln0) / n_gen, (double)(zrt::sync_n - sy0) / n_gen, (zrt::launch_ns - lt0) / 1e6 / n_gen, (zrt::setarg_ns - sa0) / 1e6 / n_gen,
                (zrt::launch_ns - lt0 + zrt::setarg_ns - sa0) / 1e3 / std::max<uint64_t>(1, zrt::launch_n - ln0));
+      if (zrt::launch_stats)  // (the planned products' activation bytes a token, gemm_op.h act_bytes)
+        printf("activation bytes: %.0f per token (the planned products)\n",
+               (double)(gemm::act_bytes_n.load() - ab0) / n_gen);
       if (zrt::launch_stats) print_step_waits(why0, n_gen);
       if (prof_gen)  // (GPU idle per token: the plain step against its kernels' own times, from the profiled pass)
         printf("GPU idle per token: %.2f ms of a %.2f ms step (the plain tg%d above; its kernels %.2f ms in the profiled "

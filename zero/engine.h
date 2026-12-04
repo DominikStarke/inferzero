@@ -1909,6 +1909,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
   void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
     gemm::Plan p = plan_dense(w, Mp, acc, act32);
     gemm_check_plan(gemm::OpKind::Dense, p, name, &w);  // (the layer on: its catalog entry, ARC_GEMM_PLAN's line)
+    if (zrt::launch_stats)  // (the activation-bytes budget from the plan's values, gemm_op.h act_bytes; runz prints it)
+      gemm::act_bytes_n.fetch_add(gemm::act_bytes(p, (uint64_t)w.K, (uint64_t)w.N, (uint64_t)cur_T_, (uint64_t)Mp, acc),
+                                  std::memory_order_relaxed);
     switch (p.route) {
       case gemm::Route::HostCpuGemv:
         if (mm_host_cpu(name, w, Mp, C, c_off, acc)) return;

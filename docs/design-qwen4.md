@@ -179,7 +179,15 @@ section 2):
      - `tests/test_gemm_params.cpp` checks the entries against the expressions they replaced: every kind, DPAS on
        and off, 29 switch settings, 8,352 cases, all equal.
      - Bit for bit against step 0's golden, off and on.
-   - Then: the budgets' activation-bytes and host-µs columns, which read those parameters.
+   - Last slice (`phase2/budgets`, 2026-12-05): the budgets' activation-bytes and host-µs columns.
+     - Each dense product's activation bytes come from its plan (`gemm::act_bytes`, `zero/gemm/gemm_op.h`): the int8
+       rows with their scales it reads and the f32 output it writes, the rows being the route's (one or two for the
+       GEMV, T or 2T for 2-8 rows, the padded rows for the tile, plus a read and write of the output per split-K piece
+       after the first).
+     - `ARC_LAUNCH_STATS=1` sums them; runz prints them a token and a prompt chunk, next to the host's µs a token.
+     - `tests/launch_budget.txt` has three optional columns (activation bytes a token, a 512 chunk, host µs a token);
+       `tests/test_launch_budget.ps1` checks the bytes exactly and the host time against 1.5 times its row.
+     - Bit for bit against step 0's golden, off and on.
 2. **The dense tile and GEMV strategies**:
    - the attention and DeltaNet projections;
    - the hyper-connection products (f32 / BF16 today, `hc_gemm_f32`);

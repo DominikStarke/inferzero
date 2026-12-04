@@ -9,6 +9,7 @@
 #include "../clrt.h"  // (cl_mem)
 #include "kind.h"     // (Kind, kind_name, kind_of)
 #include "kind_defaults.h"  // (the per-kind entries: GpuDefaults, defaults_for)
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <source_location>
@@ -120,6 +121,27 @@ struct Plan {
   GemvMtParams mt;
   TileParams tile;
 };
+
+// The activation bytes of one planned product (design 3.8's activation-bytes budget): the int8 activations with their
+// per-32 scales it reads (K + K / 32 * 4 bytes a row) and the f32 output it writes (N * 4 a row, read too when it adds:
+// acc), as --prof's gemv_bytes / gemm_bytes count them, without the weights. The rows are the route's: the one-token
+// GEMV one (two in the two-pass form), 2-8 rows T (2T two-pass), the tile and H8 the padded Mp. A tile split over K
+// adds into its output once a later piece: each piece after the first reads and writes it again. H8 is counted as the
+// tile without split (its rotated int8 activations are as many bytes). The CPU's share (HostCpuGemv) as the GEMV
+inline uint64_t act_bytes(const Plan& p, uint64_t K, uint64_t N, uint64_t T, uint64_t Mp, int acc) {
+  uint64_t rows = Mp, outs = acc ? 2 : 1;
+  switch (p.route) {
+    case Route::HostCpuGemv:
+    case Route::Gemv: rows = p.gemv.fused ? 2 : 1; break;
+    case Route::GemvMt: rows = p.mt.fused ? 2 * T : T; break;
+    case Route::Tile: outs += 2ull * (uint64_t)(p.tile.splits > 1 ? p.tile.splits - 1 : 0); break;
+    default: break;
+  }
+  return rows * (K + K / 32 * 4) + rows * N * 4 * outs;
+}
+// (ARC_LAUNCH_STATS=1: the planned products' activation bytes so far, all engines; runz prints them a token and a
+//  prompt chunk, tests/launch_budget.txt keeps a row's)
+inline std::atomic<uint64_t> act_bytes_n{0};
 
 // One product (design 3.1). Phase 1 carries what today's calls take; the fields Phase 2's planner needs (batching,
 // epilogue kinds, exactness) are added as the routes move
