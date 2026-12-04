@@ -153,16 +153,27 @@ class GgufFile {
   // stays in o's mapping: o must outlive this file's use of them). For an MTP block in a file of its own (Qwen3.8
   // Flash Next, mtp-*.gguf): the loaders then read blk.N.* as if the model's file had them. Call it before any pointer
   // to a tensor of this file is kept (the list may move). Returns how many were added.
-  int adopt(const GgufFile& o, const std::string& prefix) {
+  // replace (2026-12-04, Qwen4's MTP sidecar): o's tensors under prefix take the place of this file's of the same
+  // names (a tensor stays at its index, so `tensors` still lists each once; a view's name points to o's view)
+  int adopt(const GgufFile& o, const std::string& prefix, bool replace = false) {
     int n = 0;
-    for (const GgufTensor& t : o.tensors)
-      if (t.name.rfind(prefix, 0) == 0 && !find(t.name)) {
+    for (const GgufTensor& t : o.tensors) {
+      if (t.name.rfind(prefix, 0) != 0) continue;
+      auto it = tensor_index.find(t.name);
+      if (it != tensor_index.end()) {
+        if (!replace) continue;
+        tensors[it->second] = t;
+      } else if (find(t.name)) {
+        if (!replace) continue;
+        add_view(t);  // (a view's name here, a tensor's there)
+      } else {
         tensor_index[t.name] = tensors.size();
         tensors.push_back(t);
-        ++n;
       }
+      ++n;
+    }
     for (const GgufTensor& t : o.views_)  // (a fused tensor's views: the MTP block's hc_*_down_inject)
-      if (t.name.rfind(prefix, 0) == 0 && !find(t.name)) {
+      if (t.name.rfind(prefix, 0) == 0 && (replace || !find(t.name))) {
         add_view(t);
         ++n;
       }

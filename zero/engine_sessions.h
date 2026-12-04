@@ -904,6 +904,7 @@
   // tensors are adopted into f_ (data in this file's mapping); its experts pinned in the expert cache; its head mixer
   std::unique_ptr<GgufFile> mtp_file_;
   bool mtp_ext_ = false;
+  bool mtp_own_ = false;  // (mtp_ext_ in place of the model's own block: --mtp-model on Qwen4, adopt_mtp_file)
   cl_mem mtp_hc_norm_ = nullptr;
   GpuWeight mtp_hc_down_, mtp_hc_up_;
   void* mtp_xbuf_ = nullptr;  // (its experts, pinned: pin_mtp_experts; freed in release_all)

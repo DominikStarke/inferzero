@@ -816,8 +816,15 @@
     // (qwen35: a fine-tune shipped without its nextn block takes its base model's, e.g. the Qwen3.8 27B
     //  GGUF's block: --mtp-model <base model .gguf>; drafts are verified, so the output stays the model's own)
     if ((a != "qwen4exp" && a != "qwen35") || !opt.mtp || (!opt.mtp_block && !opt.dflash.empty())) return;
-    const int64_t nb = f_.get_int(a + ".block_count", 0);
-    if (nb <= 0 || f_.get_int(a + ".nextn_predict_layers", 0) > 0) return;  // (a block of its own)
+    // (a model with a block of its own keeps it, but for a head named with --mtp-model (2026-12-04, Qwen4 step 0
+    //  part 2: unsloth's mtp-Qwen4-35B-A3B-Q8_0.gguf, the same block in Q8_0 where the model file has it in Q5_K):
+    //  that head's blk.N.* then take the place of the file's own (mtp_own_), and nothing next to the model is looked
+    //  for. Its experts are pinned on the GPU as a head of its own, and the expert file is one of its own
+    //  (ExpertStore::fp_extra): the model's file stays as the default run writes it)
+    const bool own = f_.get_int(a + ".nextn_predict_layers", 0) > 0;
+    if (own && (a != "qwen4exp" || opt.mtp_model.empty())) return;
+    const int64_t nb = f_.get_int(a + ".block_count", 0) - (own ? 1 : 0);  // (the model's own blocks)
+    if (nb <= 0) return;
     const std::string mp = "blk." + std::to_string(nb) + ".";
     auto fits = [&](const std::string& p) {
       try {
@@ -847,9 +854,11 @@
       const std::string why = "--mtp-model " + opt.mtp_model + ": not an MTP head of this model (" + a + ", " +
                               std::to_string(nb) + " blocks + 1)";
       if (!opt.mtp_model_soft) throw std::runtime_error(why);
-      zlog::eprintf("inferzero: %s; an mtp-*.gguf next to the model is taken instead, if any\n", why.c_str());
+      zlog::eprintf("inferzero: %s; %s\n", why.c_str(),
+                    own ? "the model's own MTP block is used" : "an mtp-*.gguf next to the model is taken instead, if any");
+      if (own) return;
     }
-    if (!given) {
+    if (!given && !own) {
       namespace fs = std::filesystem;
       std::error_code ec;
       const fs::path dir = fs::path(path_).parent_path();
@@ -859,9 +868,11 @@
       }
     }
     if (!mtp_file_) return;
-    const int n = f_.adopt(*mtp_file_, mp);
+    const int n = f_.adopt(*mtp_file_, mp, own);
     mtp_ext_ = true;
-    zlog::eprintf("inferzero: MTP head %s (%d tensors)\n", mtp_file_->path.c_str(), n);
+    mtp_own_ = own;
+    zlog::eprintf("inferzero: MTP head %s (%d tensors%s)\n", mtp_file_->path.c_str(), n,
+                  own ? ", in place of the model's own block" : "");
   }
 
   void load_weights() {

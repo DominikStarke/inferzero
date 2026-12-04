@@ -38,6 +38,8 @@
         }
       }
     xc_->st.float_to_q8 = hp.inkling;
+    // (Qwen4 with --mtp-model: its own block's layer left out above, so an expert file of its own, ExpertStore::fp_extra)
+    if (mtp_own_) xc_->st.fp_extra = "the MTP head of " + std::filesystem::path(mtp_file_->path).filename().string();
     xc_->st.open_or_build(f_, path_, pre, hp.n_expert);
     // (staging records per half: ARC_XSTAGE, default 64 = 8 verification tokens x 8 experts)
     // (a layer split's stage: the cache for its own layers' experts, and the MTP block's on the last stage)

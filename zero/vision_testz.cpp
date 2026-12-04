@@ -7,6 +7,9 @@
 // written here or by tools/gemma4v_ref REF_VOUT) instead of the encoder's, for the model run.
 // A Qwen3-VL mmproj (Qwen3.5 / 3.6 / 3.8): the same timing (ARC_PROF) and ARC_VIS_LM / ARC_VIS_LM_FORCE model run, the
 // image placed as the server places it (causal rows, M-RoPE positions, the rotary shift after it); no .g4v files.
+// Qwen4 (its system turn first, reasoning off) also writes, for tools/ref_forward (REF_EMB, REF_POS, REF_ALL):
+// <image>.q4v.bin (the image rows, REF_EMB's header), .q4v.ids (the prompt, the image rows as ple.image_token_id, then
+// the steps' tokens but the last) and .q4v.pos (every position's t, h, w), and prints REF_ALL_FROM.
 // An audio clip (.wav / .mp3 ...) with a Gemma 4 mmproj that hears (gemma4ua: 12B, gemma4a: E2B / E4B): the clip
 // encoded as the server encodes it, then always the model run of ARC_VIS_LM (default <clip>.g4a.lm) on
 // "<audio> Transcribe ..." with the rows in causal pieces of max_chunk, as the server feeds them: 48 greedy steps, or
@@ -27,7 +30,8 @@
 #include <cstdio>
 
 // 32 greedy (or forced) steps from logits l, their log-probs to lm and the tokens to lm.tok; the text printed
-static void lm_steps(Engine& eng, const Tokenizer& tok, std::vector<float> l, const char* lm) {
+static std::vector<int> lm_steps(Engine& eng, const Tokenizer& tok, std::vector<float> l, const char* lm) {
+  std::vector<int> steps;
   std::vector<int> forced;
   if (const char* ff = getenv("ARC_VIS_LM_FORCE")) {
     FILE* f = fopen(ff, "rb");
@@ -47,15 +51,17 @@ static void lm_steps(Engine& eng, const Tokenizer& tok, std::vector<float> l, co
     fwrite(lp.data(), 4, lp.size(), fl);
     const int t = step < (int)forced.size() ? forced[step] : (int)(std::max_element(l.begin(), l.end()) - l.begin());
     fwrite(&t, 4, 1, ft);
+    steps.push_back(t);
     text += tok.piece(t);
     l = eng.forward(&t, 1);
   }
   fclose(fl);
   fclose(ft);
   printf("model: %s\n", text.c_str());
+  return steps;
 }
 
-static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im) {
+static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im, const char* image) {
   VisionQwen3VL vis(mmproj, eng);
   int n_tok = 0, gw = 0, gh = 0;
   std::vector<float> emb = vis.encode(im, n_tok, gw, gh);
@@ -74,7 +80,9 @@ static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im) {
     Tokenizer tok(eng.gguf());
     eng.reset();
     eng.rope_shift = 0;
-    const std::vector<int> pre = tok.encode("<|im_start|>user\n<|vision_start|>", true);
+    // (Qwen4: its template's system turn always comes first; reasoning off, as the closed <think> below)
+    const std::string sys = eng.hp.qwen4 ? "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n" : "";
+    const std::vector<int> pre = tok.encode(sys + "<|im_start|>user\n<|vision_start|>", true);
     const std::vector<int> post =
         tok.encode("<|vision_end|>Describe this image in detail.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
     eng.forward(pre.data(), (int)pre.size());
@@ -87,7 +95,39 @@ static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im) {
     }
     eng.forward_embd(emb.data(), n_tok, false, false, rp.data());
     eng.rope_shift = std::max(gw, gh) - n_tok;
-    lm_steps(eng, tok, eng.forward(post.data(), (int)post.size()), lm);
+    const std::vector<int> steps = lm_steps(eng, tok, eng.forward(post.data(), (int)post.size()), lm);
+    if (eng.hp.qwen4) {
+      // for tools/ref_forward (REF_EMB, REF_POS, REF_ALL; 2026-12-04): <image>.q4v.bin the image rows (header n_tok,
+      // n_out, the first row's position), .q4v.ids the prompt (the image rows as ple.image_token_id, the id the
+      // n-gram hash takes for them) and the steps' tokens but the last, .q4v.pos every position's (t, h, w)
+      const std::string base = std::string(image) + ".q4v";
+      std::vector<int> ids = pre;
+      ids.insert(ids.end(), (size_t)n_tok, eng.hp.ple_img >= 0 ? eng.hp.ple_img : 0);
+      ids.insert(ids.end(), post.begin(), post.end());
+      const size_t n_prompt = ids.size();
+      ids.insert(ids.end(), steps.begin(), steps.end() - 1);
+      std::vector<int> ps(ids.size() * 3);
+      for (size_t j = 0; j < ids.size(); ++j) {
+        const bool img = j >= (size_t)t && j < (size_t)(t + n_tok);
+        const int sh = j >= (size_t)(t + n_tok) ? eng.rope_shift : 0;
+        ps[3 * j] = img ? rp[3 * (j - t)] : (int)j + sh;
+        ps[3 * j + 1] = img ? rp[3 * (j - t) + 1] : (int)j + sh;
+        ps[3 * j + 2] = img ? rp[3 * (j - t) + 2] : (int)j + sh;
+      }
+      const int hd[3] = {n_tok, eng.hp.n_embd, t};
+      FILE* fb = fopen((base + ".bin").c_str(), "wb");
+      FILE* fi = fopen((base + ".ids").c_str(), "w");
+      FILE* fp = fopen((base + ".pos").c_str(), "wb");
+      if (!fb || !fi || !fp) throw std::runtime_error("cannot write " + base + ".*");
+      fwrite(hd, 4, 3, fb);
+      fwrite(emb.data(), 4, emb.size(), fb);
+      for (size_t j = 0; j < ids.size(); ++j) fprintf(fi, j ? ",%d" : "%d", ids[j]);  // (ref_forward's @file form)
+      fwrite(ps.data(), 4, ps.size(), fp);
+      fclose(fb);
+      fclose(fi);
+      fclose(fp);
+      printf("%s.bin / .ids / .pos: %zu positions, the steps from REF_ALL_FROM=%zu\n", base.c_str(), ids.size(), n_prompt - 1);
+    }
   }
   return 0;
 }
@@ -217,7 +257,7 @@ int main(int argc, char** argv) {
       fseek(f, 0, SEEK_SET);
       if (fread(b.data(), 1, b.size(), f) != b.size()) throw std::runtime_error("cannot read image");
       fclose(f);
-      return qwen_main(eng, argv[2], img::decode(b));
+      return qwen_main(eng, argv[2], img::decode(b), argv[3]);
     }
     VisionGemma4V vis(argv[2], eng);
     if (argc > 4) vis.min_tokens = vis.max_tokens = atoi(argv[4]);

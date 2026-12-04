@@ -369,6 +369,10 @@ struct ExpertStore {
   //  records, the rows dequantized and requantized as they are written; set by the engine before open_or_build. Its
   //  recipe joins the file's fingerprint only when set, so every other model's expert file keeps its name and bytes)
   bool float_to_q8 = false;
+  // (2026-12-04: a layout other than the model file's default, in the fingerprint when set, so that it gets a file of
+  //  its own instead of rewriting the default's: Qwen4 with its MTP head from another file, whose layer is then not in
+  //  the expert file. Empty for every other model: their files keep their names)
+  std::string fp_extra;
   static bool is_float_type(uint32_t t) { return t == GGML_BF16 || t == GGML_F16 || t == GGML_F32; }
   uint32_t rec_type(uint32_t t) const { return float_to_q8 && is_float_type(t) ? (uint32_t)GGML_Q8_0 : t; }
   void open_or_build(const GgufFile& f, const std::string& gguf_path, const std::vector<std::string>& prefixes, int n_exp,
@@ -387,6 +391,7 @@ struct ExpertStore {
     mix(name.data(), name.size());
     mix(&kVersion, 4);
     if (float_to_q8) mix("float experts as Q8_0", 21);
+    if (!fp_extra.empty()) mix(fp_extra.data(), fp_extra.size());
     char hex[17];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)fp);
     const std::string file = name + "-" + std::string(hex).substr(0, 8) + ".experts";

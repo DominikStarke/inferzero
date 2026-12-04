@@ -193,13 +193,32 @@ Every step: bit for bit against step 0, the launch budget (a Qwen4 row added at 
    shared-layer version is done (step 0 is not released).
 6. **Vision:** the Qwen3-VL encoder from a BF16 / F16 / F32 mmproj with output 2048; image rows take the PLE token
    248056 as Flash Next's do.
+   - Done in part 2 (`feat/qwen4-p2`). unsloth's mmproj-BF16 runs on the encoder's f16 path as it is (no BF16
+     value outside f16's range). The f32 reference now takes image rows: `REF_EMB` plus `REF_POS`, each position's
+     (t, h, w), rotated as llama.cpp's IMROPE, the QSA indexer's pooled keys at their block's first member. A
+     640x400 picture, 32 greedy steps: KL 0.00091 mean, 0.0086 max, the same top token 32 / 32.
+   - llama.cpp b12973's mtmd answers differently from the third token ("displays" where the reference gives
+     "is" 0.825 and "displays" 0.028). Its prompt, image markers, M-RoPE positions, PLE image id and stream copies
+     equal ours by reading its source. The cause is on its side and was not found. The same check with Qwen3.6-35B
+     (the same encoder shape) and Qwen3.5-4B agrees with llama.cpp.
+   - Found on the way: the GPU's QSA indexer (`qsa_pool` / `qsa_q`) rotates with 1-D cache positions, not the image
+     rows' M-RoPE ones. It matters for image prompts past QSA's dense range only (Qwen4 and Flash Next); text is
+     unaffected. Fixed on its own branch, `fix/qsa-mrope`.
 7. **MTP:** the `mtp-*.gguf` sidecar through Flash Next's path (`engine.h` ~592).
+   - Done in part 2: `--mtp-model mtp-Qwen4-35B-A3B-Q8_0.gguf` replaces the file's own blk.40 (Q5_K) with the
+     sidecar's (Q8_0). Its experts are pinned on the GPU (0.80 GiB), and it gets an expert file of its own
+     (`ExpertStore::fp_extra`), so the default run's 18 GB file is left as it is. Acceptance: 47.7 / 61.3 % (chat /
+     code), against the in-file block's 47.6 / 59.5 %, at 0.73 GiB more. No gain, so it is not offered to users. The
+     shared layer's drafting design decides whether it stays.
+   - Without `--mtp-model` nothing changes: Qwen4's golden hashes equal part 1's.
 8. **f32 reference** (`tools/ref_forward.cpp` qwen4exp_layers): Qwen4's shapes and names. Then KL ≤ 0.015 and the
    same top token ≥ 98 % (reference near-ties apart) token by token over hundreds of positions, reporting the max.
    Greedy text equal to a llama.cpp build at or after 74e7f446 (the local builds in `C:\Users\rizag\llama-builds` are
    older: a new one is needed).
 9. **Golden hashes, the launch budget row, gemm_check's shapes;** `--slots-check`, `--snap-test`; the kit's model
    list.
+   - The launch budget row went in with part 2: 892 launches a token (floor 403), 1,688 a 512-row chunk. gemm_check's
+     shapes and the kit's list come with Phase 2.
 10. **Docs:** the CHANGELOG and a before-after row with the KL. models.md, USAGE.md and CONTRIBUTING 3.2's table
     row wait for the shared-layer version, the one users get.
 

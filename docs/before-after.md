@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, Qwen4-35B-A3B step 0 part 2: vision and the MTP sidecar, references only** (`zero/vision_testz.cpp`,
+  `tools/ref_forward.cpp` `REF_POS`, `zero/engine_load.h` `adopt_mtp_file`, `src/gguf.h` `adopt`,
+  `zero/expert_store.h` `fp_extra`, `tests/launch_budget.txt`; docs/design-qwen4.md). The laptop (125H, driver
+  32.0.101.9175), unsloth's UD-IQ4_XS with its mmproj-BF16 and mtp-Qwen4-35B-A3B-Q8_0.gguf.
+  - **Vision against the f32 reference:** a 640x400 picture (three shapes and "INVOICE 4821", 260 image rows),
+    "Describe this image in detail.", 32 greedy steps. `ref_forward` takes the GPU encoder's rows (`REF_EMB`) at their
+    M-RoPE positions (`REF_POS`). KL mean 0.00091, max 0.0086; the same top token 32 / 32.
+  - **Against llama.cpp b12973's mtmd** (the same prompt through a template file, greedy): the texts part at the
+    third token, "This image displays" against our "This image is". The reference gives "is" 0.825 and "displays"
+    0.028 (ours: 0.822 / 0.029). Qwen3.6-35B (the same encoder shape) and Qwen3.5-4B on the same picture agree with
+    llama.cpp for 13 and 7 tokens, up to near-ties.
+  - **The MTP sidecar** (`--mtp-model`, in place of the file's own blk.40), 256 tokens:
+
+    | Prompt | in-file block (Q5_K): accepted, tokens a pass | sidecar (Q8_0) |
+    |---|---|---|
+    | chat (three paragraphs) | 107 / 225 (47.6 %), 2.01 | 106 / 222 (47.7 %), 1.99 |
+    | code (C++) | 156 / 262 (59.5 %), 2.56 | 157 / 256 (61.3 %), 2.61 |
+
+    All four give plain decoding's tokens. Model and buffers 6.51 → 7.24 GiB (the head's experts pinned on the GPU,
+    0.80 GiB); an expert file of its own, 17.4 GB, next to the default's 18.0 GB.
+  - **Unchanged:** without `--mtp-model` Qwen4's golden base / short / mtp / slots equal part 1's (9022F2FA10582843,
+    0718BB0210A1001A, A6DCD027346E9F12, OK). `ref_forward` on text: every position's log-probs equal the base
+    build's, byte for byte. Launch budget: Qwen4's row added, 892 a token (floor 403) and 1,688 a 512-row chunk,
+    measured on step 0's path.
+
 - **2026-12-04, Qwen4-35B-A3B on Flash Next's path: step 0, the reference only** (`src/gguf.h` `split_fused`,
   `zero/engine_setup.h` `hp.qwen4`, `zero/kernels/ops_flashnext.cl` `hc_up1`, `zero/engine_stream.h` the F32 router,
   `src/tokenizer.h`, `src/chat.h` `render_qwen4`, `tools/server_catalog.h`; docs/design-qwen4.md). Measured on the laptop
