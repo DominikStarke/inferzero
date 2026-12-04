@@ -81,6 +81,7 @@
     gpu_bytes += bytes;
     if (opt.dry) return nullptr;
     mems_.push_back(cl_.buffer(CL_MEM_READ_WRITE, bytes, host));
+    if (mems_.back()) mems_.back()->site_file = at.file_name(), mems_.back()->site_line = (unsigned)at.line();
     return mems_.back();
   }
   // releases a buffer of buf() before the engine ends (an encoder growing its buffers; its from() views go with it)

@@ -647,6 +647,17 @@ The 4B is bimodal: run first on a cool laptop it gave 968-985 (pp512) and 892-94
 811-833 / 753-800. The 9B's pp512 jumped the same way (~298 against ~265). The old rule's bar would be 42-48 % for
 the 4B, which nothing would fail. Hence the pairs. Other cards' rows come from the kit (J).
 
+**Open: the B580's Inkling pp512 with the layer on** (#123, menaechus, Windows, driver 32.0.101.9175, 2026.12.03.01,
+Inkling 2 Mini Q4_K_M; read 2026-12-04). `ARC_GEMM_SHARED=1`: pp512 328 -> 37 tok/s in every run (the profile
+1,009 -> 13,030 ms); pp4096 382 = 387, tg128 31.1 -> 35.1; golden hashes equal. Only three kernels slow down, the
+same launches each: `decode_w8` 555 -> 4,977 ms, `moe_gateup` 130 -> 4,913, `moe_down` 65 -> 2,879. Every other
+kernel, the dense GEMMs that read `decode_w8`'s output included, is within 5 %. Phase 1's layer runs today's
+functions as they are: no buffer, sync, local size or build option of its own; its spill record is one
+`zeKernelGetProperties` at a kernel's creation. Those three kernels are the ones that read the raw quantized weights
+and the expert cache's records. The card is near full (GPU buffers 10.26 of 11.60 GiB), so the suspect is memory the
+driver placed in system memory after the load check (which found nothing). Not a step's cost until that is ruled
+out: the ask is `ARC_XPLACE=3`, which rates every buffer again after the prompt runs, with and without the switch.
+
 ## F. Memory plan baseline
 
 `--ctx auto`'s choice and its memory line per model. On the laptop at `ARC_GPU_MEM_GB` = 6 / 8 / 12 / 16; on discrete

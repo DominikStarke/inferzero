@@ -2046,6 +2046,8 @@ static int run_main(int argc, char** argv) {
       double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       printf("pp%d run %d: %.1f ms  ->  %.1f tokens/s\n", bench_pp, r, ms, bench_pp / ms * 1000.0);
     }
+    fflush(stdout);
+    eng.placement_recheck("after the prompt runs");  // (ARC_XPLACE=3 only, issue #123)
     // (--prof: the table is the last prompt pass alone. Profiling stayed on before 2026-12-03, so the plain tokens
     //  below joined the table (a 512 chunk's launches counted with the generated tokens', test_launch_budget's chunk
     //  column) and were timed with an event and a wait a kernel)
