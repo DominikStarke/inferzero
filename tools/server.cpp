@@ -1662,6 +1662,7 @@ static int server_main(int argc, char** argv) {
   }
   std::unique_ptr<Loaded> cur;
   std::string unloaded_path;  // (the chat model unloaded in Settings: first in /v1/models while none is loaded)
+  std::map<std::string, std::string> former_alias;  // (a name a model was served under -> its file; find_model)
   if (no_chat)
     zlog::eprintf("no chat model (-m none): speech to text only; a chat request naming a model loads it\n");
   else
@@ -1774,6 +1775,13 @@ static int server_main(int argc, char** argv) {
         catalog = scan_models();
       }
     }
+    // (a name a model had while loaded, which the catalog lists under another: -m <file> names it by the file's stem,
+    //  "Qwen3.5-4B-UD-Q4_K_XL", the catalog by its own alias. After an unload, or a switch away, a request naming the
+    //  old name got "no chat model is loaded" though Settings had offered the unload as one a request undoes
+    //  (can_unload matches the file). That file's catalog entry, its first variant)
+    if (auto it = former_alias.find(want); it != former_alias.end())
+      for (const ModelInfo& m : catalog)
+        if (m.supported && same_file(m.path, it->second)) return &m;
     return nullptr;
   };
 
@@ -2391,6 +2399,7 @@ static int server_main(int argc, char** argv) {
           zlog::eprintf("unloading %s (asked)\n", cur->alias.c_str());
           if (cur->srv) cur->srv->save_held();
           unloaded_path = cur->path;
+          former_alias[cur->alias] = cur->path;
           cur.reset(), zmet::unloaded();
         }
         return rs.send(200, "application/json", state().dump());
@@ -2762,6 +2771,7 @@ static int server_main(int argc, char** argv) {
           const auto t0 = clk::now();
           zlog::eprintf("switching model: %s -> %s\n", prev_alias.c_str(), m->alias.c_str());
           if (cur && cur->srv) cur->srv->save_held();  // (switching back later loads the conversation instead of redoing it)
+          if (cur) former_alias[cur->alias] = cur->path;  // (switching back by the name it had: find_model)
           cur.reset(), zmet::unloaded();  // frees the GPU memory first
           ServeOpts s2 = so;
           // The startup context belongs to this model too when it is loaded again after an explicit unload.
