@@ -4,7 +4,8 @@
 
 - **The contributor kit keeps the server's host-weights line (#123).** Section F's excerpt of `serverz --ctx auto`
   now includes "X GiB of the weights in host memory". The server's plan counts the encoder reserve and the snapshots,
-  so it can put more of the weights on the host than `runz` does: 7.80 GiB against 0.52 on a B580 12 GB with the 27B.
+  so it can put more of the weights on the host than `runz` does: on a B580 12 GB with the 27B it kept 7.80 GiB of
+  them on the GPU against `runz`'s ~10.3, about 2.5 GiB more on the host.
   The excerpt dropped that line, so the kit didn't show why the server's generation can be slower than `runz`'s.
   Both `contrib_kit.ps1` and `contrib_kit.sh`.
 
