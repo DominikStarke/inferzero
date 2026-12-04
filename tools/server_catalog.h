@@ -571,14 +571,32 @@ static std::vector<ModelInfo> scan_models() {
 // a DFlash2 drafter found next to a model is used only when the automatic context with it is at least this long (27B
 // with images, MTP and the drafter: 8,192 tokens; without the drafter 45,056)
 constexpr int kDflashMinCtx = 32768;
+// The Qwen version a name carries ("Qwen3.6-35B-A3B-DFlash2" -> "3.6", "Qwen4-35B-A3B" -> "4"), lower case; empty if
+// none. find_dflash's veto: a drafter's config names no target, and same-sized models of two versions share
+// hidden_size and num_target_layers (Qwen4-35B-A3B and Qwen3.6-35B-A3B: 2048 / 40, the same vocabulary)
+static std::string qwen_version(const std::string& name) {
+  const std::string s = lower_ascii(name);
+  for (size_t p = s.find("qwen"); p != std::string::npos; p = s.find("qwen", p + 1)) {
+    size_t e = p + 4;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) || (s[e] == '.' && e + 1 < s.size() && isdigit((unsigned char)s[e + 1])))) ++e;
+    if (e > p + 4) return s.substr(p + 4, e - p - 4);
+  }
+  return "";
+}
 static std::string find_dflash(const std::string& model) {
   namespace fs = std::filesystem;
   int64_t n_embd = 0, n_layer = 0;
+  // (the model's Qwen version from its file name, else its general.name / basename: a drafter named for another
+  //  version is skipped. 2026-12-04: Qwen4-35B-A3B loaded Qwen3.6-35B-A3B's drafter. No version in any of them: the
+  //  shapes alone decide, as before, so a renamed file still finds its drafter)
+  std::string ver = qwen_version(fs::path(model).filename().string());
   try {
     const GgufFile g(model);
     const std::string arch = g.get_str("general.architecture", "");
     n_embd = g.get_int(arch + ".embedding_length", 0);
     n_layer = g.get_int(arch + ".block_count", 0) - g.get_int(arch + ".nextn_predict_layers", 0);
+    if (ver.empty()) ver = qwen_version(g.get_str("general.name", ""));
+    if (ver.empty()) ver = qwen_version(g.get_str("general.basename", ""));
   } catch (const std::exception&) {
     return "";
   }
@@ -594,6 +612,8 @@ static std::string find_dflash(const std::string& model) {
     for (const auto& d : dir_list(fs::path(dir))) {
       const std::string dn = lower_ascii(d.path().filename().string());
       if (!d.is_directory(ec) || dn.rfind("models--", 0) != 0 || dn.find("dflash") == std::string::npos) continue;
+      const std::string dv = qwen_version(dn);
+      if (!ver.empty() && !dv.empty() && dv != ver) continue;  // (a drafter for another Qwen version)
       for (const auto& s : dir_list(d.path() / "snapshots")) {
         if (!fs::exists(s.path() / "model.safetensors", ec)) continue;
         std::ifstream f(s.path() / "config.json", std::ios::binary);
