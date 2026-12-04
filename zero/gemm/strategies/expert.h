@@ -554,7 +554,8 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
 }
 // moe_gemm's tiles' register file: 128 registers where the kind's entry says so (B-series with DPAS offered:
 // zero/gemm/kind_defaults.h), else 256. ARC_MOE_GRF=128 / 256 decides on any GPU. Moved from zero/xe2/engine_xe2.h
-// (xe2_moe_grf), 2026-12-05
+// (xe2_moe_grf), 2026-12-05. (One test-only change with it: ARC_NO_SG8=1 on an Alchemist card offering DPAS got 128
+// from the traits before; its kind gives 256, as for the dense entries)
 std::string moe_gemm_grf() const {
   static const char* e = getenv("ARC_MOE_GRF");  // (read once)
   const bool grf128 = e ? std::string(e) == "128" : gemm_defaults().moe_grf128;

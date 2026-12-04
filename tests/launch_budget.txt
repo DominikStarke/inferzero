@@ -10,13 +10,17 @@
 # Columns, tab-separated: model file, card (OpenCL name and PCI id), launches a token, floor a token, launches a 512 chunk, floor a chunk, ways, activation bytes a token, activation bytes a 512 chunk, host us a token
 # The last three (design 3.8, added 2026-12-05 on main c5354a22): ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32, the
 # dense products' activation bytes from their plans (zero/gemm/gemm_op.h act_bytes; equal with ARC_GEMM_SHARED off and
-# on, checked exactly) and the host's appending + argument-setting us a token (the higher of two runs; fails above 1.5x).
-Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	7119680	3740218176	1680
-Qwen3.5-9B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	9081344	4945033728	1720
-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf	Intel(R) Arc(TM) Graphics 0x7d55	837	321	1522	-	2 3 1 8 7	22700544	17458740864	2830
-Qwen3.6-35B-A3B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	632	241	1232	-	2 3 1 4 6 8 7	4492544	1989357824	1900
-Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	1387	385	2341	-	1 2 3 4 6 8 7	3977216	1763462944	4700
+# on, checked exactly) and the host's appending + argument-setting us a token (fails above 1.5x).
+# The host time since 2026-12-05 (the Researcher's decision): the lowest of three runs, in the rows and in the test
+# (-HostRuns 3), the least disturbed run. The rows re-measured that way on main 94b165ef the same day (main's own 27B
+# had been over 1.5x its old row, the higher of two runs, so the check failed merges at random). The laptop's
+# spread is large: three runs of one model differed up to 2.5x (the 4B 1,440 / 3,570 / 2,700).
+Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	7119680	3740218176	1440
+Qwen3.5-9B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	9081344	4945033728	1810
+Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf	Intel(R) Arc(TM) Graphics 0x7d55	837	321	1522	-	2 3 1 8 7	22700544	17458740864	4010
+Qwen3.6-35B-A3B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	632	241	1232	-	2 3 1 4 6 8 7	4492544	1989357824	2200
+Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	1387	385	2341	-	1 2 3 4 6 8 7	3977216	1763462944	5830
 # Qwen4-35B-A3B: measured 2026-12-04 on step 0's path (c39c52ac, the reference port; Flash Next's floor rule: 10 a layer,
 # 2 for the per-layer embeddings, 1 for the head). Its activation bytes since 2026-12-05 count its f32 / BF16 products
 # too (the f32 strategy: the PLE key / value, the f32 router, gemm_ab, the HC mixers' hc_gemm_f32).
-Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf	Intel(R) Arc(TM) Graphics 0x7d55	892	403	1688	-	2 3 1 4 6 8 7	9093632	7887806976	2970
+Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf	Intel(R) Arc(TM) Graphics 0x7d55	892	403	1688	-	2 3 1 4 6 8 7	9093632	7887806976	3520

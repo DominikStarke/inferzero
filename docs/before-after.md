@@ -103,7 +103,9 @@ That property is what every speed change is held to:
     main. With the check mode on, the same 63 cases give no outside products.
   - **Launches and activation bytes:** every row equal.
   - **Per-kind defaults:** `tests/test_gemm_params.cpp`, 10,656 cases equal (37 switch settings, the MoE ones
-    included).
+    included). One test-only case changes, as in the dense entries' change: `ARC_NO_SG8=1` (the 16-lane kernels forced
+    on an 8-lane GPU) on an Alchemist card that offers DPAS builds moe_gemm with 256 registers instead of 128. The
+    128 default is now the B-series kind's, not a trait's. Real hardware gets the same value as before on every kind.
   - **Host time a token** (`ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32`, A B B A against main's build, appending +
     arguments): noise. The budget test's one OVER, the 27B at 4.38 ms against its row's 2.83, is the laptop's spread:
     main's own 27B gave 4.95 ms in run 1 below. The 27B is a dense model, which the change does not touch.
@@ -114,6 +116,28 @@ That property is what every speed change is held to:
     | Qwen4 | 5.65 + 1.84 | 4.77 + 1.66 | 2.51 + 1.10 | 2.30 + 1.04 | 11.27, 12.04 / 12.00, 11.98 |
     | 35B | 1.53 + 0.60 | 1.57 + 0.63 | 1.57 + 0.66 | 1.51 + 0.65 | 21.30, 21.43 / 21.26, 21.27 |
 
+  - **Inkling's host time**, the model that runs `plan_experts` most (its loop runs layers 6-17 three times a token). A B B A twice,
+    the same settings, µs a token:
+
+    | Build | Runs | Mean | Lowest |
+    |---|---|---:|---:|
+    | main | 5,130 / 6,810 / 7,790 / 6,490 | 6,555 | 5,130 |
+    | branch | 5,800 / 6,730 / 7,760 / 6,350 | 6,660 | 5,800 |
+
+    The means differ by 1.6 %, inside the 5.1-7.8 ms spread of either build.
+  - **The budget's host time** is now the lowest of three runs, in the test (`-HostRuns 3`) and in the rows, the
+    Researcher's decision. Re-measured on main 94b165ef, µs a token:
+
+    | Model | Three runs | New row | Old row (the higher of two) |
+    |---|---|---:|---:|
+    | 4B | 1,440 / 3,570 / 2,700 | 1,440 | 1,680 |
+    | 9B | 1,810 / 2,310 / 2,620 | 1,810 | 1,720 |
+    | 27B | 4,010 / 4,260 / 4,670 | 4,010 | 2,830 |
+    | 35B | 2,200 / 3,090 / 2,940 | 2,200 | 1,900 |
+    | Inkling | 5,830 / 6,860 / 5,950 | 5,830 | 4,700 |
+    | Qwen4 | 3,520 / 6,640 / 4,180 | 3,520 | 2,970 |
+
+    Most rows rose: the laptop runs slower today than when the old rows were measured, on main's own build.
   - **Speed:** not measured at `--bench-pp 4096 --n 256`, because everything is bit for bit.
 
 - **2026-12-05, Phase 2's item 2 (Qwen4 as the pilot): the GEMV, tile and f32 strategies** (`zero/gemm/strategies/`

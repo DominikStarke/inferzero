@@ -255,8 +255,14 @@ static std::string plan_params_text(const gemm::Plan& p) {
       if (p.route == gemm::Route::ExpertRg)
         snprintf(b, sizeof b, "tm %d ny %d%s%s%s", x.tm, x.rg_ny, x.rgx ? " rgx" : "",
                  x.q2g ? " two-pass" : "", x.rg_imul ? " imul" : "");
-      else if (p.route == gemm::Route::ExpertGemm)
-        snprintf(b, sizeof b, "cg %d wy %d%s%s", x.cg, x.wy, x.ink_g ? " inkling" : "", x.nv_fold ? " nv-fold" : "");
+      else if (p.route == gemm::Route::ExpertGemm) {
+        // (moe_gemm takes the planned CG only for a matrix whose rows it divides: N % (16 x CG) == 0, else CG 1; the
+        //  line says so rather than print a CG a matrix may not run, the Researcher's review)
+        char cgs[48];
+        if (x.cg > 1) snprintf(cgs, sizeof cgs, "cg %d (1 where N %% %d)", x.cg, 16 * x.cg);
+        else snprintf(cgs, sizeof cgs, "cg 1");
+        snprintf(b, sizeof b, "%s wy %d%s%s", cgs, x.wy, x.ink_g ? " inkling" : "", x.nv_fold ? " nv-fold" : "");
+      }
       else
         snprintf(b, sizeof b, "tm %d rows gu %d dn %d%s%s%s%s grf gu %d dn %d", x.tm, x.gu_rows,
                  x.dn_rows, x.asct ? " asct" : "", x.gu2 ? " gu2" : "", x.q2f ? " Q2F" : "", x.down_tile ? " down-tile" : "",

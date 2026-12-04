@@ -13,9 +13,13 @@
     GPU Max's 4 / 8 rows a sub-group and 4 column groups, and the B-series' 128-register expert GEMM
     (`xe2_moe_grf` before, in `zero/xe2/engine_xe2.h`). A switch set by hand still wins. `tests/test_gemm_params.cpp`
     checks every kind against the old expressions, with the MoE switches among its 37 settings: 10,656 cases, all
-    equal.
+    equal. One test-only case changes, as with the dense entries: `ARC_NO_SG8=1` on an Alchemist card that offers DPAS
+    now builds the expert GEMM with 256 registers, not 128, because the 128 default belongs to the B-series kind.
   - **The check mode** (`ARC_GEMM_SHARED=1 ARC_GEMM_PLAN=1`) prints each expert plan with its values.
   - No switch changed name or meaning.
+  - **The launch budget's host time is the lowest of three runs.** `tests/test_launch_budget.ps1` (`-HostRuns 3`)
+    and the rows in `tests/launch_budget.txt`, which were re-measured that way on main. One run was too noisy on the
+    laptop: main's own 27B went past 1.5 times its row.
 
 - **The shared GEMM layer takes over the GEMV, prompt tile and f32 routes (Phase 2, Qwen4's item 2).** Nothing
   changes for users: the logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.

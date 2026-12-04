@@ -1,7 +1,7 @@
 # The launch budget (docs/design-shared-gemm.md 3.7 and 3.16; docs/gemm-inventory.md table G): per model in
 # tests/launch_budget.txt, the kernel launches of one generated token and of one 512-row prompt chunk must not grow.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_launch_budget.ps1 [-Models a.gguf,b.gguf]
-#       [-Budget <file>] [-TimeoutS 1200] [-AllowNone]
+#       [-Budget <file>] [-TimeoutS 1200] [-HostRuns 3] [-AllowNone]
 # Per model, two runs through bench\gpu_guard.ps1, as table G measured them:
 #   a token  ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32: "launches: N per token"
 #   a chunk  runz --bench-pp 512 --n 1 --prof: the launches of the profile's table (the last profiled prompt pass)
@@ -24,8 +24,10 @@ param(
   [string[]]$Models = @(),
   [string]$Budget = "",
   [int]$TimeoutS = 1200,
+  [int]$HostRuns = 3,
   [switch]$AllowNone
 )
+if ($HostRuns -lt 1) { $HostRuns = 1 }
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $runz = Join-Path $root "bin\runz.exe"
@@ -42,6 +44,10 @@ $Models = @($Models | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 #   10 host us a token                 "host X ms appending + Y ms setting arguments per token", (X + Y) * 1000
 # The bytes come from the plan's values, so they are compared exactly (OVER / UNDER as the launches). The host time is
 # measured, so it is OVER only above 1.5 times its row, and never UNDER (a faster run lowers no row by itself).
+# (Since 2026-12-05, the Researcher's decision: the host time is the lowest of -HostRuns token runs, 3 by default, the
+#  least disturbed one. One run was noise on the laptop: main's own 27B came out at 1.5-1.75x its row, so the check
+#  failed merges at random. The rows in launch_budget.txt are measured the same way, the lowest of three. The other
+#  runs' launches a token must equal the first's, else an ERROR)
 $rows = @()
 function Get-Col($c, [int]$i) { if ($c.Count -gt $i -and $c[$i].Trim() -match '^\d+(\.\d+)?$') { [double]$c[$i].Trim() } else { -1 } }
 foreach ($l in (Get-Content $Budget -Encoding UTF8)) {
@@ -63,6 +69,15 @@ if ($Models.Count -eq 0) {
 }
 if ($Models.Count -eq 0) { throw "no models: give -Models a.gguf,b.gguf" }
 
+# the host time a token in us from a token run's output ("host X ms appending + Y ms setting arguments per token"), -1
+# if not printed
+function Get-HostUs([string]$o) {
+  if ($o -match 'host ([\d.]+) ms appending \+ ([\d.]+) ms setting arguments per token') {
+    return [math]::Round(([double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture) +
+                          [double]::Parse($matches[2], [Globalization.CultureInfo]::InvariantCulture)) * 1000)
+  }
+  return -1
+}
 # one guarded runz run; its output as text
 function Invoke-Runz([string[]]$a) {
   # (5.1 with "Stop" ends the script at a child's first stderr line: "Continue" for the run)
@@ -110,10 +125,21 @@ try {
     foreach ($mm in [regex]::Matches($o2, '\((\d+) launches\)')) { $chunk += [int]$mm.Groups[1].Value }
     $abtok = if ($o1 -match 'activation bytes: (\d+) per token') { [double]$matches[1] } else { -1 }
     $abchunk = if ($o1 -match 'activation bytes: (\d+) a 512-row prompt') { [double]$matches[1] } else { -1 }
-    $hostus = if ($o1 -match 'host ([\d.]+) ms appending \+ ([\d.]+) ms setting arguments per token') {
-      [math]::Round(([double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture) +
-                     [double]::Parse($matches[2], [Globalization.CultureInfo]::InvariantCulture)) * 1000)
-    } else { -1 }
+    $hostus = Get-HostUs $o1
+    # (the host time: the lowest of -HostRuns token runs; the first above is one of them. Each other run's launches a
+    #  token must be the first's)
+    $hostAll = @($hostus)
+    $env:ARC_LAUNCH_STATS = "1"
+    for ($k = 2; $k -le $HostRuns -and $c1 -eq 0; $k++) {
+      $ok = Invoke-Runz @($m, "--bench-pp", "512", "--n", "32")
+      if ($script:code -ne 0) { $c1 = $script:code; break }
+      $tk = if ($ok -match 'launches: (\d+) per token') { [int]$matches[1] } else { -1 }
+      if ($tk -ne $tok) { Write-Host "ERROR    $name : host run $k gave $tk launches a token, the first $tok"; $errors++ }
+      $h = Get-HostUs $ok
+      $hostAll += $h
+      if ($h -ge 0 -and ($hostus -lt 0 -or $h -lt $hostus)) { $hostus = $h }
+    }
+    Remove-Item Env:ARC_LAUNCH_STATS -ErrorAction SilentlyContinue
     # (no card read is an error, not a skip: a test that skips every model would pass without checking anything)
     if ($c1 -ne 0 -or $c2 -ne 0 -or $tok -lt 0 -or $chunk -le 0 -or -not $card) {
       Write-Host "ERROR    $name : a run failed (exit $c1 / $c2) or printed no counts or no GPU name"
@@ -149,7 +175,8 @@ try {
       $st = if ($hostus -gt $r.hostus * $hostTol) { "OVER" } else { "ok" }
       if ($st -eq "OVER") { $over++ }
       # (the tolerance as invariant text: PowerShell 7's -f writes "1,5" under a comma locale)
-      Write-Host ("{0,-8} {1} : host {2} us a token, row {3} (OVER above {4}x)" -f $st, $name, $hostus, $r.hostus, $hostTol.ToString([Globalization.CultureInfo]::InvariantCulture))
+      Write-Host ("{0,-8} {1} : host {2} us a token (lowest of {3}: {4}), row {5} (OVER above {6}x)" -f $st, $name, $hostus,
+                  $hostAll.Count, ($hostAll -join " / "), $r.hostus, $hostTol.ToString([Globalization.CultureInfo]::InvariantCulture))
     }
   }
 } finally {
