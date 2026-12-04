@@ -41,6 +41,9 @@ struct TpComm {
   size_t slot_floats = 0;  // rows x n_embd of one part
   float* host = nullptr;   // pinned host memory: [2 halves][n shards][slot_floats]
   int* flags = nullptr;    // pinned host memory: per shard, its f16 part went out of range (tp_reduce_rs)
+  // MTP drafting on a split model (Engine::tp_draft_conf): 4 doubles a shard, one barrier a draft — the shards' highest
+  // logit, that row's token and their softmax sums (the vocabulary rows are split, the draft must not be)
+  double* draft = nullptr;
   // Direct GPU-to-GPU sums (TpEngine::choose_sums): per GPU an inbox in its own memory, [2 halves][half_b bytes].
   // In a half: the reduce-scatter's f16 parts at k * slot_floats halves and its sums after the N parts (as in host
   // memory), or the one-step f32 sum's parts packed (k * rows * E floats). The f32 failsafe and the flags stay in host
@@ -51,7 +54,18 @@ struct TpComm {
   bool p2p_tokens_only = false;  // (the opposite: ARC_TP_DEVSYNC=1 over a link check that chose host memory, 2026-11-24:
                                  //  generated tokens' sums direct, the prompt chunks' reduce-scatter through host memory)
   std::vector<char*> inbox;
-  size_t half_b = 0;
+  size_t half_b = 0;      // (a half in f16 bytes: the reduce-scatter's form, its offsets are in f16 elements)
+  size_t half_b_f32 = 0;  // (a half in f32 bytes: the one-step path copies the parts whole, n + 1 of them)
+  // A second, small inbox for the one-step sums of generated tokens and drafts (tp_reduce_at's non-reduce-scatter
+  // path: at most 1 + max_drafts rows). The chunk-sized inbox above is what a prompt chunk's reduce-scatter needs
+  // (n + 1 parts of chunk rows), and asking for that at load kept 4 Pro B60s from using the direct sums at all at
+  // --chunk 1024 and above (1.0 GiB a GPU: the allocation failed, choose_sums fell back to host memory). A generated
+  // token's sums need 2 x (n + 1) x rows x E x 2 bytes: 410 KB a GPU at 8 rows, nothing. With both, the prompts take
+  // the chunk inbox where it fits and the tokens always go direct (ARC_TP_P2P=1, measured 2026-11-29: tp_add 92.7 ms
+  // of a 16-step MTP run through host memory against 3.7 ms direct, 25x, the same logits).
+  std::vector<char*> inbox_tok;
+  size_t half_b_tok = 0;
+  bool p2p_tok = false;  // (direct for a generated token's one-step sum: its own inbox fits)
   std::vector<int> half;   // per shard: the half its next part goes to
   std::atomic<int> arrived{0}, gen{0};
   // GPU-side sums (ARC_TP_DEVSYNC=1, 2026-11-18; direct sums of a generated token, tp_reduce_at): no host wait and no
@@ -332,7 +346,34 @@ inline void Engine::hc_gather(int c0, int nc, int T) {
 }
 
 inline void Engine::tp_wrap_host() {
+// MTP drafting over a split model's vocabulary rows (Engine::tp_draft_conf, engine_tp_shard.h): the shards' highest
+// logit and token, then their softmax sums. Two barriers, no GPU wait of its own: the logits are on the host already.
+inline void Engine::tp_draft_conf(const float* l, size_t nl, int& tok, double& p, const std::vector<int>* ids) {
   TpComm& c = *tp_;
+  const int r = opt.tp_rank, n = c.n;
+  double mx = -1e30;
+  size_t at = 0;
+  for (size_t i = 0; i < nl; ++i)
+    if ((double)l[i] > mx) mx = l[i], at = i;
+  double* sl = c.draft + (size_t)r * 4;
+  sl[0] = mx;
+  // (a reduced draft head: the row's token; else the shard's vocabulary range, row 0 its first)
+  sl[1] = (double)(ids ? (*ids)[at] : tpv_.first + (int64_t)at);
+  c.barrier(r);
+  double gm = -1e30, gtok = 0;
+  for (int k = 0; k < n; ++k)  // (rank order: a tie goes to the lower rank, as the whole vocabulary's first row)
+    if (c.draft[(size_t)k * 4] > gm) gm = c.draft[(size_t)k * 4], gtok = c.draft[(size_t)k * 4 + 1];
+  double zs = 0;
+  for (size_t i = 0; i < nl; ++i) zs += std::exp((double)l[i] - gm);
+  sl[2] = zs;
+  c.barrier(r);
+  double z = 0;
+  for (int k = 0; k < n; ++k) z += c.draft[(size_t)k * 4 + 2];
+  tok = (int)gtok;
+  p = 1.0 / z;  // (the highest row's probability: exp(gm - gm) / z)
+}
+
+inline void Engine::tp_wrap_host() {  TpComm& c = *tp_;
   if (!tp_host_) {
     tp_host_ = zrt::wrap(c.host, (size_t)2 * c.n * c.slot_floats * 4);
     mems_.push_back(tp_host_);
@@ -341,14 +382,18 @@ inline void Engine::tp_wrap_host() {
     tp_in_ = zrt::wrap(c.inbox[opt.tp_rank], 2 * c.half_b);
     mems_.push_back(tp_in_);
   }
+  if (c.p2p_tok && !tp_in_tok_) {  // (a generated token's sums: TpComm::inbox_tok, a few rows of their own)
+    tp_in_tok_ = zrt::wrap(c.inbox_tok[opt.tp_rank], 2 * c.half_b_tok);
+    mems_.push_back(tp_in_tok_);
+  }
 }
 // (direct sums: before this GPU's kernels read half h of its inbox, which other GPUs' copy engines wrote over PCIe,
 //  a memory-ranges barrier on its list so no line of an earlier sum's values is read from its caches; the host learnt
 //  the copies were done, the GPU itself did not. Skipped when the loader lacks the call)
-inline void tp_inbox_fence(const TpComm& c, int r, int h) {
+inline void tp_inbox_fence(const TpComm& c, int r, int h, const std::vector<char*>& box, size_t half_b) {
   if (!zeCommandListAppendMemoryRangesBarrier) return;
-  const size_t sz = c.half_b;
-  const void* p = c.inbox[r] + (size_t)h * c.half_b;
+  const size_t sz = half_b;
+  const void* p = box[r] + (size_t)h * half_b;
   ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(zrt::imm(), 1, &sz, &p, nullptr, 0, nullptr));
 }
 
@@ -408,6 +453,15 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   // (direct: the part to every GPU's inbox, its own included, packed; a part too large for a half, which only
   //  ARC_TP_SUM=f32 makes, goes through host memory as before; every GPU decides alike, from the same rows)
   const bool p2p = c.p2p && !c.p2p_prompt_only && !a.bg && (size_t)c.n * n * 4 <= c.half_b;
+  // (a generated token's / a draft pass's one-step sum takes the small inbox (TpComm::inbox_tok) whenever it fits: a
+  //  few rows, so it fits however large the chunk is. The chunk's inbox serves the reduce-scatter, which needs n + 1
+  //  chunk-sized parts; where a large chunk made that fail, the whole direct path used to be off, and these sums, 134
+  //  of a step, each paid a host round trip: tp_add 92.7 ms of a 16-step MTP run against 3.7 ms direct, 2026-11-29)
+  const bool fits = (size_t)c.n * n * 4 <= c.half_b_f32;
+  const bool tok_sum = c.p2p_tok && (size_t)c.n * n * 4 <= c.half_b_tok;
+  const bool p2p = tok_sum || (c.p2p && !c.p2p_prompt_only && !a.bg && fits);
+  std::vector<char*>& box = tok_sum ? c.inbox_tok : c.inbox;
+  const size_t hb = tok_sum ? c.half_b_tok : c.half_b_f32;
   // (the parts' distance in the shared buffer: the chunk's rows (slot_floats), or this sum's own rows when the sum is a
   //  generated token's. A generated token is n_embd values a part, and at a 4096-row chunk the four parts of 4 B60s lay
   //  80 MB apart: 4 TLB entries and 4 page walks a sum, where 512-row parts (10 MB) cost a fifth of the time. The rows
@@ -415,10 +469,10 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   size_t stride = std::min(c.slot_floats, n);
   cl_ulong off = (cl_ulong)h * c.n * stride;
   if (p2p) {
-    off = (cl_ulong)(h * c.half_b / 4);
+    off = (cl_ulong)(h * hb / 4);
     stride = n;
     for (int k = 0; k < c.n; ++k)
-      zrt::copy_ok(zrt::imm(), c.inbox[k] + (off + (size_t)r * stride) * 4, a.part->ptr, n * 4);
+      zrt::copy_ok(zrt::imm(), box[k] + (off + (size_t)r * stride) * 4, a.part->ptr, n * 4);
   } else {
     zrt::copy_ok(zrt::imm(), c.host + off + (size_t)r * stride, a.part->ptr, n * 4);
   }
@@ -455,8 +509,8 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   }
   ++c.reduces[r];
   int nn = (int)n, np = c.n;
-  if (p2p) tp_inbox_fence(c, r, h);
-  set_args(ks.add, 0, a.x, p2p ? tp_in_ : tp_host_, off, nn, np, stride);
+  if (p2p) tp_inbox_fence(c, r, h, box, hb);
+  set_args(ks.add, 0, a.x, p2p ? (tok_sum ? tp_in_tok_ : tp_in_) : tp_host_, off, nn, np, stride);
   tp_run(a, "tp_add", ks.add, (n / 4 + 255) / 256 * 256, 256);  // (tp_add takes 4 values a thread)
   c.half[r] = h ^ 1;
 }
@@ -684,7 +738,7 @@ inline void Engine::tp_reduce_rs_pipe(int rows, const TpSum& a) {
     }
     size_t p0, p1;
     piece(r, p, p0, p1);
-    if (p2p) tp_inbox_fence(c, r, h);
+    if (p2p) tp_inbox_fence(c, r, h, c.inbox, c.half_b);
     if (p1 > p0) {
       int pa = (int)p0, pb = (int)p1;
       set_args(ks.rs_sum, 0, a.x, a.part, shared, put_off, str, N, r, pa, pb, tp_h_);
@@ -706,7 +760,7 @@ inline void Engine::tp_reduce_rs_pipe(int rows, const TpSum& a) {
     zrt::event_wait(ev_res(p));
     const int64_t t = c.res_n[r].fetch_add(1, std::memory_order_acq_rel) + 1;
     c.wait_all(c.res_n.get(), t, r, "a piece of its sums");
-    if (p2p) tp_inbox_fence(c, r, h);
+    if (p2p) tp_inbox_fence(c, r, h, c.inbox, c.half_b);
     for (int k = 0; k < N; ++k) {
       if (k == r) continue;
       size_t p0, p1;
@@ -1174,6 +1228,34 @@ class TpEngine {
     return ok;
   }
 
+  // MTP drafting on every shard (zero/engine_drafters.h): each shard drafts in its own state, the decision taken over
+  // the whole vocabulary by Engine::tp_draft_conf, so all of them get the same drafts. `spec` holds the verification
+  // pass's logits rows (each the whole vocabulary, as forward()'s).
+  std::vector<int> mtp_draft(int tok, int max_drafts, const std::vector<int>* hist = nullptr) {
+    std::vector<int> d;
+    run_all([&](int r) {
+      std::vector<int> x = shards_[r]->mtp_draft(tok, max_drafts, hist);
+      if (r == 0) d = std::move(x);
+    });
+    return d;
+  }
+  const std::vector<float>& verify(int tok, const std::vector<int>& drafts) {
+    run_all([&](int r) { shards_[r]->verify(tok, drafts); });
+    return spec_joined((int)drafts.size() + 1);
+  }
+  const std::vector<float>& spec_joined(int rows) {
+    const size_t V = (size_t)vocab();
+    spec_.assign(V * (size_t)rows, 0.0f);
+    size_t at = 0;
+    for (int r = 0; r < n_; ++r) {
+      const size_t per = (size_t)shards_[r]->n_logits();
+      const std::vector<float>& l = shards_[r]->spec_logits_host();
+      for (int b = 0; b < rows; ++b) std::copy(l.begin() + b * per, l.begin() + (b + 1) * per, spec_.begin() + b * V + at);
+      at += per;
+    }
+    return spec_;
+  }
+  void verify_done(int accepted) { run_all([&](int r) { shards_[r]->verify_done(accepted); }); }
   void reset() {  // (the bound slot)
     run_all([&](int r) { shards_[r]->reset(); });
     std::fill(comm_.half.begin(), comm_.half.end(), 0);
@@ -1345,12 +1427,14 @@ class TpEngine {
     try {
       comm_.host = (float*)zrt::host_alloc((size_t)2 * n * comm_.slot_floats * 4);
       comm_.flags = (int*)zrt::host_alloc((size_t)n * sizeof(int));
+      comm_.draft = (double*)zrt::host_alloc((size_t)n * 4 * sizeof(double));
     } catch (...) {
       zrt::oom_throws = false;
       throw;
     }
     zrt::oom_throws = false;
     for (int r = 0; r < n; ++r) comm_.flags[r] = 0;
+    for (int r = 0; r < n * 4; ++r) comm_.draft[r] = 0.0;
     comm_.ev_n.reset(new std::atomic<int64_t>[n]);
     for (int r = 0; r < n; ++r) comm_.ev_n[r] = 0;
     // (ARC_TP_EVSUM, events between the GPUs for a generated token's sums, removed 2026-11-24 (#89): it hung or
@@ -1473,6 +1557,7 @@ class TpEngine {
     free_events();
     if (comm_.host) zrt::mem_free(zrt::ctx, comm_.host);
     if (comm_.flags) zrt::mem_free(zrt::ctx, comm_.flags);
+    if (comm_.draft) zrt::mem_free(zrt::ctx, comm_.draft);
     for (char* p : comm_.inbox)
       if (p) zrt::mem_free(zrt::ctx, p);
     comm_.inbox.clear();
@@ -1632,8 +1717,41 @@ class TpEngine {
     if (devsync_forced) why = "ARC_TP_DEVSYNC=1 takes the direct path for generated tokens; the link check: " + why;
     if (use && tpo_wanted()) use = false, why = "ARC_TP_OVERLAP keeps them in host memory";
     if (use) {
-      comm_.half_b = (size_t)(n + 1) * comm_.slot_floats * 2;
+      // (Two forms share the inbox, and each needs its own room:
+      //  - The reduce-scatter writes f16 (stride * 2 bytes a value, its offsets in f16 elements, half_b / 2). A half
+      //    holds its N parts at r * stride AND its own block's sums at N * stride — 2N parts, not N + 1 as it was
+      //    sized until 2026-11-30. At N >= 2 the sums area of the last parts therefore fell into the second half, and
+      //    the next sum wrote over it: a prompt chunk over 4 B60s either failed the copy with 0x70000003 at
+      //    engine_tp.h's put_to (--chunk 1024, the default --budget filling the cards) or hung on the pieces. With the
+      //    cap below declining the chunk inbox it silently went through host memory instead, which is why smaller
+      //    chunks and --budget 0 ran and this did not.
+      //  - The one-step path copies the parts whole as f32, n + 1 of them, at its own half size half_b_f32. Sized for
+      //    f16 alone, a --chunk 512 prompt's one-step sum also overran the half: 0x70000003 on the copy, which took
+      //    the whole direct path down, the tokens' sums included (2026-11-29).
+      //  Hence a half size per form and the larger room; ARC_TP_INBOX_MAX_MB declines the chunk inbox where that is
+      //  too much, and the tokens' sums keep their own small one.)
+      comm_.half_b = (size_t)(2 * n) * comm_.slot_floats * 2;
+      comm_.half_b_f32 = (size_t)(n + 1) * comm_.slot_floats * 4;
       comm_.inbox.assign(n, nullptr);
+      // (a chunk big enough that the reduce-scatter's inbox would take a large share of the card: the prompt's sums
+      //  stay in host memory and the tokens' sums take the small inbox below. A 1024-row chunk's inbox is 210 MB a GPU
+      //  over 4 cards, and asking for it beside everything else failed on 4 B60s with 0x70000003.
+      //  ARC_TP_INBOX_MAX_MB caps it; 0: never the chunk inbox)
+      // (the room is the larger of the two forms: the reduce-scatter's f16 half (2N parts) or the one-step f32 half
+      //  (n + 1 whole parts). Both offsets start at 0 of the half, so whichever is larger holds both)
+      const size_t inbox_b = 2 * std::max(comm_.half_b, comm_.half_b_f32);
+      static const double cap_mb = getenv("ARC_TP_INBOX_MAX_MB") ? atof(getenv("ARC_TP_INBOX_MAX_MB")) : 256.0;
+      if (cap_mb <= 0 || inbox_b / 1e6 > cap_mb) {
+        comm_.inbox.clear();
+        snprintf(b, sizeof b, "the chunk's inboxes would be %.0f MB each (ARC_TP_INBOX_MAX_MB): the prompt's sums stay in host memory",
+                 inbox_b / 1e6);
+        use = false, why = b;
+      }
+    }
+    if (use) {
+      // (the room is the larger of the two forms: the reduce-scatter's f16 half (2N parts) or the one-step f32 half
+      //  (n + 1 whole parts). Both offsets start at 0 of the half, so whichever is larger holds both)
+      const size_t inbox_b = 2 * std::max(comm_.half_b, comm_.half_b_f32);
       for (int q = 0; q < n; ++q)  // (one GPU at a time, as above)
         run_on({q}, [&](int r) {
           zrt::oom_throws = true;
@@ -1641,7 +1759,14 @@ class TpEngine {
           //  or the sums stay in host memory. Before, the inbox was made first and took their room, audit 2026-11-14)
           try {
             shards_[r]->tp_reserve_sums();
-            comm_.inbox[r] = (char*)zrt::device_alloc(2 * comm_.half_b);
+            comm_.inbox[r] = (char*)zrt::device_alloc(inbox_b);
+            // (written through once now: the driver commits a device allocation lazily, so an inbox that does not fit
+            //  would otherwise show up later as 0x70000003 on the first sum's copy, where no fallback runs and the
+            //  server dies at its warm-up — --chunk 1024 on 4 B60s, 2026-11-30. Touched here, the failure is an
+            //  allocation failure like the try above catches, and the sums go through host memory instead)
+            const char z = 0;
+            ZE_CHECK(zeCommandListAppendMemoryFill(zrt::imm(), comm_.inbox[r], &z, 1, inbox_b, nullptr, 0, nullptr));
+            zrt::sync();
           } catch (const std::exception&) {}  // (out of memory: checked below)
           zrt::oom_throws = false;
         }, false, false);
@@ -1649,8 +1774,36 @@ class TpEngine {
         for (char* p : comm_.inbox)
           if (p) zrt::mem_free(zrt::ctx, p);
         comm_.inbox.clear();
-        snprintf(b, sizeof b, "no GPU memory for the inboxes (%.0f MB each)", 2 * comm_.half_b / 1e6);
+        snprintf(b, sizeof b, "no GPU memory for the inboxes (%.0f MB each)", inbox_b / 1e6);
         use = false, why = b;
+      }
+    }
+    // A generated token's one-step sum gets a small inbox of its own, always: rows 1 + max_drafts at most, so 2 x
+    // (n + 1) x rows x n_embd x 2 bytes a GPU (410 KB over 4 GPUs at 8 rows). The chunk inbox above is what fails at a
+    // large chunk, and with it the whole direct path; the tokens' sums are the ones that run 134 a step (tp_reduce_at)
+    // and cost their latency, not their bytes (92.7 ms of a 16-step MTP run through host memory against 3.7 direct).
+    if (peer && !sim && want != 0) {
+      // (1 + kMaxDrafts, not 1 + max_drafts: a verify pass carries every draft the head was trained for, and a sum
+      //  that does not fit here falls back to the chunk inbox, which a large chunk may have declined)
+      const int rows_t = 1 + Engine::kMaxDrafts;
+      // (f32, not f16: this path copies the parts whole, n = rows x n_embd floats each, n + 1 of them a half. The
+      //  reduce-scatter's f16 halves are the chunk inbox's form; at 4 rows the f32 pack is 400 KB, so the room costs
+      //  nothing and the smaller f16 layout would only be an error waiting for a bigger draft count)
+      comm_.half_b_tok = (size_t)(n + 1) * (size_t)rows_t * (size_t)shards_[0]->hp.n_embd * 4;
+      comm_.inbox_tok.assign(n, nullptr);
+      for (int q = 0; q < n; ++q)
+        run_on({q}, [&](int r) {
+          zrt::oom_throws = true;
+          try {
+            comm_.inbox_tok[r] = (char*)zrt::device_alloc(2 * comm_.half_b_tok);
+          } catch (const std::exception&) {}
+          zrt::oom_throws = false;
+        }, false, false);
+      comm_.p2p_tok = std::all_of(comm_.inbox_tok.begin(), comm_.inbox_tok.end(), [](char* p) { return p != nullptr; });
+      if (!comm_.p2p_tok) {
+        for (char* p : comm_.inbox_tok)
+          if (p) zrt::mem_free(zrt::ctx, p);
+        comm_.inbox_tok.clear();
       }
     }
     comm_.p2p = use;
@@ -1688,7 +1841,10 @@ class TpEngine {
           run_on({q}, [&](int r) {
             zrt::oom_throws = true;
             try {
-              comm_.sem[r] = (uint32_t*)zrt::device_alloc((size_t)64 * n);
+              // (host memory: a semaphore's write from GPU k must land in GPU r's memory, and a GPU cannot map another's
+              //  device allocation without a P2P handle. All the shards share one context, so a host allocation is
+              //  visible to every GPU's copy and to these memory operations alike)
+              comm_.sem[r] = (uint32_t*)zrt::host_alloc((size_t)64 * n);
               const uint32_t z = 0;
               ZE_CHECK(zeCommandListAppendMemoryFill(zrt::imm(), comm_.sem[r], &z, 4, (size_t)64 * n, nullptr, 0, nullptr));
               zrt::sync();
@@ -1738,7 +1894,7 @@ class TpEngine {
   bool quit_ = false;
   std::atomic<bool> broken_{false};  // (a shard failed during a call: the others' barrier count and parts are out of step)
   int pending_ = 0;
-  std::vector<float> logits_, batch_logits_;
+  std::vector<float> logits_, batch_logits_, spec_;
   std::vector<char> stuck_;  // (per shard: its thread was given up on, wait_done)
   // A thread given up on may finish its job long after (a free that took 10 s after a failure, a GPU that answers late):
   // what it touches of this TpEngine afterwards, it touches under life_->mu and only while gone is false. shutdown sets
@@ -2032,6 +2188,18 @@ inline void TpMirror::finish() {
     for (int r = 1; r < t.gpus(); ++r) {
       const size_t per = (size_t)t.shard(r).n_logits();
       const std::vector<float>& s = t.shard(r).batch_logits_host();
+      for (size_t b = 0; b < B; ++b) std::copy(s.begin() + b * per, s.begin() + (b + 1) * per, l.begin() + b * V + at);
+      at += per;
+    }
+  } else if (g_ == kSpec) {  // (verify: `rows_` rows of the shards' spec_logits_host_, each its vocabulary rows)
+    std::vector<float>& l = e.spec_logits_host_;
+    const size_t n0 = (size_t)e.n_logits(), B = (size_t)rows_;
+    if (l.size() < V * B) l.resize(V * B);
+    for (size_t b = B; b-- > 0;) memmove(&l[b * V], &l[b * n0], n0 * 4);
+    size_t at = n0;
+    for (int r = 1; r < t.gpus(); ++r) {
+      const size_t per = (size_t)t.shard(r).n_logits();
+      const std::vector<float>& s = t.shard(r).spec_logits_host();
       for (size_t b = 0; b < B; ++b) std::copy(s.begin() + b * per, s.begin() + (b + 1) * per, l.begin() + b * V + at);
       at += per;
     }

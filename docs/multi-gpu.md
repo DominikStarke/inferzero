@@ -29,7 +29,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_P2P=0` / `1` | by the links timed at load, where the driver reports peer access | the sums through host memory always / directly whenever there is peer access ("Sums straight between GPUs") |
 | `ARC_TP_PIPE=0`, `ARC_TP_PIPE_PIECES=N` | on, 2-8 pieces of ~2 MB | the prompt sums in pieces that overlap their copies ("The sums in pieces") |
 | `ARC_TP_STAGE_PRE=0` | on | each GPU's host staging buffer grown at the first long prompt, as before 2026-11-19, instead of sized at load (4 Data Center GPU Max 1550 stacks: the growth on every shard at once failed 7 runs in 56; PR #48). On main a7ad141 there: 0 of 30 runs failed; the 27B's decode step 19.7-20.0 ms with the sums through host memory, 20.4-20.9 with `ARC_TP_P2P=1` |
-| `ARC_TP_DEVSYNC=1` | off (2026-11-24, hibagus #90) | a generated token's direct sums meet on the GPUs: each GPU writes the sum's number into a slot in every receiver's memory after its copies, and waits on its GPU for every sender's (Intel's memory-semaphore calls; 32-bit numbers, zeroed by all GPUs together before they reach 2^31). Set, generated tokens' sums take the direct path; the start line names the form or why it is not used. 2 x Pro B70 with `ARC_TP_P2P=1`: 27B +10.4 %, 35B-A3B +7.2 %, the logits the same; four Max 1550 stacks over Xe Link slower (not there). Linux drivers 25.18 / 26.40 only so far |
+| `ARC_TP_DEVSYNC=1` | off (2026-11-24, hibagus #90) | a generated token's direct sums meet on the GPUs: each GPU writes the sum's number into a slot in every receiver's memory after its copies, and waits on its GPU for every sender's (Intel's memory-semaphore calls; 32-bit numbers, zeroed by all GPUs together before they reach 2^31). Set, generated tokens' sums take the direct path; the start line names the form or why it is not used. 2 x Pro B70 with `ARC_TP_P2P=1`: 27B +10.4 %, 35B-A3B +7.2 %, the logits the same; four Max 1550 stacks over Xe Link slower (not there). Linux drivers 25.18 / 26.40 only so far. **Dead on 4 x Pro B60 (measured 2026-11-29):** a peer copy of the next part into a GPU whose compute list is blocked in its `zexCommandListAppendWaitOnMemory` never completes, so the wait it is holding never sees its number and every shard times out. A standalone probe on the same driver pins it: the copies and the semaphore writes alone run, the waits alone run (and a blocked wait released by the host runs), but a *peer copy into the same GPU* while it waits deadlocks, in both directions and on both the compute and the copy-engine list. Host-memory semaphores and device-memory ones alike; peer access does not matter (`zeDeviceCanAccessPeer` says 6 of 12 pairs, the copies work for all). `ARC_TP_EVSUM` lost the same fight (#89) |
 | `ARC_TP_EVSUM=1` | removed 2026-11-24 (#89) | the same idea on GPU events: it hung or failed on several drivers (two and four Pro B60s on Windows: the driver's abort at the first generated token; 2 x B70 on 26.40: a hang). Set, it says it was removed |
 | `ARC_TP_OVERLAP=1`, `ARC_TP_LM=1` | off | the prompt sums beside the next chunk's work; `LM`: a dense split model with resident weights runs its prompts layer by layer without the overlap (to measure the two apart) |
 | `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
@@ -242,8 +242,8 @@ The limits:
 - N at most half the k-heads, at most the kv-heads, at most the FFN width / 256;
 - 2 to 4 GPUs for the 27B and 4B.
 
-MTP / DFlash2 drafting and the NPU are off in a split model. Slots (batched decoding) work since 2026-11-02 (see
-below).
+DFlash2 drafting and the NPU are off in a split model. The model's **MTP block drafts** since 2026-11-24 (see
+"MTP drafting on a split model" below). Slots (batched decoding) work since 2026-11-02 (see below).
 
 ### The sums in pieces (`ARC_TP_PIPE`, 2026-11-12, on by default since the same evening; `=0` off)
 
@@ -467,8 +467,8 @@ identical. Sums per token: 2 per layer over 2 GPUs (96), 84 over 3 or 4 (the att
 the 35B already has). Over 4 B60s each holds a quarter of the experts, which fits; over 2 the cache holds what fits of
 each half and streams the rest, as one GPU does with all of them.
 
-**Off in a split model:** MTP and DFlash2 drafting (as for every split model), and the sums beside the next chunk
-(`ARC_TP_OVERLAP`, dense models only).
+**Off in a split model:** DFlash2 drafting (its drafter is one GPU's), and the sums beside the next chunk
+(`ARC_TP_OVERLAP`, dense models only). The MTP block drafts (2026-11-24, below).
 
 **Cost left on every GPU:** the down projection of every mixer; a token reads ~0.9 GB of Q8_0 there per GPU (the up
 projection now costs a fifth of that). Split since 2026-11-28: the up projection (`hc_up1`, 23.5 % of a 4-B60 token)
@@ -674,6 +674,50 @@ times a batched step for 1..N slots against one slot alone. Laptop (ARC_TP_SIM, 
 something): both checks bit-identical; 4 slots together 3.26x one slot's tokens per second (27B over 2) and 2.41x
 (35B over 4; one GPU 2.82x).
 
+## MTP drafting on a split model (2026-11-24)
+
+The model's MTP (nextn) block drafts on a split model too, with `--mtp` as on one GPU: `runz --gpus N --mtp` and
+`serverz --gpus N --mtp` (it was dropped with a line "drafting is off for a split model for now" before, #92).
+DFlash2 stays one GPU's.
+
+**Why the block had to learn the split.** The block is one more layer (`blk.<n_layer>.*`, a full-attention layer
+with a dense FFN), so its attention and FFN are divided as any layer's are (`T()` in
+[zero/mgpu/engine_tp_shard.h](../zero/mgpu/engine_tp_shard.h)), while its `nextn.*` tensors stay whole on every GPU:
+`eh_proj` reads the whole residual row — both `enorm(embed)` and `hnorm(h)` halves — so every GPU computes the same
+output and no sum is needed. Before this, `T()` returned the block's attention unsliced while the load had already
+allocated its KV cache from the shard's reduced head count: turning `--mtp` on would have loaded full-width
+attention weights into a shard-sized cache.
+
+**The draft is one decision for all.** The vocabulary rows are split, so the token and its probability are decided
+over the whole vocabulary: each GPU writes its highest logit, that row's token id and its softmax sum into
+`TpComm::draft` (4 doubles per GPU, pinned host memory), and `Engine::tp_draft_conf` meets at two host barriers per
+draft. Every GPU therefore chains and stops at the same draft, which keeps `mtp_draft`'s loop and its barriers in
+step.
+
+**The verification pass** (`verify`) runs on every GPU as any pass does, and `TpMirror::kSpec` interleaves the GPUs'
+vocabulary rows into shard 0's `spec_logits_host_`, so the server sees the whole vocabulary as it does for a plain
+step. `verify_done` rolls every GPU's state back the same way. Drafting over several slots at once
+(`verify_batch`, `TpMirror::kBatch`) works the same.
+
+**The reduced draft head works here too** (`ARC_MTP_VOCAB=N`, since 2026-11-28). Each GPU keeps the rows of the
+frequency list that fall in its share of the vocabulary, and `tp_draft_conf` maps a row back through that shard's
+own `draft_ids_` instead of adding `tpv_.first`. The drafts are the tokens one GPU would draft, so the text is the
+plain run's. The list is English- and code-heavy and the rows are split evenly by id, so the shares are uneven (two
+B60s: 31,493 and 1,275 of the 32,768) — memory, not speed, since the shards together read the N rows either way. A
+GPU that would hold none of them makes every GPU fall back to the full head; each shard decides that from
+`tp_range` alone, so no barrier is needed at load. Two B60s, the 27B Q4_K_M, 128 tokens: German 69.3 -> 75.1,
+English 58.8 -> 63.3, code 60.3 -> 67.4, JSON 71.4 -> 80.9 tok/s, every text bit-identical.
+
+**Numbers** (4 Arc Pro B60s on PCIe 4.0 x4, Qwen3.8 27B IQ3_S GSQ, same prompt, two runs each, warm):
+
+| GPUs | plain | `--mtp --mtp-drafts 3` | |
+|---|---|---|---|
+| 2 | 39.9 / 39.2 tok/s | 56.8 / 63.3 tok/s | +47 % |
+| 4 | 53.8 / 51.6 tok/s | 75.2 / 74.7 tok/s | +41 % |
+
+The text is the same as plain decoding's, token for token (2.3 drafts a step, 60-71 % accepted). On the 4 GPUs the
+per-step waiting for the sums rises from 14.5 to 22.7 ms of a 35.5 ms step: a verification pass has 4 rows, so its
+sums cost more, which is where the rest of the gain would come from.
 ## What a sum costs (2026-11-24)
 
 `bench/tp_add_bench`, the kernel alone on its own layout: 6.00 / 7.65 / 9.27 us for 2 / 3 / 4 parts at 5120 values
@@ -685,6 +729,44 @@ uses.
 
 Two host-only paths that never touch the sums keep the single-GPU code unchanged: the guard is one pointer test, and
 `runz --dump-logits` of a single GPU run before and after this change are byte-identical.
+
+**`runz` on 4 GPUs needs `ARC_TP_P2P=0` on this machine** (4 x B60, driver 26.40): the P2P inbox copy fails with
+`0x70000003` (out of memory) at the same spot with and without `--mtp`, so it is not this change's; `serverz` on the
+same box loads 4 GPUs with the direct path. Not chased yet. (2026-11-29: the `0x70000003` was the one-step inbox
+sized for f16 and written as f32 — `TpComm::half_b_f32`, the 2026-11-29 row in [before-after.md](before-after.md).
+`runz --gpus 4 --chunk 512 --mtp` now runs with `ARC_TP_P2P=1` and is 5 % faster than through host memory.)
+
+## Where an MTP step's time goes on 4 Pro B60 (2026-11-29)
+
+The 27B Q4_K_M, `--gpus 4 --chunk 128 --mtp --mtp-drafts 4`, `ARC_TP_P2P=1`, `ARC_MTP_VOCAB=32768`: 87 tok/s,
+33.5 ms a step. Measured apart, not guessed:
+
+| | ms a step | how |
+|---|---|---|
+| the whole step | 33.5 | `runz`'s `tg` line |
+| GPU kernel time | ~21.5 | `--prof-gen`: 948 ms of GPU over 44 steps |
+| the host appending the kernels | 12.75 (5,234 launches, 2.4 us each: 9.43 appending + 3.32 setting arguments) | `ARC_LAUNCH_STATS=1` |
+| the sums' host wait | 23.0 over 133 sums | the `tg` line |
+
+So the GPU is busy about 61 % of a step, and the missing 12 ms is *inside* the sums: a sum's `zrt::sync()` plus the
+host barrier costs ~90 us, and ~40 us of that is the sync's own completion latency (`zeCommandListHostSynchronize`
+on one kernel is 98 us against ~9 us a kernel of pure dispatch when 64 are queued, `bench` probe 2026-11-29).
+
+What does **not** help, all measured:
+
+- **Batching the launches (`ARC_BATCH`)**: 32 / 64 / 128 give 80.0 / 79.3 / 76.4 tok/s against 87 with it off. The
+  host is not the limiter, so cheaper appends buy nothing.
+- **A GPU-side handshake instead of the sync** (`ARC_TP_DEVSYNC`, `ARC_TP_EVSUM`): deadlocks on this driver (the
+  switch's row above, #89). This is the one change that would remove the 12 ms, and it needs a driver fix or another
+  transport.
+- **`ARC_GEMV_GU=1`** (gate and up in one GEMV launch, 266 launches a step fewer): 84.9 against 85.6 tok/s, the
+  logits the same. Not the limiter either.
+- **Fewer, larger steps**: `--mtp-drafts 5` is +3 % against 4 (3.28 tokens a step against 2.91) and 6 / 7 are worse
+  (acceptance falls faster than the drafts grow).
+
+For several conversations at once the lever is batching, and it is already there: `--slots 4` steps 4 slots in one
+pass at 2.23x one slot's tokens a second (121 against 54 tok/s, `--bench-batch 4`), the logits bit-identical to each
+slot alone.
 
 ## The server: `serverz --gpus N`
 
@@ -797,6 +879,7 @@ Measured from a real 4-GPU state (65,075 tokens, 2,929,509,424 B): a shard's par
 313.9 MB of recurrent state plus 3 snapshots, so one snapshot is ~100 MiB a shard — a state of its own is ~0.8 GiB
 over 4 GPUs.
 
+Not with `--gpus` yet: DFlash2, images, the prompt and session caches on disk, the warm-up.
 
 **The sums in pieces by default (2026-11-12):** measured faster on every machine that ran it (27B 4K prompt: 2 Pro
 B60s 1,298.9 -> 1,368.8 tok/s, 4 Pro B60s 1,629.6 -> 1,734.0; a 27B IQ4_XS 32K prompt over two Arcs, the second
@@ -990,7 +1073,7 @@ and 2: the parts of a sum are added in another order, and the second token is a 
   both GPUs work at once. Generation would run the GPUs one after the other: about one GPU's speed, against the tensor
   split's two. So the engine would choose it at load, from the links timed above, only when the link is too slow.
 
-- The launcher (a choice of which GPUs), and with `serverz --gpus`: MTP / DFlash2, images, the prompt and session
+- The launcher (a choice of which GPUs), and with `serverz --gpus`: DFlash2, images, the prompt and session
   caches on disk.
 - MoE models: Gemma 4 26B; the 35B and Flash Next are split and measured over B60s (above).
 - Fewer host round trips per sum: **built 2026-11-18 for generation's sums, opt-in `ARC_TP_EVSUM=1`** (each GPU
