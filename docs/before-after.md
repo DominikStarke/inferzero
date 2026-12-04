@@ -80,6 +80,39 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2's item 2 (Qwen4 as the pilot): the GEMV, tile and f32 strategies** (`zero/gemm/strategies/`
+  `gemv.h`, `tile.h`, `f32.h`; the GEMV / tile switches and rules moved from `zero/xe2/engine_xe2.h`; the head a fact
+  of the plan). Meant to change nothing in speed or results.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), on main 668b1e26. The baseline is step 0's golden. "Off" and
+    "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **Logits:** bit for bit, off and on, 27 runs each:
+    - the six models' base and short prompts;
+    - mtp (the 2-8-row GEMVs), slots, tp2;
+    - the four tp2 rows the baseline lacks (4B, 9B, 27B, 35B) equal main's own run.
+  - **Check mode** (`ARC_GEMM_SHARED=1 ARC_GEMM_PLAN=1`, Qwen4): no product outside the layer, no plan missing from the
+    catalog. The f32 products plan as gemv_bf16 (1 x 1 for one token, 4 x 4 for a chunk) or hc_gemm_f32's tiles.
+  - **gemm_check** (Qwen4): 1,260 cases ok, 0 not ok.
+  - **Launches:** every row equal.
+  - **Activation bytes:** equal for five models. Qwen4's rose because its f32 / BF16 products are counted now: the
+    PLE key / value, the f32 router, `gemm_ab` and the HC mixers' `hc_gemm_f32`. The bytes are those products'
+    f32 inputs and outputs. The kernels and their traffic are as before.
+
+    | Qwen4 35B-A3B | Before (int8 products only) | After (+ the f32 products) |
+    |---|---:|---:|
+    | A token | 8,411,648 | 9,093,632 |
+    | A 512 chunk | 4,767,769,088 | 7,887,806,976 |
+
+  - **Host time a token** (Qwen4, `ARC_LAUNCH_STATS=1 runz --bench-pp 512 --n 32`, A B B A), appending + arguments:
+
+    | Run | Build | Host (ms a token) | tg32 (tok/s) |
+    |---|---|---:|---:|
+    | 1 | main | 2.34 + 1.02 | 11.91 |
+    | 2 | branch | 2.10 + 0.99 | 12.26 |
+    | 3 | branch | 2.50 + 1.10 | 12.15 |
+    | 4 | main | 2.12 + 0.87 | 12.11 |
+
+    The difference is noise.
+
 - **2026-12-05, Phase 2's last part of item 1: the activation-bytes and host-time budgets** (`zero/gemm/gemm_op.h`
   `act_bytes`; `zero/engine.h` `matmul1`; `zero/runz.cpp`; `tests/test_launch_budget.ps1`, `tests/launch_budget.txt`).
   Meant to change nothing: the count is only summed with `ARC_LAUNCH_STATS=1`.

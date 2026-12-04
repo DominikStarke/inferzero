@@ -129,11 +129,11 @@
     if (getenv("ARC_H8") && atoi(getenv("ARC_H8")) == 0) return false;
     return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.gemma && !hp.hc && !hp.qwen3;
   }
-  // the H8 GEMM's column groups: 4 with h8_auto_ on a discrete card (unless ARC_GEMM_CG is set), else xe2_cg_for (the
+  // the H8 GEMM's column groups: 4 with h8_auto_ on a discrete card (unless ARC_GEMM_CG is set), else tile_cg_for (the
   // B390's measured H8 run had 1: iGPUs keep it; audit 2026-11-17)
   int h8_cg_for(int N) const {
     static const bool cg_env = getenv("ARC_GEMM_CG") != nullptr;
-    return h8_auto_ && !zrt::integrated() && !cg_env && (N / 16) % 4 == 0 ? 4 : xe2_cg_for(N);
+    return h8_auto_ && !zrt::integrated() && !cg_env && (N / 16) % 4 == 0 ? 4 : tile_cg_for(N);
   }
   bool p140_wanted() const {  // (w8_resident: the weights resident in W8, a member of Engine)
     const char* e = getenv("ARC_140T");
@@ -155,12 +155,6 @@
     return !(e && atoi(e) == 0) && cl_.xmx && cl_.sg8 && w8_resident && !p140_res_ && !hp.moe && !hp.gemma && !hp.hc && !hp.qwen3 &&
            h8_row();
   }
-  // (128 registers only where a register is 64 bytes: on a GPU with 8-lane sub-groups, 32-byte registers, ocloc shows
-  //  the XMX GEMM spilling with 128. The kinds with 16-lane sub-groups only, their entry's grf128: zero/gemm/kind_defaults.h)
-  bool xe2_grf128() const {
-    static const bool xmx_try = getenv("ARC_XMX_TRY") != nullptr;  // (read once: on the verification GEMVs' path)
-    return xe2_ && (gemm_defaults().grf128 || xmx_try);
-  }
 
   // the dense prompt GEMM with the default register file (128) instead of 256 registers per thread: more threads per
   // core; on a Pro B60 the 27B's prompt went 450 -> 617 tok/s (issue #4, 2026-11-02). ARC_GEMM_GRF=256 as before.
@@ -171,7 +165,7 @@
   std::string xe2_gemm_grf() const {
     static const std::string e = getenv("ARC_GEMM_GRF") ? getenv("ARC_GEMM_GRF") : "";
     if (e == "128") return std::string();
-    return xe2_grf128() && e != "256" ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
+    return gemm_grf128() && e != "256" ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
   }
   // ARC_X8_W=1: gemm_x8.cl -DX8W, one 8-lane sub-group for both halves of a 16-column group (activations loaded once)
   static std::string x8_defs() {
@@ -265,7 +259,7 @@
   }
   // A discrete 16-lane card with at most 1,280 GPU threads (the B60's die and the Pro B65, 2026-11-21): the switches
   // that depend on how many threads fill the GPU, each measured there with the same logits or text:
-  //  - the one-token GEMVs' rows by type, not by the thread count (ARC_GEMV_WAVE's single-token part, xe2_gemv_rows):
+  //  - the one-token GEMVs' rows by type, not by the thread count (ARC_GEMV_WAVE's single-token part, gemv_rows_by_threads):
   //    the 27B's generation +3.5 % and +2.4 % on two B60s (skipzx-lab #57, 23.29 -> 24.10 tok/s; MaineTim #19,
   //    23.36 -> 23.91) and +4.8 % on a B65 (teodortomas #47, release .21.02, 24.21 -> 25.36). Its 2-8-token part
   //    (MTP verification) stays, not measured apart;
@@ -284,142 +278,7 @@
     const bool grf128 = e ? std::string(e) == "128" : (!zrt::integrated() && cl_.xmx && !cl_.sg8 && !xehpc_on());
     return xe2_ && grf128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
   }
-  // ARC_GEMM_CG=2 / 4: 16-column groups per work-group of the prompt GEMM (a matrix whose column groups it does not
-  // divide keeps 1)
-  int xe2_cg_for(int N) const {
-    static const int cg = [] {
-      const int c = getenv("ARC_GEMM_CG") ? atoi(getenv("ARC_GEMM_CG")) : 1;
-      if (c == 1 || c == 2 || c == 4) return c;
-      zlog::eprintf("inferzero: ARC_GEMM_CG=%d not supported (1, 2 or 4): 1\n", c);
-      return 1;
-    }();
-    // (asked for with ARC_GEMM_CG: on any GPU, the DP4a GEMM of iGPUs without the xe2_ switches too)
-    static const bool asked = getenv("ARC_GEMM_CG") != nullptr;
-    return (xe2_ || asked) && (N / 16) % cg == 0 ? cg : 1;
-  }
   static std::string xe2_cg_defs(int cg) { return cg != 1 ? " -DCG=" + std::to_string(cg) : std::string(); }
-  // ARC_GEMV_GRF=256: the single-token GEMV with the large register file
-  // (2026-11-08: the GEMV switches act wherever they are set, not only with xe2_ on: the 140T keeps DP4a for prompts,
-  //  so xe2_ is off there, and its owner's generation runs had them silently ignored. Unset, nothing changes)
-  std::string xe2_gemv_grf() const {
-    static const std::string g = grf_env("ARC_GEMV_GRF");
-    return g;
-  }
-  // ARC_GEMV_PF=1: the single-token GEMV (gemv, codebook / K types) issues every row's reads of a step before decoding
-  // the first (GROWS x more loads in flight: a B60's GEMV reached ~55 % of its bandwidth; QUEUE F31.4). Bit-identical
-  // On by default on discrete cards since 2026-11-08 for dense models: a Pro B60's 27B 22.39 -> 23.11 and 22.33 ->
-  // 23.08 tok/s in two runs (issue #4); 2026-11-09, package 2c132a9: 27B 23.21 with it, 22.45 without. Not for MoE
-  // models from 2026-11-09 to 11-12: the same run's 35B 78.77 with it, 85.15 without (+8 %; 2026-11-06 it was 84.08 /
-  // 83.88). MoE models too again since 2026-11-12: on package fffaf1a (the small work-groups off again, the code of
-  // today) the 35B 88.91 with it, 79.93 without (+11 %; the 27B 23.72 with, 22.46 without), issue #4.
-  // iGPUs keep it off (the 125H 8 % slower, a 140T 1-2 %). ARC_GEMV_PF=0 / 1
-  // ARC_GEMV_DB=1 (2026-11-15): gemv's window reads one window ahead instead (decode.cl -DGEMV_DB), in place of the
-  // prefetch; bit-identical. Not with ARC_GV_PROBE. On by default where the prefetch was (discrete cards) since
-  // 2026-11-15: a Pro B70's 27B 31.88 / 31.90 / 31.84 -> 32.25 / 32.32 / 32.32 tok/s in three alternated rounds (+1.4 %;
-  // median step 31.2 -> 30.8 ms), logits identical (joshdev-de, issue #27, 6466672). Dense models only: the MoE models' gains of the prefetch (the 35B +11 % on a B60) are not measured with it. ARC_GEMV_DB=0: the prefetch
-  // (decided once per engine: it is on every GEMV's path, and its getenv calls take the C runtime's lock, which a
-  //  split model's shard threads share; issue #4, 2026-11-21)
-  // ARC_GEMV_DEEP=D (2..16, 2026-11-22, opt-in): D windows in flight instead of GEMV_DB's one (decode.cl -DGEMV_DEEP),
-  // in place of DB and PF, on any GPU; bit-identical. With ARC_GV_PROBE=1 too (the reads' ceiling a D gives). The Pro
-  // B65's GEMVs read ~220 bytes a sub-group in flight, gpu_bench's read kernel 2 KB (issue #47)
-  mutable int gemv_pf_kind_ = -1;  // 0 none, 1 -DGEMV_DB, 2 -DGEMV_PF, 3 -DGEMV_DEEP=D
-  // (the kind's build option; the shared layer's plan carries the kind, gemm::GemvParams::pf)
-  static const std::string& gemv_pf_def(int kind) {
-    static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;
-    static const std::string defs[4] = {std::string(), std::string(" -DGEMV_DB"), std::string(" -DGEMV_PF"),
-                                        " -DGEMV_DEEP=" + std::to_string(std::clamp(deep, 2, 16))};
-    return defs[kind < 0 || kind > 3 ? 0 : kind];
-  }
-  const std::string& xe2_gemv_pf() const { return gemv_pf_def(xe2_gemv_pf_kind()); }
-  int xe2_gemv_pf_kind() const {
-    static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;
-    static const bool probe2 = getenv("ARC_GV_PROBE") && atoi(getenv("ARC_GV_PROBE")) == 2;
-    if (gemv_pf_kind_ < 0 && deep >= 2 && !probe2) gemv_pf_kind_ = 3;
-    if (gemv_pf_kind_ < 0) {
-      // (the kind's default: 1 the window ahead (dense), 2 the prefetch (MoE) on the cards with the GEMV rules, else 0;
-      //  zero/gemm/kind_defaults.h)
-      const int def = gemm::defaults_for(gemm_kind(), cl_.xmx, (int)zrt::hw_threads(), hp.n_expert > 0).gemv_pf;
-      static const int dbe = getenv("ARC_GEMV_DB") ? (atoi(getenv("ARC_GEMV_DB")) != 0 ? 1 : 0) : -1;
-      static const bool probe = getenv("ARC_GV_PROBE") != nullptr, pf_set = getenv("ARC_GEMV_PF") != nullptr;
-      const bool db = !probe && (dbe < 0 ? (def == 1 && !pf_set) : dbe == 1);
-      static const int pf = getenv("ARC_GEMV_PF") ? (atoi(getenv("ARC_GEMV_PF")) != 0 ? 1 : 0) : -1;
-      const bool on = pf < 0 ? def != 0 : pf == 1;
-      gemv_pf_kind_ = db ? 1 : on ? 2 : 0;
-    }
-    return gemv_pf_kind_;
-  }
-  // ARC_GV_SGNPOP=1 (2026-11-22, opt-in): the GEMVs' sign table computed, not read (decode.cl -DGV_SGNPOP: the 7-bit
-  // index with its parity as bit 7, as ksigns_iq2xs holds it), for the codebook types (IQ2_XXS / IQ2_XS / IQ3_XXS);
-  // bit-identical. A B60's IQ3_XXS gate in bench/gemv_bench: 0.122 -> 0.113 ms a matrix at best (issue #57)
-  static const std::string& xe2_gv_sgn() {
-    static const std::string s = getenv("ARC_GV_SGNPOP") && atoi(getenv("ARC_GV_SGNPOP")) != 0 ? " -DGV_SGNPOP" : "";
-    return s;
-  }
-  // ARC_GEMV_WAVE (2026-11-15): the single-token GEMV's rows per sub-group (gemv and gemv_v) by the GPU's thread
-  // count T (EUs x threads per EU: a Pro B70 2,048, a B60 1,280) instead of by type: a matrix of T < N <= 4T rows takes
-  // 4 rows a sub-group (its N / 4 sub-groups in one round of the GPU's threads), N > 4T one row (many rounds, so the
-  // last, part-filled one costs little); N <= T and the output heads (N > 65,536) as before. The rule by type gave a
-  // 27B's 5,120-row matrices (down, ssm_out, o) 2 rows on gemv and on IQ4_XS (2,560 sub-groups: 1.25 rounds on a B70,
-  // the second a quarter full) and its 17,408-row gate / up 4 on gemv's types and the codebook types (2.1 rounds).
-  // A Pro B70 (joshdev-de, issue #27), 27B IQ3_S generation 32.3 -> 35.2 tok/s, Q4_K_M 26.0 -> 27.8. Bit-identical: a
-  // row's sums do not depend on which sub-group computes it. Discrete cards only (iGPUs unchanged); with several GPUs
-  // the count of the first one asked. ARC_GEMV_WAVE=0: off; =1: on on any GPU. ARC_GVROWS (one count for gemv_v's
-  // types, a test) turns it off
-  mutable int gemv_threads_ = -1;
-  int xe2_gemv_threads() const {  // (the GPU's thread count where ARC_GEMV_WAVE is on, else 0)
-    if (gemv_threads_ < 0) {
-      static const int e = getenv("ARC_GEMV_WAVE") ? (atoi(getenv("ARC_GEMV_WAVE")) != 0 ? 1 : 0) : -1;
-      const bool on = e < 0 ? gemm_defaults().gemv_wave : e == 1;  // (the kind's entry: the cards with the GEMV rules)
-      gemv_threads_ = on ? (int)zrt::hw_threads() : 0;
-    }
-    return gemv_threads_;
-  }
-  int xe2_gemv_rows(const GpuWeight& w, int rows) const {
-    static const bool fixed = getenv("ARC_GVROWS") != nullptr;
-    static const bool wave_set = getenv("ARC_GEMV_WAVE") != nullptr;
-    // (a Max: one row, as ARC_GVROWS=1, see xehpc_on; 1,280 threads or fewer: by type, see xe2_t1280. Both from the
-    //  kind's entry, t1_by_type: -1 a Max, 1 a B-series card of 1,280 threads or fewer)
-    const int tb = gemm_defaults().t1_by_type;
-    const int t = fixed || tb < 0 || (!wave_set && tb > 0) ? 0 : xe2_gemv_threads();
-    if (t <= 0 || w.N <= t || w.N > 65536) return rows;
-    return w.N <= 4 * t ? 4 : 1;
-  }
-  // ARC_GEMV_WAVE for 2-8 tokens (gemv_mt / gemv_mt_v: MTP verification, 2026-11-15): rows per sub-group 3, 4 or 5,
-  // whichever fills the last round of the GPU's T threads best (sub-groups ceil(N / rows), filled share = sub-groups /
-  // (rounds x T)); where 4 rows take one round or less (N <= 4T), 4 up to 5 tokens and 3 from 6 (8 tokens' sums need
-  // more registers a row). 27B on a Pro B70 (T = 2,048): qkv 10,240 rows 5 (2,048 sub-groups, one full round; 2 or 4
-  // gave 1.25 / 2.5), q 12,288 rows 3 (4,096: two full rounds), gate / up 17,408 rows 3 (5,803: 2.83 rounds, against
-  // 2.1 at 4 and 1.7 at 5), 5,120 / 6,144 rows 4 or 3; the rule by type gave 2 or 4. Measured per matrix height in the
-  // GPU profile with every height at one count (3, 5 and 8 tokens): 6 rows and more were slower everywhere (registers).
-  // MTP with 4 drafts 58.9 -> 61.7 tok/s (code prompt, 200 tokens). Bit-identical (a row's sums do not depend on its
-  // sub-group). Not for N <= T (k / v, 1,024 rows: 3-5 rows were much slower there), the heads, Q6_K (1 row, untested)
-  // or the fused two-pass GEMV (twice the tokens' registers, untested). ARC_GEMV_WAVE_MT=0: off (the single-token
-  // part stays); ARC_GEMV_WAVE=0 turns off both
-  int xe2_gemv_mt_rows(const GpuWeight& w, int ntok, int rows, bool fused) const {
-    static const bool off = getenv("ARC_GEMV_WAVE_MT") && atoi(getenv("ARC_GEMV_WAVE_MT")) == 0;
-    const int t = off ? 0 : xe2_gemv_threads();
-    if (t <= 0 || fused || w.type == GGML_Q6_K || w.N <= t || w.N > 65536) return rows;
-    if ((w.N + 3) / 4 <= t) return ntok >= 6 ? 3 : 4;
-    int best = rows;
-    double bf = -1;
-    for (int r = 3; r <= 5; ++r) {
-      const long sg = (w.N + r - 1) / r, rounds = (sg + t - 1) / t;
-      const double f = (double)sg / ((double)rounds * t);
-      if (f > bf + 1e-9) bf = f, best = r;
-    }
-    return best;
-  }
-  // ARC_GEMV_SMALL_WG: the single-token GEMV (gemv) of a matrix with few rows, at most 512 sub-groups (DeltaNet's
-  // alpha / beta projection, 96 rows; MoE routers, 256-512 rows), in work-groups of 4 sub-groups instead of 16, so
-  // they spread over more Xe cores: a Pro B60's 27B ran gemm_ab's 96 rows in 6 work-groups at 60 GB/s, 14 % of its
-  // bandwidth (issue #4, 2026-11-09). Each row's sums are the same: bit-identical. On by default on discrete cards from 2026-11-10;
-  // off again since 2026-11-12 (issue #4, package 18acafc, a Pro B60, best of 2): the 27B gained nothing (23.52 on,
-  // 23.57 off; 23.72 / 23.71 on 97d225b), and the 35B lost 30 % (55.85 on, 80.35 off; with ARC_GEMV_PF=1 79.12, so
-  // only the plain gemv's 64-item work-groups were slow there). iGPUs: 256 as always. ARC_GEMV_SMALL_WG=1 forces it
-  size_t xe2_gemv_wg(size_t subgroups) const {
-    static const bool on = getenv("ARC_GEMV_SMALL_WG") && atoi(getenv("ARC_GEMV_SMALL_WG")) != 0;
-    return on && subgroups <= 512 ? 64 : 256;
-  }
   // ARC_XALL (zero/engine_moe.h): a token's MoE layers skip reading their experts' ids and the cache's ensure() when
   // every expert is cached (XCache::all_in, checked at each token's first MoE layer). On by default on discrete cards
   // since 2026-11-09: a Pro B60 holding the 35B's 14.7 GiB of experts, package 2c132a9, 78.77 -> 88.05 tok/s, host
@@ -461,19 +320,6 @@
   bool xe2_xall() const {
     static const int e = getenv("ARC_XALL") ? (atoi(getenv("ARC_XALL")) != 0 ? 1 : 0) : -1;
     return e < 0 ? true : e == 1;  // (every GPU since 2026-12-03; before it, discrete cards only)
-  }
-  // the 2-8 token GEMV (gemv_mt / gemv_mt_v: MTP and DFlash2 verification, batched slots) with the default register
-  // file (128) on discrete cards: a Pro B60's 27B MTP went 43.3 -> 47.1 tok/s (issue #4, 2026-11-02); ARC_GEMV_MT_GRF=256
-  // as before. The iGPUs keep 256 (the 125H forced to 128: 27B MTP 11.78 -> 9.57 tok/s, 2026-11-03)
-  std::string xe2_gemv_mt_grf() const {
-    return xe2_gemv_mt_grf256() ? std::string("-cl-intel-256-GRF-per-thread ") : std::string();
-  }
-  // (the same as a flag: the shared layer's plan, gemm::GemvMtParams::grf256, with no string a call. Per engine, not
-  //  once: a split's GPUs may differ)
-  bool xe2_gemv_mt_grf256() const {
-    static const std::string e = getenv("ARC_GEMV_MT_GRF") ? getenv("ARC_GEMV_MT_GRF") : "";
-    if (e == "128") return false;  // (asked for: any GPU, for its owner's sweep)
-    return !(xe2_grf128() && e != "256");
   }
 
   // QUEUE 31.8: the XMX prompt GEMM's activations with 2D block loads (cl_intel_subgroup_2d_block_io, gemm.cl -DX2D): a

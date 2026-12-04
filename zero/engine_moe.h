@@ -44,15 +44,11 @@
     } else if (L.router_bf16) {  // (Flash Next's precise mode: the router in f32 on the mixer's f32 block input, hco_)
       // (prompt chunks: 4 rows x 4 tokens per sub-group, 4K prompt 744 -> 229 ms; single tokens one row each, enough
       //  sub-groups to keep the reads going: 4 rows gave only 68 of them)
-      linear_f32("gemm_router", [&] {
-        const int rt = T > 8 ? 4 : 1, tt = T > 8 ? 4 : 1;
-        cl_kernel k = kernel("ops", "-DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt) +
-                                        (L.router_w32 ? " -DW_F32" : ""), "gemv_bf16");
-        int K = E, N = NR, nt = T, ld = NR;
-        set_args(k, 0, hco_, K, L.router_bf16, N, nt, rl_, ld);
-        size_t g2[2] = {(size_t)16 * ((NR + rt - 1) / rt), (size_t)(T + tt - 1) / tt}, l2[2] = {16, 1};
-        run("gemm_router", k, 2, g2, l2);
-      });
+      // (the f32 strategy's gemv_bf16 at any rows, zero/gemm/strategies/f32.h)
+      gemm::F32In a;
+      a.in = hco_, a.ld_in = E, a.K = E, a.w = L.router_bf16, a.wtype = L.router_w32 ? (int)GGML_F32 : (int)GGML_BF16;
+      a.N = NR, a.C = rl_, a.ldc = NR, a.T = T, a.Mp = Mp, a.tiles_from = INT_MAX;
+      linear_f32("gemm_router", a);
     } else if (!hp.hc && !hp.ds41) {  // (DeepSeek-V4.1: ds_collapse wrote the input, f32 in hco_ and int8 in aq_)
       rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, 1);
     }

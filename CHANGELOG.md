@@ -2,6 +2,21 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The shared GEMM layer takes over the GEMV, prompt tile and f32 routes (Phase 2, Qwen4's item 2).** Nothing
+  changes for users: the logits are bit for bit the same, with `ARC_GEMM_SHARED` off and on.
+  - **New source files** in `zero/gemm/strategies/`: `gemv.h` (one token, 2-8 rows, gate + up), `tile.h` (prompt
+    chunks on the W8 form) and `f32.h` (the f32 / BF16 products). Each holds its rules, switches, plan and route
+    functions.
+  - **Moved there from `zero/xe2/engine_xe2.h`:** the GEMV and tile switches and per-GPU-kind rules, with their switch
+    reads. These are the reads ahead, rows by thread count, register files, column groups, small work-groups and the
+    sign table. No switch changed name or meaning.
+  - **Planned products:** the f32 / BF16 products of Qwen4 and Flash Next (the HC mixers, the PLE key and value in
+    precise mode, the f32 router, DeltaNet's f32 alpha / beta) are now planned like the int8 matrices: the same kernels
+    as before.
+  - **The output head** is a fact of the plan.
+  - **The activation-bytes budget** now counts the f32 products too, so Qwen4's row in `tests/launch_budget.txt` is
+    higher.
+
 - **Two more budgets checked: activation bytes and host time a token.** Nothing changes for users; the logits are bit
   for bit the same.
   - With `ARC_LAUNCH_STATS=1`, runz prints the dense products' activation bytes a token and a prompt chunk. They are

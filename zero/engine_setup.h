@@ -789,7 +789,7 @@
           if (mode == 0 ? q >= 110 : (q < 110 || !(h8_ && (!p140_ || h8_env()) && q == h8_qtype()))) continue;  // (H8: mode 1 only)
           if (cl_.sg8 && q < 100) continue;  // (the native types stay on DP4a on 8-lane GPUs: nothing to compare)
           const std::string nm = std::to_string(q) + (a32 ? "/act32" : "");
-          const int cg = q >= 110 ? h8_cg_for(N) : xe2_cg_for(N);  // (H8: its default column groups, 4 on discrete cards)
+          const int cg = q >= 110 ? h8_cg_for(N) : tile_cg_for(N);  // (H8: its default column groups, 4 on discrete cards)
           auto make = [&](int x) { return gemm_kernel(q, a32 != 0, x, cg); };
           // (wgy rows of tm tokens per work-group, rg row groups; split: superblocks per piece, 0 = one piece)
           auto dense = [&](int acc, int wgy, int rg, int split) {
@@ -938,11 +938,11 @@
         {
           const bool sv = xe2_, sx = x2d_;
           xe2_ = false, x2d_ = false;
-          cgs[0] = xe2_cg_for(SN);
+          cgs[0] = tile_cg_for(SN);
           kk[0] = gemm_kernel(101, true, 0, cgs[0]);
           xe2_ = sv, x2d_ = sx;
         }
-        cgs[1] = xe2_cg_for(SN);
+        cgs[1] = tile_cg_for(SN);
         kk[1] = gemm_kernel(101, true, 1, cgs[1]);
         int MM = SM, NN = SN, KK = SK, ldc = SN, coff = 0, ac = 0, rg = 4, s0 = 0, s1 = snsb;
         double best[2] = {1e30, 1e30};
