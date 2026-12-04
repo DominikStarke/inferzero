@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-04 (unreleased)
+
+- **Fixed: "expert cache: no free slot for layer N" with a small cache and long chunks (#134).** A B580 12 GB with
+  Flash Next IQ3_XXS stopped a 16K prompt at `--chunk 8192` (615 slots, 512 experts a layer). Each cache pool holds at
+  least one layer's experts, so a free slot always exists as long as every slot is on the pool's least-recently-used
+  list. A slot could leave that list for good: taking a slot out that wasn't on it emptied the whole list. Now that
+  does nothing. If a search still finds no slot, the slots that fell off the list are put back, one line says how
+  many, and the prompt goes on. The error stays only for a pool with too few slots, and now gives its counts. The
+  laptop can't reproduce the B580's case (546 slots, chunk 8192, 16K: it finished), so the line, if it appears, is
+  what tells which path lost the slots. The logits are the same bit for bit.
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts

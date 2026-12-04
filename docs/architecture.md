@@ -41,6 +41,14 @@
   renormalized) and the sigmoid gate of the shared expert; the (token, expert) pairs are grouped by expert with a
   counting sort, and tiles of 16 pairs of one expert run DP4a GEMMs straight on the 2-bit codes (decoded to int8
   in registers, SwiGLU in the epilogue, routing weight on the down projection). A single token skips the sort.
+- **Experts that don't fit on the GPU** (`zero/xcache.h`, `zero/expert_store.h`): the expert file on the SSD, a RAM
+  tier on discrete cards, and a GPU cache of slots in pools by record size. Each pool keeps its slots on one
+  least-recently-used list, and holds at least one layer's experts (a prompt chunk uses nearly all of them). Before a
+  layer runs, `ensure()` takes a slot for each missing expert from the list's least recent end, skipping the slots of
+  this layer's experts in use and those a background prefetch is filling. Since that pool holds at least a layer, a
+  free slot always exists while every slot is on the list. If a walk still finds none, the slots that fell off the
+  list are put back and one line reports it (issue #134, a B580 at chunk 8192: "no free slot for layer 0"); the
+  error is left only for a pool that truly has too few slots, and then it gives the counts.
 - **Attention, Qwen** is int8 end to end: the KV cache holds int8 K and V (stored in 16-key blocks, one scale per
   row); scores are DP4a, the online softmax is f32 (log2 domain, rescaling only when the running max grows), and
   P·V is DP4a too, with P·vscale quantized to 8 bits per 16-key tile (SageAttention-style). In prefill, K/V tiles

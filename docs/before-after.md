@@ -80,6 +80,15 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, the expert cache never loses its slots (#134)** (`zero/xcache.h`: `unlink` leaves a slot that is not on
+  the list alone; `relink` puts back the slots that fell off it when `ensure()` finds no free one, with one line).
+  The laptop, Flash Next IQ3_S, `ARC_XCACHE_GB=1.45` (546 slots in one pool, 512 experts a layer), README.md as the
+  prompt, `--chunk 2048 --n 8 --dump-logits`: main, the branch, and the branch with its list emptied at layer 5 on
+  purpose (a temporary build, not committed) all wrote the same logits, SHA-256 B4C5DAAC... (8,939,520 bytes). The
+  emptied list, which made main stop with "no free slot", gave "516 slots were out of the list ... put back" and went
+  on. `--bench-pp 16384 --chunk 8192` at 546 slots finished on main too (60.2-63.9 tok/s): the B580's own path is not
+  reproduced here. Speed and memory: the same (the walk is the same; the repair runs only when it would have failed).
+
 - **2026-12-03, the RAM tier as the GPU cache's complement (`ARC_XTIER_COMP=1`, opt-in, #133)**
   (`zero/expert_store.h` the complement's records, `zero/xcache.h` demote / settle, `zero/engine_stream.h`;
   `bench/xtrace_sim.cpp --tier`).

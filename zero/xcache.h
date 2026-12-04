@@ -14,6 +14,7 @@
 // read its previous expert.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <list>
 #include <map>
 #include <cstdint>
@@ -492,7 +493,11 @@ struct XCache {
   }
   int slots() const { int n = 0; for (auto& P : pools) n += P.n; return n; }
 
+  // (a slot not in the list is left alone: before issue #134 its prev of -1 set the head to its next (-1), and its next
+  //  of -1 the tail, so the whole list was lost; counted, relink reports it)
+  static inline std::atomic<int> unlink_out_{0};
   static void unlink(Pool& P, int s) {
+    if (P.prev[s] < 0 && P.head != s) { ++unlink_out_; return; }
     if (P.prev[s] >= 0) P.next[P.prev[s]] = P.next[s]; else P.head = P.next[s];
     if (P.next[s] >= 0) P.prev[P.next[s]] = P.prev[s]; else P.tail = P.prev[s];
     P.prev[s] = P.next[s] = -1;
@@ -511,6 +516,37 @@ struct XCache {
     P.tail = s;
     if (P.head < 0) P.head = s;
   }
+  // (issue #134) the pool's used slots that are in no list, except `skip[0..ns)` (ensure's slots taken so far) and
+  // pending fills' (out of the list until their commit), put back at its end; the list rebuilt if it was broken (a
+  // walk from the head that does not end at the tail within P.n steps). Returns how many came back; one line a cache.
+  int relink(Pool& P, const int* skip, size_t ns) {
+    std::vector<uint8_t> in(P.n, 0);
+    std::vector<int> ord;  // (the list from its head, up to where it breaks)
+    bool broken = false;
+    for (int t = P.head; t >= 0; t = P.next[t]) {
+      if (t >= P.n || in[t]) { broken = true; break; }
+      in[t] = 1, ord.push_back(t);
+    }
+    broken = broken || (ord.empty() ? P.tail >= 0 : ord.back() != P.tail);
+    if (broken) {  // (that order kept; the rest goes to the end below)
+      P.head = P.tail = -1;
+      for (int t : ord) P.prev[t] = P.next[t] = -1, push_back(P, t);
+    }
+    for (size_t i = 0; i < ns; ++i) if (skip[i] >= 0 && skip[i] < P.n) in[skip[i]] = 1;
+    for (const Fill& F : fills_)
+      for (auto [key, s] : F.ent) if (&pools[pool_of[key / NE]] == &P && s < P.n) in[s] = 1;
+    int back = 0;
+    for (int t = 0; t < P.used; ++t)
+      if (!in[t]) P.prev[t] = P.next[t] = -1, push_back(P, t), ++back;
+    if ((back || broken) && !relink_said_) {
+      relink_said_ = true;
+      zlog::eprintf("inferzero: expert cache: %d slots were out of the list (%s; unlink of a slot not in it %d times); put back "
+                    "(issue #134, please report this line)\n", back, broken ? "the list broken" : "the list whole",
+                    unlink_out_.load());
+    }
+    return back + (broken ? 1 : 0);
+  }
+  bool relink_said_ = false;
 
   // ---- the cache's contents across runs: the keys of every pool in LRU order (most recent first), saved now and
   // then (state_path); a new process loads the same experts before its first request (warm). Without a saved state the
@@ -1277,7 +1313,24 @@ struct XCache {
           join();
           s = P.tail;
           while (skip(s, -1)) s = P.prev[s];
-          if (s < 0) throw std::runtime_error("expert cache: no free slot for layer " + std::to_string(l));
+          // (issue #134: never seen on the laptop. P.n >= the layer's experts, so a victim always exists unless slots
+          //  fell out of the list: those not in it, not taken by this call and not a pending fill's, go back to its
+          //  end, and a line says how many; then the walk again)
+          if (s < 0 && relink(P, slot.data(), taken)) {
+            s = P.tail;
+            while (skip(s, -1)) s = P.prev[s];
+          }
+          if (s < 0) {
+            int inl = 0, mine_l = 0;
+            for (int t = P.head; t >= 0 && inl <= P.n; t = P.next[t]) ++inl;
+            for (int t = 0; t < P.used; ++t) mine_l += P.key[t] >= 0 && P.key[t] / NE == l && seen[P.key[t] % NE];
+            throw std::runtime_error("expert cache: no free slot for layer " + std::to_string(l) + " (pool " +
+                                     std::to_string(pool_of[l]) + ": " + std::to_string(P.n) + " slots, " +
+                                     std::to_string(P.used) + " used, " + std::to_string(inl) + " in the list, " +
+                                     std::to_string(mine_l) + " this layer's in use, " + std::to_string(taken) +
+                                     " taken now, " + std::to_string(miss.size()) + " misses, " +
+                                     std::to_string(fills_.size()) + " fills pending)");
+          }
         }
         unlink(P, s);
         if (P.key[s] >= 0) {
