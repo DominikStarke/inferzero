@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, a replay key of their own for QSA's pooling steps** (`zero/engine.h` `replay_key`; `zero/replay.h`
+  `ARC_REPLAY_WHY`; runz's first-step note).
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), Qwen4-35B-A3B UD-IQ4_XS, `ARC_REPLAY=1 ARC_REPLAY_FORCE=1`
+    (replay is off by default on the iGPU), with a 22-token prompt and 64 generated tokens.
+
+    | | before | after |
+    |---|---|---|
+    | `--bench-pp 512 --n 32` | 15 replayed, 9 recorded, 9 fell back (the B580 the same, #123) | - |
+    | 64 tokens, the default top-k | - | 61 replayed, 3 recorded, **1 fell back** |
+    | 64 tokens, `ARC_QSA_TOPK=64` (past the dense range) | - | 59 replayed, 5 recorded, **1 fell back** |
+
+  - **Why it fell back:** `ARC_REPLAY_WHY=1` gave "`qsa_pool` where `qsa_tail` was recorded" (and the reverse) on
+    every fallback.
+  - **The one fallback left:** the first replayed step after the prompt, "a launch more than the 1 recorded in the
+    segment: `hc_up1`" (the first step's cuts differ). A note for Phase 2's submission layer.
+  - **Results:** the logits of every step are bit-identical to `ARC_REPLAY=0` at both top-k settings.
+  - **Speed:** not measured. Replay is off by default on the iGPU, and its gain on a B-series card is for owners to
+    measure.
+
 - **2026-12-04, Qwen4-35B-A3B's image encoder reserve** (`tools/server_catalog.h` `encoder_reserve`: `qwen4exp`
   counted).
   - **Setup:** the laptop (125H, 32 GB, driver 32.0.101.9175), serverz with `--ctx 8192 --mmproj mmproj-BF16.gguf

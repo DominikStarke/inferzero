@@ -303,6 +303,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_QWEN_PS",
     "ARC_REPLAY",
     "ARC_REPLAY_FORCE",
+    "ARC_REPLAY_WHY",
     "ARC_RG_IMUL",
     "ARC_SELFTEST_ADVANCED",
     "ARC_SELFTEST_DRAFT",

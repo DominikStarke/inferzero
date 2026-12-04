@@ -2,6 +2,14 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Qwen4 and Flash Next now replay their generation steps** (on by default on the B-series).
+  - **Before:** every recording fell back, because one step in four launches one more kernel (`qsa_pool`).
+  - **Now:** those steps have a recording of their own. On the laptop, 64 tokens of Qwen4 fell back once instead of
+    9 times, with the same results bit for bit. The speed on a B-series card is not measured yet.
+  - **Also:** `ARC_REPLAY_WHY=1` names what broke a recording. When runz's first generation step takes over 20 times
+    the median, runz says so and gives the speed without it: the first run after an update builds the generation
+    kernels there (14.7 s on a B580's Qwen4).
+
 - **Fixed: Qwen4-35B-A3B keeps room for its image encoder.**
   - **Before:** the server kept no GPU memory for Qwen4's image encoder, so the expert cache took it all. The first
     image request then pushed the encoder past the GPU's share:

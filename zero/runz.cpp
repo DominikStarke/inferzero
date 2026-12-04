@@ -2124,6 +2124,13 @@ static int run_main(int argc, char** argv) {
         printf("tg steps: min %.1f, median %.1f, max %.1f ms; first 8:", st.front(), st[st.size() / 2], st.back());
         for (int i = 0; i < 8 && i < (int)step_ms.size(); ++i) printf(" %.1f", step_ms[i]);
         printf("\n");
+        // (a first step far slower than the rest, which the tg line includes: the first run after an update builds the
+        //  generation kernels there, 14.7 s on a B580's Qwen4, 2026-12-04, #123; the next run reads them from the cache)
+        const double med = st[st.size() / 2];
+        if (step_ms.size() > 2 && step_ms[0] > 1000.0 && step_ms[0] > 20 * med)
+          printf("(the first step took %.0f ms, likely the generation kernels built on the first run after an update; "
+                 "without it: %.2f tokens/s. A second run has no such step)\n",
+                 step_ms[0], (n_gen - 1) / (ms - step_ms[0]) * 1000.0);
       }
       const double gb = (eng.rd_bytes - b0) / 1e9;
       printf("weights read: %.0f MB per token, %.1f GB/s%s\n", gb * 1000 / n_gen, gb / ms * 1000,
