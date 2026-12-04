@@ -448,7 +448,7 @@ Line numbers are main 6fb85d7's; since 3b102cd, engine.h's lines after 255 are o
 | guard | moe_rg_type list | 562-570 | none | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
 | guard | XCPU path: xc_, T == 1, !use_gemm, moe_std, xsplit, !q2g, (!tp_moe \|\| xsplit_tp) | 337 | none | - |
 | guard | xsplit_tp off unless ARC_XSPLIT_TP=1 (F30) | 523-526 | none | 0ab7ed3 2026-11-19 ARC_XCPU for DeepSeek-V4.1: MXFP4 / Q5_1 / Q8_0 CPU expert kernels (exact...; refs: #56 |
-| guard | xcpu_layer_ok: discrete 16-lane default, moe_std, not gemma / inkling | xe2/engine_xcpu.h:50-55, 72-79 | none | f4cd1cf 2026-11-20 ARC_XCPU on by default on discrete B-series cards (a B60: Flash Next +17 ... |
+| guard | xcpu_layer_ok: discrete 16-lane default, moe_std, not gemma / inkling | cpu/engine_xcpu.h:50-55, 72-79 | none | f4cd1cf 2026-11-20 ARC_XCPU on by default on discrete B-series cards (a B60: Flash Next +17 ... |
 | invariant | xgpu: GPU tiles skipped when the CPU took every expert | 416, 452, 460, 475 | none | 026c956 2026-11-19 ARC_XCPU=1: a token's expert-cache misses computed by the CPU from the RA... |
 | invariant | moe_rg two-pass then moe_gelu_mul | 597-629 | run_tests 4c 26B | ae6e6c9 2026-11-18 Review fixes (kernels, failsafes, headers): a dense model near a discrete... |
 | invariant | moe_gemm sub-buffers per group (+kRawSlack, clamped) | 640-648 | none | a6312c3 2026-10-23 Split zero/engine.h by model family (F26.3): 5,258 -> 3,543 lines |
@@ -898,9 +898,9 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_XSPLIT` | engine_moe.h:312 | layer_moe | expert path (per tile / moe_rg / decode + GEMM) | `static const bool xsplit = !getenv("ARC_XSPLIT") \|\| atoi(getenv("ARC_XSPLIT")) != 0;` | **none: to check** |
 | `ARC_XSPLIT_TAB` | engine_moe.h:436 | layer_moe | expert path (per tile / moe_rg / decode + GEMM) | `static const int xs_tab = getenv("ARC_XSPLIT_TAB") ? atoi(getenv("ARC_XSPLIT_TAB")) : 1;` | per kind |
 | `ARC_XSPLIT_TP` | engine_moe.h:524 | xsplit_tp | expert path (per tile / moe_rg / decode + GEMM) | `static const bool on = getenv("ARC_XSPLIT_TP") && atoi(getenv("ARC_XSPLIT_TP")) != 0;` | **none: to check** |
-| `ARC_XCPU` | xe2/engine_xcpu.h:51 | xcpu_on | experts on the CPU | `static const int e = getenv("ARC_XCPU") ? (atoi(getenv("ARC_XCPU")) != 0 ? 1 : 0) : -1;` | user |
-| `ARC_XCPU_Q2` | xe2/engine_xcpu.h:63 | xcpu_q2 | experts on the CPU | `static const bool on = getenv("ARC_XCPU_Q2") && atoi(getenv("ARC_XCPU_Q2")) != 0;` | user |
-| `ARC_XCPU_THREADS` | xe2/engine_xcpu.h:67 | xcpu_threads | experts on the CPU | `static const int t = getenv("ARC_XCPU_THREADS") ? std::max(1, atoi(getenv("ARC_XCPU_THREADS")))` | **none: to check** |
+| `ARC_XCPU` | cpu/engine_xcpu.h:51 | xcpu_on | experts on the CPU | `static const int e = getenv("ARC_XCPU") ? (atoi(getenv("ARC_XCPU")) != 0 ? 1 : 0) : -1;` | user |
+| `ARC_XCPU_Q2` | cpu/engine_xcpu.h:63 | xcpu_q2 | experts on the CPU | `static const bool on = getenv("ARC_XCPU_Q2") && atoi(getenv("ARC_XCPU_Q2")) != 0;` | user |
+| `ARC_XCPU_THREADS` | cpu/engine_xcpu.h:67 | xcpu_threads | experts on the CPU | `static const int t = getenv("ARC_XCPU_THREADS") ? std::max(1, atoi(getenv("ARC_XCPU_THREADS")))` | **none: to check** |
 | `ARC_MOE_RG_XEMU` | xe2/engine_moe_xw.h:21, xe2/engine_moe_xw.h:72 | rgx_defs, rgx_emu | experts on XMX | `static const bool e = getenv("ARC_MOE_RG_XEMU") && atoi(getenv("ARC_MOE_RG_XEMU")) != 0;` | per kind |
 | `ARC_FN_AB32` | engine_load.h:603 | fn_ab32 | f32 GEMV forms | `static const bool env = getenv("ARC_FN_AB32") && atoi(getenv("ARC_FN_AB32")) != 0;` | **none: to check** |
 | `ARC_FN_RT32` | engine_stream.h:547 | load_moe | f32 GEMV forms | `static const bool rt32 = getenv("ARC_FN_RT32") && atoi(getenv("ARC_FN_RT32")) != 0;` | **none: to check** |
@@ -942,9 +942,9 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_H8_REUSE` | engine_h8.h:243 | h8_reuse_env | H8 prompt GEMM | `static const char* e = getenv("ARC_H8_REUSE");` | sweep |
 | `ARC_H8_SB` | engine_h8.h:64 | h8_row | H8 prompt GEMM | `static const bool sb = getenv("ARC_H8_SB") && atoi(getenv("ARC_H8_SB")) != 0;` | per kind |
 | `ARC_H8_SWI` | engine_h8.h:291 | h8_swi_ok | H8 prompt GEMM | `static const bool on = !getenv("ARC_H8_SWI") \|\| atoi(getenv("ARC_H8_SWI")) != 0;` | sweep |
-| `ARC_HOST_CPU` | xe2/engine_hostcpu.h:54 | host_cpu_on | host-memory GEMV on the CPU | `static const int e = getenv("ARC_HOST_CPU") ? (atoi(getenv("ARC_HOST_CPU")) != 0 ? 1 : 0) : -1;` | per kind |
-| `ARC_HOST_CPU_NATIVE` | xe2/engine_hostcpu.h:36 | host_native_on | host-memory GEMV on the CPU | `static const bool e = getenv("ARC_HOST_CPU_NATIVE") && atoi(getenv("ARC_HOST_CPU_NATIVE")) != 0;` | per kind |
-| `ARC_HOST_CPU_THREADS` | xe2/engine_hostcpu.h:239 | host_cpu_gemv | host-memory GEMV on the CPU | `static const int nthr = getenv("ARC_HOST_CPU_THREADS") ? std::max(0, atoi(getenv("ARC_HOST_CPU_THREADS")))` | per kind |
+| `ARC_HOST_CPU` | cpu/engine_hostcpu.h:54 | host_cpu_on | host-memory GEMV on the CPU | `static const int e = getenv("ARC_HOST_CPU") ? (atoi(getenv("ARC_HOST_CPU")) != 0 ? 1 : 0) : -1;` | per kind |
+| `ARC_HOST_CPU_NATIVE` | cpu/engine_hostcpu.h:36 | host_native_on | host-memory GEMV on the CPU | `static const bool e = getenv("ARC_HOST_CPU_NATIVE") && atoi(getenv("ARC_HOST_CPU_NATIVE")) != 0;` | per kind |
+| `ARC_HOST_CPU_THREADS` | cpu/engine_hostcpu.h:239 | host_cpu_gemv | host-memory GEMV on the CPU | `static const int nthr = getenv("ARC_HOST_CPU_THREADS") ? std::max(0, atoi(getenv("ARC_HOST_CPU_THREADS")))` | per kind |
 | `ARC_INK_FUSE` | engine_inkling.h:727, engine_inkling.h:776, engine_inkling.h:803 (+2) | ink_control, ink_layer, ink_rmsnorm_q, ink_take | Inkling's GEMM forms | `static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;` | **none: to check** |
 | `ARC_INK_RESIDENT` | engine_inkling.h:196 | load_hparams_inkling | Inkling's GEMM forms | `static const bool resident = getenv("ARC_INK_RESIDENT") && atoi(getenv("ARC_INK_RESIDENT")) != 0;` | **none: to check** |
 | `ARC_NPU` | tools/server.cpp:1541, tools/server_speech.h:79, npu/engine_npu.h:18 | npu_level, server_main | NPU share of the FFN GEMMs | `if ((so.eo.npu > 0 \|\| (so.eo.npu < 0 && getenv("ARC_NPU") && atoi(getenv("ARC_NPU")) != 0)) && ze_load()) z...` | **none: to check** |

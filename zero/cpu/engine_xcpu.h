@@ -7,7 +7,7 @@
 // activations and the slots' weights; the cached experts and the shared expert are queued on the GPU, the CPU
 // computes the others meanwhile (gate / up rows against the GPU's own int8 activations, SwiGLU, h quantized as
 // moe_quant does, down rows), and their outputs (weighted as moe_down_q writes them) are copied into their slots of my_ ahead of
-// moe_combine, in the immediate list's order: no host wait for them. The kernels are zero/xe2/cpu_experts.h's
+// moe_combine, in the immediate list's order: no host wait for them. The kernels are zero/cpu/cpu_experts.h's
 // (ggml's AVX2 forms). Not bit-identical to the GPU's sums (other blocks, another order): KL-checked.
 // The misses still enter the GPU's cache, copied in the background (xcache.h fill), for the next tokens.
 // ARC_XCPU_THREADS=n: the CPU threads (default: the logical CPUs / 2, the physical cores of a 2-way SMT CPU).

@@ -95,7 +95,7 @@
       clReleaseMemObject(v->second);
       v = views_.erase(v);
     }
-    // (and the CPU's copy of a matrix in host memory, zero/xe2/engine_hostcpu.h: a later buffer at the same address
+    // (and the CPU's copy of a matrix in host memory, zero/cpu/engine_hostcpu.h: a later buffer at the same address
     //  took it for its own before 2026-12-03, gemm_check's cases freeing and making weights one after another)
     host_mat_.erase(m);
     host_raw_.erase(m);
@@ -205,7 +205,7 @@
     }
     memset(dst + nsb * bp, 0, kRawSlack);
     if (!host) CL_CHECK(clEnqueueUnmapMemObject(cl_.queue, m, dst, 0, nullptr, nullptr));
-    else host_src_note(m, type, data, nbytes, nsb);  // (ARC_HOST_CPU: the CPU's GEMV of it, zero/xe2/engine_hostcpu.h)
+    else host_src_note(m, type, data, nbytes, nsb);  // (ARC_HOST_CPU: the CPU's GEMV of it, zero/cpu/engine_hostcpu.h)
     return m;
   }
 

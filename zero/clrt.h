@@ -1168,7 +1168,7 @@ inline cl_int clFinish(cl_command_queue) { const zrt::WhyDefault why("finish"); 
 inline cl_int clFlush(cl_command_queue) { return CL_SUCCESS; }
 namespace zrt {
 // (counts the enqueued commands that can write a GPU buffer: a kernel, a write, a copy, a fill, an unmap; the host CPU
-//  path reuses its copy of the activations while it has not moved, zero/xe2/engine_hostcpu.h)
+//  path reuses its copy of the activations while it has not moved, zero/cpu/engine_hostcpu.h)
 inline std::atomic<uint64_t> gpu_writes{0};
 }  // namespace zrt
 inline cl_int clEnqueueCopyBuffer(cl_command_queue, cl_mem src, cl_mem dst, size_t so, size_t doff, size_t n, cl_uint,

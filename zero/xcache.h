@@ -684,7 +684,7 @@ struct XCache {
     warm_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   }
 
-  // ---- background fills (ARC_XCPU, zero/xe2/engine_xcpu.h): one token's misses computed by the CPU still enter the
+  // ---- background fills (ARC_XCPU, zero/cpu/engine_xcpu.h): one token's misses computed by the CPU still enter the
   // cache, copied from the RAM tier on a copy list of their own while the compute list runs on, so no kernel waits
   // for them. A batch waits on the compute list's event at the point it was queued (no kernel queued before still
   // reads a victim slot), then signals its own; its slots stay out of the LRU list and its experts uncached (the CPU

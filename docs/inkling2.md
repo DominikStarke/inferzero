@@ -38,7 +38,7 @@ This phase is **code and documents only**:
   go-ahead. Each step below lists the run it waits on.
 
 The Developer works on the A770 at the same time, so this work stays out of its files:
-- not `zero/kernels/gemm_xw8.cl`, `zero/xe2/engine_xw.h`, `zero/engine_sessions.h`, `zero/xe2/engine_hostcpu.h` or
+- not `zero/kernels/gemm_xw8.cl`, `zero/xe2/engine_xw.h`, `zero/engine_sessions.h`, `zero/cpu/engine_hostcpu.h` or
   `bench/xw_peak.cpp`;
 - new files for Inkling's own code, and small hooks elsewhere, each guarded by `hp.inkling`.
 
@@ -395,7 +395,7 @@ The token embedding table stays in the mapped file and is read on the CPU, as fo
   - On a 12-16 GB card (60-90 %), each of the 48 `ensure()` calls a token can wait on the host, the cost QUEUE's
     `ARC_XCPU` host-wait row is about.
   - So the existing `ARC_XCPU` path (the CPU computes a missing expert from its RAM-tier copy instead of the GPU
-    waiting for it) takes Inkling's MoE too: its CPU dot products exist for Q8_0 (`zero/xe2/cpu_experts.h`), NVFP4
+    waiting for it) takes Inkling's MoE too: its CPU dot products exist for Q8_0 (`zero/cpu/cpu_experts.h`), NVFP4
     gets one (the per-16 exact form), and situ plus the gate-up scale join its SwiGLU on the CPU.
 - **Prefetch in pass order:** the 35B prefetches the next *layer's* misses. In the loop, layer 17 of pass 1 is
   followed by layer 6 of pass 2, so the prefetch follows the order of execution (the slot sequence of `ink_forward`),
@@ -410,7 +410,7 @@ The token embedding table stays in the mapped file and is read on the CPU, as fo
   Q8_0 requant. One more run with `--nvfp4-equal` (the fold then exact) shows the requant's KL alone.
 - **The laptop's room:** 31.7 GB RAM; C: has 77 GB free for the 14.7 GB expert file.
 - **Files:** `expert_store.h`, `xcache.h`, `engine_stream.h`, `engine_moe.h`, `moe.cl`, `decode_moe.cl`,
-  `xe2/cpu_experts.h`, each change under `hp.inkling`. A change to `plan_weights` / `size_expert_cache` in
+  `cpu/cpu_experts.h`, each change under `hp.inkling`. A change to `plan_weights` / `size_expert_cache` in
   `engine_sessions.h` (the Developer's file) goes through the Researcher.
 
 **The memory tiers** (the user, 2026-11-23: "make sure for it to run with memory tiers design"; the tiers of
