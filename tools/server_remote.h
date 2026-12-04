@@ -515,9 +515,9 @@ f.addEventListener("submit", async (e) => {
     std::lock_guard<std::mutex> g(mu);
     return !enabled;
   }
-  bool remote_on() {
+  bool remote_on() {  // (enabled alone, as trusted_proxy tests it: remote.json on without a password refuses too)
     std::lock_guard<std::mutex> g(mu);
-    return enabled && !hash.empty();
+    return enabled;
   }
   static bool proxied(const HttpRequest& rq) {
     for (const char* k : {"cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
