@@ -214,3 +214,14 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Measured:** 3 Pro B50s, the 35B-A3B: 64K prompt +11 %, 4K prompt -3.5 %; the same top token 97.8 % (catduckgnaf, #112).
 - **Works with:** needs `--gpus 2` or more; not with Multi-GPU by layers.
 - **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.
+
+## Trust a proxy on this computer (`--trust-local-proxy`)
+
+- **What it does:** Requests with proxy headers (X-Forwarded-For, Forwarded, ...) are accepted when the connection comes from this computer and remote access is off, for a proxy such as llama-swap; they reach the model API, not this computer's tools; refused at start while remote access is on.
+- **Default:** off.
+- **Best for:** dense, moe.
+- **Cost:** none.
+- **Output:** the same, bit for bit.
+- **Measured:** -.
+- **Note:** only when no tunnel (cloudflared) points at this port: a tunnel connects from 127.0.0.1 too.
+- **More:** [docs/remote-access.md](remote-access.md), stable.

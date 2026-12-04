@@ -65,6 +65,12 @@ and passes the requests to the server. Every remote request needs a password.
   - Do not use cloudflared's `--http-host-header`.
   - Only Cloudflare Tunnel is supported. Another tunnel (ngrok, Tailscale Funnel, a local nginx) must keep the
     visitor's Host header.
+  - `serverz --trust-local-proxy` (off by default, #109) lets such a request through when its connection comes from
+    this computer (127.0.0.1 / ::1) and remote access is off: for a proxy on the same machine, such as llama-swap.
+    The request reaches the model API, not this computer's tools, files, memory, slots or these settings; its Host
+    must still be `127.0.0.1` / `localhost`. A tunnel connects from 127.0.0.1 too, so use the flag only when no tunnel
+    points at that port. `serverz` refuses to start with it while remote access is on, and turning remote access on
+    later ends the trust at once.
 - **Files the model wrote** (HTML, SVG) open in a sandbox, even at their own address (`/files/<id>`), so a page with
   scripts cannot act as the web UI.
 - **Only the server's own pages are affected.** Remote access does not change the model API for programs on this

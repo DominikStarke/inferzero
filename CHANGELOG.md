@@ -43,6 +43,15 @@
   about half the RAM and nothing changes: the 125H laptop (31.71 GiB of RAM, an 18.34-GiB share) keeps its plans.
   Discrete cards are not touched.
 
+- **`serverz --trust-local-proxy` (opt-in, #109): a proxy on the same machine that adds forwarding headers.**
+  llama-swap and other local proxies add `X-Forwarded-For`, and `serverz` refused every POST carrying it unless it
+  came through remote access with a password. With the flag such a request is accepted when its connection comes from
+  127.0.0.1 / ::1 and remote access is off; it reaches the model API but not this computer's tools, files, memory,
+  slots or remote access settings, and its Host must still name this machine. `serverz` refuses to start with the flag
+  while remote access is on (a line says why), and turning remote access on later ends the trust at once. A tunnel
+  connects from 127.0.0.1 too, so the help text says to use it only when no tunnel points at the port. Also in the
+  launchers' option catalog (`-Opt trust_local_proxy`).
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts
