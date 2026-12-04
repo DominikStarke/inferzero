@@ -215,6 +215,21 @@ The R3 hang was a case no sweep reached first: 20 tokens, shorter than one span.
   `ARC_XRAM_GB=64`, so 14.7 GiB of pinned host memory sat beside 17.4 GiB of GPU buffers on 32 GB. With `ARC_XBUF=1` the
   35B hung in `moe_quant`. Since then an integrated GPU ignores a hand-set tier (`zero/engine_stream.h`). Memory pressure
   can hang an iGPU, so test builds that bypass an iGPU guard don't run on the laptop.
+- **No room kept for Qwen4's image encoder (2026-12-04):** the server's encoder reserve counted only `qwen35` /
+  `qwen35moe`, so Qwen4-35B-A3B (`qwen4exp`) got none. Its expert cache took the whole share: 19.94 GiB in use of a
+  21.18 GiB budget and about 2 GiB of RAM free before any image. The first image request then put the encoder past the
+  budget: generation fell from 11 to 2.8 tok/s. After a saved conversation was switched in, the same request hung
+  `moe_gateup_q`. The reserve now counts `qwen4exp` (`tools/server_catalog.h` `encoder_reserve`).
+
+**Checks that stop on the host before a fault:**
+
+- `ARC_CHECK_ROUTES=1` (a debug check, off by default; `zero/engine_moe.h`) reads every MoE layer's routing back on
+  the host:
+  - each expert id must be in range and each weight finite;
+  - before the gate / up kernels, each routed expert must be in the expert cache with its own slot's address in the table.
+
+  A bad one stops the run with the layer, the token and the position, not as a GPU fault in the expert kernels. It
+  waits for the GPU a few times a layer, so it is slow. The results are unchanged.
 
 ## 7. Testing the failsafe without a real hang
 

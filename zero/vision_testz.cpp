@@ -10,6 +10,9 @@
 // Qwen4 (its system turn first, reasoning off) also writes, for tools/ref_forward (REF_EMB, REF_POS, REF_ALL):
 // <image>.q4v.bin (the image rows, REF_EMB's header), .q4v.ids (the prompt, the image rows as ple.image_token_id, then
 // the steps' tokens but the last) and .q4v.pos (every position's t, h, w), and prints REF_ALL_FROM.
+// ARC_VIS_STATE=file (Qwen): the first run saves the prompt's state there, the next loads it in place of the prompt
+// (a saved image conversation continued in a fresh process, as the server's session cache does): the same .lm files.
+// ARC_VIS_TEXT=file (Qwen): that text after "Describe this image in detail", a longer prompt; ARC_VIS_CTX=n: the context.
 // An audio clip (.wav / .mp3 ...) with a Gemma 4 mmproj that hears (gemma4ua: 12B, gemma4a: E2B / E4B): the clip
 // encoded as the server encodes it, then always the model run of ARC_VIS_LM (default <clip>.g4a.lm) on
 // "<audio> Transcribe ..." with the rows in causal pieces of max_chunk, as the server feeds them: 48 greedy steps, or
@@ -83,8 +86,20 @@ static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im, const 
     // (Qwen4: its template's system turn always comes first; reasoning off, as the closed <think> below)
     const std::string sys = eng.hp.qwen4 ? "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n" : "";
     const std::vector<int> pre = tok.encode(sys + "<|im_start|>user\n<|vision_start|>", true);
-    const std::vector<int> post =
-        tok.encode("<|vision_end|>Describe this image in detail.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
+    // (ARC_VIS_TEXT=file: that text after the request, as a longer conversation; UTF-8)
+    std::string extra;
+    if (const char* tf = getenv("ARC_VIS_TEXT")) {
+      FILE* f = fopen(tf, "rb");
+      if (!f) throw std::runtime_error("cannot open ARC_VIS_TEXT");
+      char buf[65536];
+      for (size_t k; (k = fread(buf, 1, sizeof buf, f)) > 0;) extra.append(buf, k);
+      fclose(f);
+      extra = ", then say how it relates to this text:\n\n" + extra;
+    }
+    const std::vector<int> post = tok.encode("<|vision_end|>Describe this image in detail" + extra +
+                                                 (extra.empty() ? "." : "") +
+                                                 "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
+    printf("prompt: %zu + %d image + %zu tokens\n", pre.size(), n_tok, post.size());
     eng.forward(pre.data(), (int)pre.size());
     const int t = (int)pre.size();  // (t, t + row, t + column), as the server writes them
     std::vector<int> rp((size_t)n_tok * 3);
@@ -93,9 +108,37 @@ static int qwen_main(Engine& eng, const char* mmproj, const ImageRGB& im, const 
       rp[3 * i + 1] = t + i / gw;
       rp[3 * i + 2] = t + i % gw;
     }
-    eng.forward_embd(emb.data(), n_tok, false, false, rp.data());
-    eng.rope_shift = std::max(gw, gh) - n_tok;
-    const std::vector<int> steps = lm_steps(eng, tok, eng.forward(post.data(), (int)post.size()), lm);
+    // (ARC_VIS_STATE=file: a saved image conversation, as the server's session cache keeps one. No file yet: the
+    //  prompt's state is saved there with its last logits after the prompt; the file there: the prompt is not run,
+    //  the state and logits are loaded instead (a fresh process, its image encoded as the server would) and the
+    //  steps go on from them. The two runs' .lm files are then the same bit for bit)
+    const char* sf = getenv("ARC_VIS_STATE");
+    FILE* fin = sf ? fopen(sf, "rb") : nullptr;
+    std::vector<float> l0;
+    if (fin) {
+      eng.reset();
+      int32_t nl = 0;
+      const bool ok = fread(&nl, 4, 1, fin) == 1 && nl == eng.hp.n_vocab &&
+                      (l0.resize(nl), fread(l0.data(), 4, l0.size(), fin) == l0.size()) && eng.load_state(fin);
+      fclose(fin);
+      if (!ok) throw std::runtime_error("ARC_VIS_STATE: cannot load " + std::string(sf));
+      printf("loaded the saved conversation from %s at position %d\n", sf, eng.pos);
+    } else {
+      eng.forward_embd(emb.data(), n_tok, false, false, rp.data());
+      eng.rope_shift = std::max(gw, gh) - n_tok;
+      l0 = eng.forward(post.data(), (int)post.size());
+      if (sf) {
+        FILE* fo = fopen(sf, "wb");
+        const int32_t nl = (int32_t)l0.size();
+        const bool ok = fo && fwrite(&nl, 4, 1, fo) == 1 && fwrite(l0.data(), 4, l0.size(), fo) == l0.size() &&
+                        eng.save_state(fo, eng.pos);
+        if (fo) fclose(fo);
+        if (!ok) throw std::runtime_error("ARC_VIS_STATE: cannot save " + std::string(sf) + " (precise mode saves none: ARC_FN_PRECISE=0)");
+        printf("saved the conversation to %s at position %d\n", sf, eng.pos);
+      }
+    }
+    eng.rope_shift = std::max(gw, gh) - n_tok;  // (as the server sets it from the request's images)
+    const std::vector<int> steps = lm_steps(eng, tok, l0, lm);
     if (eng.hp.qwen4) {
       // for tools/ref_forward (REF_EMB, REF_POS, REF_ALL; 2026-12-04): <image>.q4v.bin the image rows (header n_tok,
       // n_out, the first row's position), .q4v.ids the prompt (the image rows as ple.image_token_id, the id the
@@ -233,7 +276,7 @@ int main(int argc, char** argv) {
   }
   try {
     EngineOptions eo;
-    eo.ctx = 4096;
+    eo.ctx = getenv("ARC_VIS_CTX") ? atoi(getenv("ARC_VIS_CTX")) : 4096;  // (ARC_VIS_CTX: another context, e.g. a server's)
     eo.min_chunk = 2048;  // (an image in one chunk, as the server sets for Gemma with an image projector)
     std::string ext = std::filesystem::path(argv[3]).extension().string();
     for (char& c : ext) c = (char)tolower((unsigned char)c);

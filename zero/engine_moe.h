@@ -167,6 +167,33 @@
       fwrite(ids.data(), 4, ids.size(), routes);
       fflush(routes);
     }
+    // (ARC_CHECK_ROUTES=1, a debug check, 2026-12-04: every layer's routing read back on the host, each expert id
+    //  in [0, n_expert) and each weight finite, and before the gate / up kernels each routed expert's cache address
+    //  set; a bad one stops the run here with the layer and the token, not as a GPU fault in the expert kernels.
+    //  One wait per check; the results unchanged)
+    static const bool check_routes = getenv("ARC_CHECK_ROUTES") && atoi(getenv("ARC_CHECK_ROUTES")) != 0;
+    std::vector<int> chk_ids;
+    if (check_routes && !tp_moe()) {
+      std::vector<float> w((size_t)T * NU);
+      chk_ids.resize((size_t)T * NU);
+      if (T == 1 && !q2g) {
+        std::vector<int> tl(1 + 3 * NU);
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, mtiles_, CL_TRUE, 0, tl.size() * 4, tl.data(), 0, nullptr, nullptr));
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, swt_, CL_TRUE, 0, w.size() * 4, w.data(), 0, nullptr, nullptr));
+        if (tl[0] != NU) throw std::runtime_error("ARC_CHECK_ROUTES: layer " + std::to_string(L.il) + ": " +
+                                                  std::to_string(tl[0]) + " tiles, not " + std::to_string(NU));
+        for (int k = 0; k < NU; ++k) chk_ids[k] = tl[1 + 3 * k];
+      } else {
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, mids_, CL_TRUE, 0, chk_ids.size() * 4, chk_ids.data(), 0, nullptr, nullptr));
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, mwts_, CL_TRUE, 0, w.size() * 4, w.data(), 0, nullptr, nullptr));
+      }
+      for (size_t j = 0; j < chk_ids.size(); ++j)
+        if (chk_ids[j] < 0 || chk_ids[j] >= hp.n_expert || !std::isfinite(w[j]))
+          throw std::runtime_error("ARC_CHECK_ROUTES: layer " + std::to_string(L.il) + ", token " +
+                                   std::to_string(j / NU) + " of " + std::to_string(T) + " at position " +
+                                   std::to_string(pos) + ": expert id " + std::to_string(chk_ids[j]) + ", weight " +
+                                   std::to_string(w[j]));
+    }
     // the tile count is only known on the GPU: launch for the most tiles possible (extra work-groups exit)
     const size_t max_tiles = tm == 1 ? (size_t)n : (size_t)(n + tm - 1) / tm + std::min(n, hp.n_expert);
     if (hp.moe_std && T == 1) {  // (weight bytes read: the token's NU experts, gate + up + down)
@@ -578,6 +605,23 @@
       return rg ? gemm::Route::ExpertRg : gm ? gemm::Route::ExpertGemm
              : hp.moe_std ? gemm::Route::ExpertSmall : gemm::Route::ExpertTile;
     };
+    // (ARC_CHECK_ROUTES: each routed expert resident and its table entry its own slot's address; a pinned layer's row
+    //  is fixed, and a miss the CPU computes (ARC_XCPU) has no GPU copy)
+    if (!chk_ids.empty() && xc_ && L.il >= 0 && L.il < xc_->NL && !xc_->pinned(L.il)) {
+      zrt::sync();
+      const size_t r0 = (size_t)L.il * hp.n_expert;
+      for (size_t j = 0; j < chk_ids.size(); ++j) {
+        const int e = chk_ids[j];
+        bool cpu = false;
+        for (const auto& m : xmiss) cpu = cpu || m.first == e;
+        const int s = xc_->where[r0 + e];
+        if (!cpu && (s < 0 || xc_->xaddr[r0 + e] != (uint64_t)xc_->pools[xc_->pool_of[L.il]].addr[s]))
+          throw std::runtime_error("ARC_CHECK_ROUTES: layer " + std::to_string(L.il) + ", token " +
+                                   std::to_string(j / NU) + " at position " + std::to_string(pos) + ": expert " +
+                                   std::to_string(e) + (s < 0 ? " not resident" : " with a stale table entry") +
+                                   " before its kernels");
+      }
+    }
     experts("moe_gateup", ex_route(use_rg, use_gemm_gu), [&] {
       if (use_rg) {
         moe_rg(L, 0, Mp, max_tiles);
