@@ -7,7 +7,8 @@
 #   base     the fixed prompt (tests/gemm_golden_prompt.txt, ~1,100 tokens) in chunks of 512, then 16 generated tokens
 #   short    a 4-token prompt, 16 generated (the 2-8 row GEMVs)
 #   mtp      base with --mtp (the verification passes), models with an MTP block: found by "MTP" / "mtp" in the file's
-#            path (the test set's files say so); an MTP file named otherwise skips this kind
+#            path (the test set's files say so), or Qwen4-35B-A3B (its MTP block is inside unsloth's file, blk.40);
+#            an MTP file named otherwise skips this kind
 #   slots    runz --slots-check (two conversations alone, then batched): must say OK
 #   host     base with 1 GiB of the weights in host memory (ARC_HOST_WEIGHTS_GB=1): must equal base. Dense models
 #   tp2, tp3 base split over 2 / 3 "GPUs" on the one GPU (ARC_TP_SIM=1 --gpus N): their own hashes
@@ -89,7 +90,10 @@ $notFound = @()
 if ($Models.Count -eq 0) {
   $hub = Join-Path $env:USERPROFILE ".cache\huggingface\hub"
   foreach ($n in @("Qwen3.5-4B-UD-Q4_K_XL.gguf", "Qwen3.5-9B-UD-Q4_K_XL.gguf", "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
-                   "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf", "Inkling-2-Mini-UD-IQ4_XS.gguf")) {
+                   "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf", "Inkling-2-Mini-UD-IQ4_XS.gguf",
+                   # (Qwen4 since 2026-12-04: step 0's run on Flash Next's path, the bit-for-bit baseline of its move
+                   #  onto the shared layer, docs/design-qwen4.md)
+                   "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")) {
     $f = Get-ChildItem -Path $hub -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($f) { $Models += $f.FullName } else { $notFound += $n; Write-Host "gemm_golden: model not found in the HF cache: $n" }
   }
@@ -131,7 +135,7 @@ function Get-ModelKind([string]$m) {
   if (-not $tiny) {
     # (DFlash2 takes the drafter's folder: the one holding its model.safetensors)
     $s = $(if ($n -match "27B") { Find-Hub "models--z-lab--Qwen3.8-27B-DFlash2" "model.safetensors" }
-           elseif ($n -match "35B-A3B") { Find-Hub "models--incoai--Qwen3.6-35B-A3B-DFlash2" "model.safetensors" } else { "" })
+           elseif ($n -match "Qwen3\.6-35B-A3B") { Find-Hub "models--incoai--Qwen3.6-35B-A3B-DFlash2" "model.safetensors" } else { "" })
     if ($s) { $dfl = Split-Path $s -Parent }
   }
   return @{
@@ -139,7 +143,8 @@ function Get-ModelKind([string]$m) {
     tiny = $tiny
     inkling = $ink
     moe = $ink -or ($n -match "A3B|A4B|Flash-Next|DeepSeek")
-    mtp = (-not $ink) -and (-not $tiny) -and ($m -match "MTP|mtp")  # (the path: unsloth's MTP files say it in their folder's name)
+    # (the path: unsloth's MTP files say it in their folder's name; Qwen4's block is in the model file itself)
+    mtp = (-not $ink) -and (-not $tiny) -and ($m -match "MTP|mtp" -or $n -match "^Qwen4-")
     dflash = $dfl
     dspark = $(if ($ink -and -not $tiny) { Find-Hub "models--unsloth--Inkling-2-Mini-GGUF" "dspark-Inkling-2-Mini-*.gguf" } else { "" })
     npu = (-not $tiny) -and ($n -match "27B")  # (the NPU's setup: the 27B, runz --npu's "on")

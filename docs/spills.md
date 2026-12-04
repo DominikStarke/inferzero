@@ -72,6 +72,15 @@ lines, 50 kernel and GPU pairs. What it shows:
 - **Generation:** `gemv_mt` 1.0-1.6 KB on the B70, a token's own GEMV.
 - **Under a launcher option:** `h8r_act` 1.6 KB on the laptop with `ARC_H8_Q2=1` (the kit's step S found it; a default
   run never builds that form).
+- **Q5_K prompt GEMMs in precise mode on the laptop** (found by Qwen4's step 0, 2026-12-04: its `attn_qkv_gate` is
+  Q5_K): `gemm -cl-intel-256-GRF-per-thread -DQTYPE=103 -DACT32` (W8 decoded weights, 32-value scales with mins, f32
+  activations) 1,920 bytes a thread, driver 32.0.101.9175 on the 125H. Not new: main's `gemm.cl` gives 86 scratch
+  messages for that form on mtl-h with the driver's compiler (`kernel_isa.ps1 -DriverIgc`), and 46 without `-DACT32`.
+  A target for Qwen4's dense strategy on the shared layer: its Phase 2 form must not spill there. The same run's
+  `gemv -DQT=13 -DGROWS=4 -DQ2F` (Q5_K one-token GEMV, two-pass) 352 bytes: not new either, main's `decode.cl` gives 43
+  scratch messages for it on mtl-h with the driver's compiler, 0 without `-DQ2F`. docs/before-after.md's 2026-11-26
+  `ARC_GV_K4=1` entry names the same Q5_K two-pass spill for `gemv_v` (7 scratch messages), which is why two-pass
+  models stayed on `gemv`; `gemv` spills in that form as well.
 
 ## The rule
 

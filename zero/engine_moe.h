@@ -46,7 +46,8 @@
       //  sub-groups to keep the reads going: 4 rows gave only 68 of them)
       linear_f32("gemm_router", [&] {
         const int rt = T > 8 ? 4 : 1, tt = T > 8 ? 4 : 1;
-        cl_kernel k = kernel("ops", "-DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt), "gemv_bf16");
+        cl_kernel k = kernel("ops", "-DRT=" + std::to_string(rt) + " -DTT=" + std::to_string(tt) +
+                                        (L.router_w32 ? " -DW_F32" : ""), "gemv_bf16");
         int K = E, N = NR, nt = T, ld = NR;
         set_args(k, 0, hco_, K, L.router_bf16, N, nt, rl_, ld);
         size_t g2[2] = {(size_t)16 * ((NR + rt - 1) / rt), (size_t)(T + tt - 1) / tt}, l2[2] = {16, 1};

@@ -4,6 +4,7 @@
 #pragma once
 #include "json.h"
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -164,6 +165,132 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
     out += "<|im_start|>assistant\n";
     out += opt.enable_thinking ? "<think>\n" : "<think>\n\n</think>\n\n";
   }
+  return out;
+}
+
+// Qwen4's template (Qwen4-35B-A3B's GGUF, 2026-12-04), line by line:
+// - a system turn first, always: "Reasoning effort is set to {xhigh | high | low | off}." (high by default; off when
+//   thinking is off), then the tools block; the request's system / developer messages are turns of their own after it;
+// - user and system text as it is (not trimmed); an assistant turn is "<think>" reasoning "</think>" content, the
+//   tool calls right after it, with no newlines between (reasoning and content trimmed);
+// - every earlier turn keeps its reasoning unless preserve_thinking is false (then only on and after the last user
+//   turn);
+// - a tool result is a turn of its own, role "tool", its text then "\n"; a run of tool results is put in the order of
+//   the calls when each names a call of the assistant turn before it (tool_call_id) and all are text;
+// - the generation prompt opens "<think>" (closed at once when the effort is off).
+// opt.reasoning_effort: the request's word ("xhigh" / "high" / "low"; "medium" -> high, "max" -> xhigh; "" -> high).
+inline std::string render_qwen4(const Json& messages, const Json& tools, const ChatOptions& opt) {
+  const size_t n = messages.size();
+  if (n == 0) throw std::runtime_error("No messages provided.");
+  std::string effort = "off";
+  if (opt.enable_thinking) {
+    const std::string& e = opt.reasoning_effort;
+    effort = e == "xhigh" || e == "max" ? "xhigh" : e == "low" ? "low" : "high";
+  }
+  std::string out = "<|im_start|>system\nReasoning effort is set to " + effort + ".";
+  if (tools.is_array() && tools.size() > 0) {
+    out += "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with "
+           "function signatures within <tools></tools> XML tags:\n<tools>\n";
+    for (const Json& t : tools.items()) {
+      if (t["type"].str() == "function" && t.has("function")) {
+        out += t.dump(true);
+      } else {
+        Json w = Json::object();
+        w.set("type", Json("function"));
+        w.set("function", t.has("function") ? t["function"] : t);
+        out += w.dump(true);
+      }
+      out += "\n";
+    }
+    out += "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n"
+           "<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>";
+  }
+  out += "<|im_end|>\n";
+
+  // tool results in call order (the template's "order" pass): a run of tool messages after an assistant turn is
+  // sorted by the position of its tool_call_id among that turn's call ids, when every one resolves and is text
+  std::vector<size_t> order;
+  {
+    std::vector<std::string> call_ids;
+    std::vector<std::pair<int, size_t>> pending;
+    bool unresolved = false;
+    auto flush = [&] {
+      if (!unresolved)
+        std::stable_sort(pending.begin(), pending.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      for (auto& p : pending) order.push_back(p.second);
+      pending.clear();
+      unresolved = false;
+    };
+    for (size_t i = 0; i < n; ++i) {
+      const Json& m = messages[i];
+      if (m["role"].str() != "tool") {
+        flush();
+        if (m["role"].str() == "assistant") {
+          call_ids.clear();
+          if (m["tool_calls"].is_array())
+            for (const Json& c : m["tool_calls"].items())
+              if (c.is_object() && c.has("id") && !c["id"].is_null())
+                call_ids.push_back(c["id"].is_string() ? c["id"].as_string() : c["id"].dump());
+        }
+        order.push_back(i);
+        continue;
+      }
+      const Json& c = m["content"];
+      if (c.is_array()) {
+        for (const Json& part : c.items())
+          if (!part.is_string() && !(part.is_object() && part["type"].str() == "text")) unresolved = true;
+      } else if (!c.is_null() && !c.is_string()) {
+        unresolved = true;
+      }
+      int pos = -1;
+      const Json& cid = m["tool_call_id"];
+      if (!cid.is_null()) {
+        const std::string id = cid.is_string() ? cid.as_string() : cid.dump();
+        for (size_t k = 0; k < call_ids.size(); ++k)
+          if (call_ids[k] == id) { pos = (int)k; break; }
+      }
+      if (pos < 0) unresolved = true;
+      pending.push_back({pos, i});
+    }
+    flush();
+  }
+
+  size_t last_user = SIZE_MAX;  // (preserve_thinking false: reasoning only on and after the last user turn)
+  if (!opt.preserve_thinking)
+    for (size_t k = 0; k < order.size(); ++k)
+      if (messages[order[k]]["role"].str() == "user") last_user = k;
+
+  for (size_t k = 0; k < order.size(); ++k) {
+    const Json& m = messages[order[k]];
+    std::string r = m["role"].str();
+    if (r == "developer") r = "system";
+    if (r == "system" || r == "user") {
+      out += "<|im_start|>" + r + "\n" + content_text(m["content"]) + "<|im_end|>\n";
+    } else if (r == "assistant") {
+      std::string reasoning;
+      if (!opt.preserve_thinking && last_user != SIZE_MAX && k < last_user) reasoning.clear();
+      else if (m.has("reasoning_content")) reasoning = content_text(m["reasoning_content"]);
+      else if (m.has("reasoning")) reasoning = content_text(m["reasoning"]);
+      out += "<|im_start|>assistant\n<think>" + trim(reasoning) + "</think>" + trim(content_text(m["content"]));
+      const Json& tcs = m["tool_calls"];
+      if (tcs.is_array())
+        for (size_t c = 0; c < tcs.size(); ++c) {
+          const Json& fn = tcs[c]["function"].is_object() ? tcs[c]["function"] : tcs[c];
+          out += "<tool_call>\n<function=" + fn["name"].str() + ">\n";
+          const Json args = arguments_object(tcs[c]);  // keep alive: entries() refers into it
+          for (auto& [name, v] : args.entries())
+            out += "<parameter=" + name + ">\n" + (v.is_string() ? v.as_string() : v.dump(true)) + "\n</parameter>\n";
+          out += "</function>\n</tool_call>";
+        }
+      out += "<|im_end|>\n";
+    } else if (r == "tool") {
+      out += "<|im_start|>tool\n" + content_text(m["content"]) + "\n<|im_end|>\n";
+    } else {
+      throw std::runtime_error("Unexpected message role " + m["role"].str() +
+                               ". Supported roles are system, developer, user, assistant and tool.");
+    }
+  }
+  if (opt.add_generation_prompt) out += effort == "off" ? "<|im_start|>assistant\n<think></think>" : "<|im_start|>assistant\n<think>";
   return out;
 }
 

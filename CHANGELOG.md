@@ -2,6 +2,23 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Qwen4-35B-A3B runs, as a reference only (step 0 of its move to the shared GEMM layer).** It has Flash Next's
+  architecture at a smaller size, so today's Flash Next path runs it. That run is the bit-for-bit baseline for the
+  shared-layer version, the one that will be released. The server and the launcher list the file as not supported
+  yet, and only `runz` or `serverz -m <file>` loads it.
+  - What it needed: llama.cpp's fused tensors (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`) read as the
+    pairs they hold, the Qwen4 tokenizer, its chat template (reasoning effort, thinking kept, XML tool calls), the f32
+    router kept in f32, and the mixer kernel `hc_up1` writing inject logits past the padded low rank.
+  - Accuracy against the f32 reference, 480 positions: KL 0.0133 with its sparse attention (same top token 454 / 460
+    without near-ties) and 0.0054 with full attention (456 / 464). The fast mode is 0.032 and stays opt-in.
+  - The tokenizer equals llama.cpp's on every test text. Greedy text equals llama.cpp's (b12973) for the first 48
+    tokens; at the 49th we take the f32 reference's top token ("every" 0.518 against "all" 0.453, 0.13 nats), where
+    llama.cpp takes the other.
+  - Flash Next is unchanged: the old and new `hc_up1` give the same bytes in all 18 forms at Flash Next's shapes, and
+    Qwen4's inject logits equal the CPU's sums (`bench/hc_up1_check.cpp`). No new spills: 192 builds, 0 spill messages,
+    on the B580 / B60, B70, Lunar Lake and Panther Lake with both compilers. The other models' golden hashes equal main's.
+  - Two spills in main's kernels showed up on the laptop with Qwen4's Q5_K weights; `docs/spills.md` lists them.
+
 - **The spill check counts Xe2's spills.** `tools/kernel_isa.sh` and `kernel_isa.ps1` looked for the word "scratch"
   in the GPU assembly. On Xe2 (B-series, Lunar Lake, Panther Lake) the compiler writes a spill as a memory message
   through the scratch surface, which never says it, so every Xe2 spill read 0. Both count that form now. For example,

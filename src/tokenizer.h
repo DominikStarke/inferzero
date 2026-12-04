@@ -86,7 +86,8 @@ class Tokenizer {
     // Inkling 2 (llama.cpp: pre "inkling2" = GPT-4o's split, ignore_merges, no BOS): pretokenize_gpt4o, and a word
     // that is a token as a whole is that token, before any merge
     gpt4o_ = pre == "inkling2";
-    ignore_merges_ = gpt4o_;
+    // (Qwen4, llama.cpp's pre "qwen4": Qwen3.5's split (pretokenize, the default) with ignore_merges, as Inkling's)
+    ignore_merges_ = gpt4o_ || pre == "qwen4";
     if (gpt4o_) bos = -1;
     static const std::vector<std::string> none;
     auto m = f.get_strs("tokenizer.ggml.merges");

@@ -86,6 +86,7 @@
                                  (hp.moe_std ? "standard GGUF experts" : "GSQ 2-bit experts"));
     }
     if (hp.hc) {
+      hp.qwen4 = hp.n_layer == 40 && hp.n_embd == 2048;
       hp.hc_n = I("hyper_connection.count");
       hp.hc_lr = I("hyper_connection.low_rank");
       if (const auto* pl = f_.get_ints(a + ".ple.layers"))
@@ -117,9 +118,11 @@
         //  attention's, as while every block is selected; the indexer GEMM, the pooled keys and the tails are skipped)
         if (hp.n_qsa && qsa_env() == 0) {
           hp.qsa_off = true;
-          qsa_say("Flash Next with full attention (ARC_QSA=0; unset: its trained sparse attention)");
+          qsa_say(hp.qwen4 ? "Qwen4 with full attention (ARC_QSA=0; unset: its trained sparse attention)"
+                           : "Flash Next with full attention (ARC_QSA=0; unset: its trained sparse attention)");
         } else if (hp.n_qsa) {
-          qsa_say("Flash Next with its trained sparse attention (QSA; ARC_QSA=0: full attention)");
+          qsa_say(hp.qwen4 ? "Qwen4 with its trained sparse attention (QSA; ARC_QSA=0: full attention)"
+                           : "Flash Next with its trained sparse attention (QSA; ARC_QSA=0: full attention)");
         }
         if (hp.n_qsa) {
           hp.qsa_heads = I("attention.indexer.head_count");
@@ -218,12 +221,13 @@
     //  head count per kv head that is not a power of two times attn_hs (5, 7, 10, ...) left words of the tile unloaded)
     if (const int nsp = attn_nsp(); nsp & (nsp - 1))
       throw std::runtime_error("unsupported Qwen3.5 attention: " + std::to_string(hp.n_head / hp.n_head_kv) + " q heads per kv head");
-    // (hc_down1 / hc_up1: hc_n divides the 8 K slices and fits hc_rinv_'s 8 rows x 8; the inject logits within the
-    //  padded low rank, which hc_up1 writes)
-    // (hc_n x n_embd = 10240: kernels/ops_flashnext.cl HCK, the size of hc_down1 / hc_up1's local rows; another shape
-    //  would write past them, audit 2026-11-14)
-    if (hp.hc && (hp.hc_n < 1 || 8 % hp.hc_n || hp.hc_n * hp.n_embd != 10240 || hp.hc_lr <= 0 || hp.hc_lr + hp.hc_n > 512 ||
-                  hp.hc_lr + hp.hc_n > padded_k(hp.hc_lr) ||
+    // (hc_down1 / hc_up1: hc_n divides the 8 K slices and fits hc_rinv_'s 8 rows x 8. The inject logits may lie past
+    //  the padded low rank since 2026-12-04, Qwen4's 256 + 4: hc_up1 writes all N of them)
+    // (hc_n x n_embd at most 10240: kernels/ops_flashnext.cl HCK, the size of hc_down1's local rows; a larger shape
+    //  would write past them, audit 2026-11-14. Each of its 8 K slices (hc_n x n_embd / 8 values) whole superblocks
+    //  inside one stream: Flash Next 10240 (slices of 1,280), Qwen4 8192 (1,024))
+    if (hp.hc && (hp.hc_n < 1 || 8 % hp.hc_n || hp.hc_n * hp.n_embd > 10240 || (hp.hc_n * hp.n_embd) % 2048 ||
+                  hp.n_embd % (hp.hc_n * hp.n_embd / 8) || hp.hc_lr <= 0 || hp.hc_lr + hp.hc_n > 512 ||
                   (hp.ple_layer >= 0 && !hp.recurrent(hp.ple_layer))))
       throw std::runtime_error("unsupported hyper-connection shape");
   }

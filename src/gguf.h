@@ -6,6 +6,7 @@
 // (see enc_weight_bytes below: the encoders' GPU footprint for --ctx auto)
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -122,6 +123,7 @@ class GgufFile {
       base_ = fm_.data();
       parse();
       open_parts();
+      split_fused();
       add_virtual();
       // (a package or a GSQ conversion from before 2026-11-10, keyed arcinferzero.*: refused with the way out,
       //  not loaded without its experts' format or with experts that are not there)
@@ -138,7 +140,9 @@ class GgufFile {
 
   const GgufTensor* find(const std::string& name) const {
     auto it = tensor_index.find(name);
-    return it == tensor_index.end() ? nullptr : &tensors[it->second];
+    if (it != tensor_index.end()) return &tensors[it->second];
+    auto iv = view_index_.find(name);
+    return iv == view_index_.end() ? nullptr : iv->second;
   }
   const GgufTensor& get(const std::string& name) const {
     auto t = find(name);
@@ -155,6 +159,11 @@ class GgufFile {
       if (t.name.rfind(prefix, 0) == 0 && !find(t.name)) {
         tensor_index[t.name] = tensors.size();
         tensors.push_back(t);
+        ++n;
+      }
+    for (const GgufTensor& t : o.views_)  // (a fused tensor's views: the MTP block's hc_*_down_inject)
+      if (t.name.rfind(prefix, 0) == 0 && !find(t.name)) {
+        add_view(t);
         ++n;
       }
     return n;
@@ -225,6 +234,10 @@ class GgufFile {
   uint64_t size_ = 0, pos_ = 0;
 
   std::vector<std::unique_ptr<GgufFile>> parts_;  // the other parts of a split model
+  // (split_fused's views: found by find / get like the file's tensors, but not in `tensors`, so whatever walks the
+  //  file's own list (a package's writer, byte counts, gguf_dump) sees each fused tensor once. A deque: stable addresses)
+  std::deque<GgufTensor> views_;
+  std::unordered_map<std::string, const GgufTensor*> view_index_;
   void close() {
     fm_.close();
     base_ = nullptr;
@@ -250,6 +263,51 @@ class GgufFile {
         tensors.push_back(t);
       }
     }
+  }
+  // Fused matrices as llama.cpp's converter writes them since Qwen4 (2026-12-03, its create_merged: two products of
+  // the same input as one tensor, the rows of the first then those of the second), added as the two tensors they
+  // hold: views of the fused rows (no copy), under the names the loaders read. A file with the separate tensors is
+  // unchanged. qwen4exp: attn_qkv_gate = attn_qkv | attn_gate (attn_gate: ssm.inner_size rows), ssm_beta_alpha =
+  // ssm_beta | ssm_alpha (half each), hc_{attn,ffn}_down_inject = hc_*_down | hc_*_inject (hyper_connection.count rows).
+  // A tensor without data in this file (a package's, its rows elsewhere: !f.data) gets no views; no Qwen4 package is
+  // planned, and one would need its fused rows split the same way where the package reads them.
+  void split_fused() {
+    const std::string a = get_str("general.architecture");
+    struct Rule { const char* fused; const char* first; const char* second; int64_t second_rows; };
+    const Rule rules[] = {
+        {"attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight", get_int(a + ".ssm.inner_size", -1)},
+        {"ssm_beta_alpha.weight", "ssm_beta.weight", "ssm_alpha.weight", 0},
+        {"hc_attn_down_inject.weight", "hc_attn_down.weight", "hc_attn_inject.weight", get_int(a + ".hyper_connection.count", -1)},
+        {"hc_ffn_down_inject.weight", "hc_ffn_down.weight", "hc_ffn_inject.weight", get_int(a + ".hyper_connection.count", -1)},
+    };
+    for (const GgufTensor& f : tensors) {
+      for (const Rule& r : rules) {
+        const size_t nl = strlen(r.fused);
+        if (f.name.size() < nl || f.name.compare(f.name.size() - nl, nl, r.fused) != 0) continue;
+        const std::string pre = f.name.substr(0, f.name.size() - nl);
+        if (f.dims.size() != 2 || !f.data || find(pre + r.first) || find(pre + r.second)) break;
+        const int64_t rows = (int64_t)f.dims[1];
+        const int64_t r2 = r.second_rows == 0 ? rows / 2 : r.second_rows;
+        if (r2 <= 0 || r2 >= rows || (r.second_rows == 0 && rows % 2) || f.nbytes % (uint64_t)rows)
+          throw std::runtime_error("gguf: " + f.name + ": its " + std::to_string(rows) + " rows do not split as " +
+                                   r.first + " | " + r.second);
+        const uint64_t rb = f.nbytes / (uint64_t)rows;
+        GgufTensor t1 = f, t2 = f;
+        t1.name = pre + r.first;
+        t1.dims[1] = (uint64_t)(rows - r2);
+        t1.nbytes = rb * (uint64_t)(rows - r2);
+        t2.name = pre + r.second;
+        t2.dims[1] = (uint64_t)r2;
+        t2.data = f.data + t1.nbytes;
+        t2.nbytes = rb * (uint64_t)r2;
+        for (GgufTensor* t : {&t1, &t2}) add_view(*t);
+        break;
+      }
+    }
+  }
+  void add_view(const GgufTensor& t) {
+    views_.push_back(t);
+    view_index_[t.name] = &views_.back();
   }
   // tensors without data (inferzero packages): names, types and shapes from the metadata
   // bytes of tensor t of a type with blk values per bytes-byte block: its shape must not overflow and must hold whole

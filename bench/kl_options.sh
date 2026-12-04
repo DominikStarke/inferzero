@@ -49,9 +49,9 @@ fi
 PROBE=$("$RUNZ" "$MODEL" --tokens-file "$IDS" --n 1 2>&1)
 H8=0 FN=0 Q27=0
 grep -q "H8 on for the prompt GEMMs" <<<"$PROBE" && H8=1
-grep -q "Flash Next with" <<<"$PROBE" && FN=1
+grep -qE "Flash Next with|Qwen4 with" <<<"$PROBE" && FN=1   # (Qwen4-35B-A3B runs on Flash Next's path, with its switches)
 grep -q "QSA indexer present" <<<"$PROBE" && Q27=1
-stamp "model: $(basename "$MODEL") | H8 $([ $H8 = 1 ] && echo on || echo off) | $([ $FN = 1 ] && echo 'Flash Next (sparse by default)' || { [ $Q27 = 1 ] && echo 'QSA 27B (full by default)' || echo 'no QSA indexer'; })"
+stamp "model: $(basename "$MODEL") | H8 $([ $H8 = 1 ] && echo on || echo off) | $([ $FN = 1 ] && echo 'Flash Next / Qwen4 (sparse by default)' || { [ $Q27 = 1 ] && echo 'QSA 27B (full by default)' || echo 'no QSA indexer'; })"
 get_ref() {  # name env...: the reference file (made once)
   local name=$1; shift
   local f="$WORK/$name.bin"

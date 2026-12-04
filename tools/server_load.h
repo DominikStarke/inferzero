@@ -610,7 +610,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     }
   }
   srv.default_think_budget_ = so.think_budget;
-  srv.default_preserve_ = so.preserve_thinking;
+  srv.default_preserve_ = so.preserve_thinking || srv.q4_;  // (Qwen4's template keeps the reasoning by default)
   if (so.preserve_thinking && !srv.can_preserve_)
     zlog::eprintf("--preserve-thinking: this model's chat template has no such option (Qwen3.6 has it; Qwen3.8 always keeps the reasoning)\n");
   // (saved states only load into the same layout: no MTP block (-std) and DFlash2 without the MTP block (-df) each

@@ -31,7 +31,10 @@ int main(int argc, char** argv) {
       return 2;
     }
   } else {
-    out = chat::render(c["messages"], c["tools"], o, c["q38"].as_bool());
+    // (q4: Qwen4's template, preserve_thinking true unless the case says false; the others' default stays false)
+    o.preserve_thinking = c["preserve_thinking"].as_bool(c["q4"].as_bool());
+    out = c["q4"].as_bool() ? chat::render_qwen4(c["messages"], c["tools"], o)
+                            : chat::render(c["messages"], c["tools"], o, c["q38"].as_bool());
   }
   _setmode(_fileno(stdout), _O_BINARY);
   fwrite(out.data(), 1, out.size(), stdout);
