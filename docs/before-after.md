@@ -96,6 +96,10 @@ That property is what every speed change is held to:
   - **gemm_check --quick** on Qwen4's file: 1,385 rows, 1,260 ok and 0 failed, equal off and on.
   - **Coverage:** with the layer on, Qwen4 has no product kernel outside the layer, and no plan without a catalog
     entry, in prompt and generation.
+  - **The checks' cost (a commit on top):** the catalog lookup and the coverage check now run only with
+    `ARC_GEMM_PLAN=1` too, so with the plan log off the layer on adds no per-launch or per-product check. Qwen4's
+    golden base / short / mtp equal step 0's, off and on; in the check mode the coverage run still reports (47 plan
+    lines, 0 outside, 0 misses), and with the layer on and no plan log it prints none.
   - **Speed:** A = main, B = the branch with the layer off, A B B A, each run through gpu_guard:
 
     | | A | B | B | A |

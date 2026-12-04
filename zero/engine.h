@@ -1558,8 +1558,10 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     if (profile)
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
                          lb_bytes_, lb_ops_, lb_xmx_});
-    if (plan_on()) plan_note(name, k, dims, gws, lws, loc);  // (after the launch: the group size clrt chose is set)
-    if (gemm_shared()) gemm_note_outside(name, k);  // (a product run outside the shared layer, zero/gemm/layer.h)
+    if (plan_on()) {  // (after the launch: the group size clrt chose is set)
+      plan_note(name, k, dims, gws, lws, loc);
+      if (gemm_shared()) gemm_note_outside(name, k);  // (the layer's check mode: a product outside it, zero/gemm/layer.h)
+    }
     if (gc_log_) gc_note(k);  // (tools/gemm_check.cpp: the kernels a check launched, zero/gemm_check.h)
     // (the hang marker's bytes=: this launch's, 0 when unknown, so a later launch never shows an earlier one's;
     //  one relaxed store, src/gpu_fail.h)

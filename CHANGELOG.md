@@ -20,11 +20,13 @@
     in one place, `plan_dense` (`zero/gemm/layer.h`). It uses today's tests in today's order, and each route runs
     as its own function (`matmul1` was one function with every branch inside).
   - **The catalogs:** every entry says which product kinds and row counts it serves (one token, 2-8, 9-255,
-    256 and more). With the layer on, a plan with no matching entry is reported once.
-  - **The coverage check:** with the layer on, a GEMV, GEMM, expert or f32 product launched outside `linear` /
+    256 and more). In the check mode (below), a plan with no matching entry is reported once.
+  - **The coverage check:** in the check mode, a GEMV, GEMM, expert or f32 product launched outside `linear` /
     `experts` / `linear_f32` is reported once. Qwen4 has none.
-  - `ARC_GEMM_PLAN=1` also prints each plan once: the product, its weight type, the row class, the route, the reason
-    and the catalog entry.
+  - **The check mode** is `ARC_GEMM_SHARED=1` with `ARC_GEMM_PLAN=1`. It also prints each plan once: the product, its
+    weight type, the row class, the route, the reason and the catalog entry. With the plan log off, the layer runs
+    no checks, so a speed comparison of the layer off and on measures the layer alone (the contributor kit's step A
+    sets both).
   - `tests/gemm_golden.ps1 -Set NAME=VALUE`: switches set for every run, written in the results' header (the
     shared layer's own runs).
   - `docs/routes.md` regenerated. The Flash Next kernels' turn is now the Qwen4 pilot's. Five kernels had no row:

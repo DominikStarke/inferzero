@@ -147,11 +147,12 @@ gemm::Plan plan_dense(const GpuWeight& w, int Mp) const {
   if (h8_takes(w, Mp)) return {gemm::Route::H8, s, "h8_takes"};
   return {gemm::Route::Tile, s, x16_ ? "the W8 tile (x16_ on: the f16 GEMM where it takes the shape)" : "the W8 tile"};
 }
-// With the layer on (ARC_GEMM_SHARED=1): the pick must have an entry of its route in this GPU kind's catalog whose
-// selector covers the product's kind and shape class, or the catalog is missing a branch of today's code (said once
-// per route and class; the product runs as it is). ARC_GEMM_PLAN=1: each distinct plan once, with its entry
+// The layer's check mode, ARC_GEMM_SHARED=1 with ARC_GEMM_PLAN=1: the pick must have an entry of its route in this GPU
+// kind's catalog whose selector covers the product's kind and shape class, or the catalog is missing a branch of
+// today's code (said once per route and class; the product runs as it is); each distinct plan printed once, with its
+// entry. Nothing with the plan log off, so a speed A/B of the layer measures the layer, not its checks
 void gemm_check_plan(gemm::OpKind op, const gemm::Plan& p, const char* name, const GpuWeight* w) {
-  if (!gemm_shared()) return;
+  if (!plan_on() || !gemm_shared()) return;
   const gemm::Entry* e = gemm_catalog().find(p.route, op, p.shape);
   const int bit = (int)p.route * 4 + (p.shape == gemm::T1 ? 0 : p.shape == gemm::T2_8 ? 1 : p.shape == gemm::T9_255 ? 2 : 3);
   if (!e && !(gemm_missing_bits_[bit / 64] >> (bit % 64) & 1)) {
@@ -159,7 +160,6 @@ void gemm_check_plan(gemm::OpKind op, const gemm::Plan& p, const char* name, con
     LOG_WRN("gemm-layer: route %s for %s rows (%s) is not in GPU kind %s's catalog\n", gemm::route_name(p.route),
             gemm::shape_name(p.shape), name, gemm::kind_name(gemm_kind()));
   }
-  if (!plan_on()) return;
   const std::string key = std::string(name) + "|" + (w ? ggml_type_name(w->type) : "-") + "|" + gemm::route_name(p.route) +
                           "|" + gemm::shape_name(p.shape);
   if (!gemm_plans_.insert(key).second) return;
@@ -168,7 +168,7 @@ void gemm_check_plan(gemm::OpKind op, const gemm::Plan& p, const char* name, con
 }
 uint64_t gemm_missing_bits_[2] = {0, 0};  // ((route, shape class) pairs said missing: Route::Count x 4 bits)
 std::set<std::string> gemm_plans_;        // (the plans ARC_GEMM_PLAN printed, this engine's)
-// The products that ran outside the layer (ARC_GEMM_SHARED=1): a product kernel (a GEMV, GEMM, expert or f32 / f16
+// The products that ran outside the layer (the check mode: ARC_GEMM_SHARED=1 with ARC_GEMM_PLAN=1): a product kernel (a GEMV, GEMM, expert or f32 / f16
 // product, or a W8 decode for one) launched in a forward pass with no route set, so no linear / experts / linear_f32
 // call around it. Said once per kernel and role; the goal is none, for every model (Qwen4 first)
 static bool gemm_product_kernel(const std::string& k) {

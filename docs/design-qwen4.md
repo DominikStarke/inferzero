@@ -160,8 +160,9 @@ section 2):
      - `plan_dense` picks a dense matrix's route with today's tests, and `matmul1` runs it through one function per
        route.
      - The catalog entries carry selectors: product kinds and shape classes.
-     - With `ARC_GEMM_SHARED=1`, the layer reports a plan with no catalog entry, and a product kernel launched
-       outside the layer. Qwen4 shows neither, both prompt and generation.
+     - With `ARC_GEMM_SHARED=1` and `ARC_GEMM_PLAN=1` (the check mode), the layer reports a plan with no catalog
+       entry, and a product kernel launched outside the layer. Qwen4 shows neither, both prompt and generation.
+       Without the plan log the layer runs no checks, so an off / on A/B measures the layer.
      - Bit for bit against step 0's golden, off and on.
    - Next slice: the route's parameters move into the plan, with the per-kind catalog entries. These are rows per
      sub-group, split-K, the register file and the work-group. With them come the budgets' activation-bytes and
