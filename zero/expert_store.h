@@ -526,7 +526,8 @@ struct ExpertStore {
     return m && m != kPending ? m : nullptr;
   }
 
-  // ---- the tier as the GPU cache's complement (ARC_XTIER_COMP=1, opt-in, issue #133). Without it the tier keeps the
+  // ---- the tier as the GPU cache's complement (ARC_XTIER_COMP, issue #133; the default since 2026-12-04, =0 off:
+  // StealthDrifter's B580 35B, 35 requests, the SSD 815 -> 215 GB). Without it (=0) the tier keeps the
   // records read first and never replaces one: on a B580 with the 35B (13.75 GiB of experts, a 6.90 GiB cache and a
   // 6.9 GiB tier) it filled with copies of experts the cache held, and the ones the cache dropped were read from the
   // SSD again and again (758 GB over 35 requests). With it, xcache.h decides what the tier holds: an expert the cache

@@ -608,11 +608,11 @@ struct XCache {
         // (and only where the tier alone holds the share, 2026-11-22: tier + cache >= share copied the cache's experts
         //  into the tier too, which then had no room for the ones the cache lacks: StealthDrifter's B580, #80, the
         //  35B's 14.09 GB of experts, a 6.31 GiB cache and an 8 GiB tier, 4-5 GB of SSD reads a reply on)
-        // (ARC_XTIER_COMP: never, ARC_XRAM_FILL=1 included: the tier holds only what the cache drops; the load prints
-        //  that the switch overrides it)
+        // (the complement, ARC_XTIER_COMP, the default since 2026-12-04: never, ARC_XRAM_FILL=1 included: the tier
+        //  holds only what the cache drops; the load prints that it is ignored)
         const bool fill_tier = comp() ? false : fill_env >= 0 ? fill_env == 1 : st.ram_capacity() >= share;
         if (comp() && fill_env == 1 && b0 == 0)
-          zlog::eprintf("inferzero: ARC_XRAM_FILL=1 ignored with ARC_XTIER_COMP=1: the RAM tier holds only the experts "
+          zlog::eprintf("inferzero: ARC_XRAM_FILL=1 ignored unless ARC_XTIER_COMP=0: the RAM tier holds only the experts "
                         "the GPU's cache drops\n");
         st.read(reqs, 0, false, fill_tier);
         for (size_t j = b0; j < std::min(order.size(), b0 + S); ++j) {
@@ -817,7 +817,8 @@ struct XCache {
     }
   }
 
-  // ---- the RAM tier as this cache's complement (ExpertStore::complement, ARC_XTIER_COMP=1, issue #133). Each list
+  // ---- the RAM tier as this cache's complement (ExpertStore::complement, ARC_XTIER_COMP, issue #133; the default
+  // wherever there is a tier since 2026-12-04, =0 the old tier). Each list
   // that overwrites a slot first copies the expert it held into a tier record (demote; a copy within the machine, no
   // SSD read), and an expert taken from the tier leaves it, its record free. A record is reused only where nothing can
   // still read it: on the compute list (ensure), whose copies run in order, at once; elsewhere once the host has

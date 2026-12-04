@@ -215,15 +215,18 @@
       };
       xc_->st.ram_free = [zc = xc_->zc](char* p) { zrt::mem_free(zc, p); };
       xc_->st.set_ram(ram);
-      // (ARC_XTIER_COMP=1, opt-in, issue #133: the tier holds what the GPU's cache does not, ExpertStore::complement.
-      //  Only where the tier alone cannot hold this GPU's share of the experts: where it can, the cache's fill at load
-      //  puts every expert in it already, xcache.h warm)
-      static const bool comp_env = getenv("ARC_XTIER_COMP") && atoi(getenv("ARC_XTIER_COMP")) != 0;
+      // (ARC_XTIER_COMP, issue #133: the tier holds what the GPU's cache does not, ExpertStore::complement. The default
+      //  wherever there is a tier (discrete cards; iGPUs have none) since 2026-12-04: three owners' runs read 60-97 %
+      //  less from the SSD (CHANGELOG); =0 the old tier. Only where the tier alone cannot hold this GPU's share of the
+      //  experts: where it can, the cache's fill at load puts every expert in it already, xcache.h warm)
+      static const bool comp_env = !getenv("ARC_XTIER_COMP") || atoi(getenv("ARC_XTIER_COMP")) != 0;
       const uint64_t share = hp.n_expert > 0 ? (uint64_t)((double)xc_->st.file_bytes * xc_->nloc() / hp.n_expert)
                                              : xc_->st.file_bytes;
       xc_->st.set_complement(comp_env && ram < share);
       zlog::eprintf("inferzero: experts read from the SSD are also kept in RAM, up to %.1f GiB%s%s\n", ram / 1073741824.0,
-                    ram_note.c_str(), xc_->st.complement() ? " (ARC_XTIER_COMP: what the GPU's cache does not hold)" : "");
+                    ram_note.c_str(),
+                    xc_->st.complement() ? " (the experts the GPU's cache does not hold; ARC_XTIER_COMP=0: the ones read first)"
+                                         : "");
     }
   }
   // ARC_XBUF not set (2026-11-27, the user: "only when needed then, like in manoreken2's DeepSeek"): the expert file is
