@@ -80,6 +80,16 @@
   // -> 8.80 / 8.91 tok/s. Other kinds keep 4 (64-byte registers on Xe2 hold it; Alchemist and the 140T spill 2.6 KB under
   // Linux too: their owners' scans and timings first). ARC_ATTN_FA_GQ=n sets the cap on any GPU.
   int xe2_fa_gq_cap() const { return zrt::integrated() && zrt::xe_lpg() && !cl_.xmx ? 2 : 4; }
+  // ---- the fused H8 norms' rotation in form 2 (ops.cl h8n_rotate, -DH8N_FORM=2) for blocks of 1,024 on the kinds with
+  // 8-lane sub-groups: Alchemist, the Arc 140T and Xe-LPG (Xe-LPG with H8 since 2026-12-02, the others since
+  // 2026-12-04). There form 0 spills: Alchemist and the 140T reported 1.3-1.5 KB a thread for rmsnorm_h8r,
+  // gated_norm_h8r and attn_gate_h8r (#117, Linux 26.35 / 26.40); ocloc 26.40 gives form 0 37-50 scratch messages on
+  // dg2-g10, arl-h and mtl-h, form 2 none. The forms write the same int8 words and scale bit for bit (the same
+  // rotation and amax; form 2 only passes the rotated floats through local memory). The laptop's 9B (HB 1,024), 4K
+  // prompt, A B B A with --prof: the norm + h8_act 367-369 ms in form 0, 358-362 in form 2. The B-series and Lunar
+  // Lake (16-lane sub-groups only) keep form 0, which does not spill there and takes ~20 % fewer instructions; blocks
+  // of 512 keep form 0 everywhere. ARC_H8N_FORM=0 / 1 / 2 sets the form on any GPU
+  bool xe2_h8n_form2(int hb) const { return hb >= 1024 && (cl_.sg8 || h8_dp4a_); }
   // ---- H8 on iGPUs without XMX (DP4a: the Core Ultra 5 125H's Xe-LPG, Arrow Lake-S), every prompt chunk, for the
   // Qwen dense models (2026-11-26, the user: "keep the H8 only rather than this two way path": one path, so a prompt
   // gives the same logits fed whole or resumed from the prompt cache). Measured on the 125H (tok/s, three passes,

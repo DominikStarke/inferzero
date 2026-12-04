@@ -48,8 +48,22 @@ inline void rot_regs(float* v) {
 // the stages over the lane bits: lane l pairs with lane l ^ h; the lane without bit h keeps the sum, the one with it
 // the partner's value minus its own. (A select of the two: flipping the own value's sign bit and adding, the same
 // result, cost h8r_colmax and h8r_act a 1-2 KB spill on Xe-LPG.)
+// -DROT_BYVAL (2026-12-04): value by value instead, each value's 4 stages one after the other. A value's stages see
+// only that value's own lanes, so the order over j changes no result bit. Only where it spills less: ocloc 26.40
+// built h8r_weights (SRC 100, the packed order) with 128 bytes of scratch on dg2-g10 and arl-h stage by stage, as
+// an Alchemist owner reported (#99), and with none value by value; but value by value h8r_act (-DH8F) went from 0 to 14
+// scratch messages there and the fused norms' form 0 changed too, so the other kernels keep stage by stage.
 inline void rot_lanes(float* v) {
   const uint l = get_sub_group_local_id();
+#ifdef ROT_BYVAL
+#pragma unroll
+  for (uint j = 0; j < ROT_NV; ++j)
+#pragma unroll
+    for (uint h = 1; h < 16; h <<= 1) {
+      const float o = intel_sub_group_shuffle_xor(v[j], h);
+      v[j] = (l & h) ? (o - v[j]) : (v[j] + o);
+    }
+#else
 #pragma unroll
   for (uint h = 1; h < 16; h <<= 1)
 #pragma unroll
@@ -57,6 +71,7 @@ inline void rot_lanes(float* v) {
       const float o = intel_sub_group_shuffle_xor(v[j], h);
       v[j] = (l & h) ? (o - v[j]) : (v[j] + o);
     }
+#endif
 }
 
 inline void rot_block(float* v) {

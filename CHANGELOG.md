@@ -2,6 +2,19 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The H8 norm and weight kernels no longer spill on Alchemist and the Arc 140T.** Owners reported
+  `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` spilling 1.3-1.5 KB a thread there (#117, #99), and
+  `h8r_weights` 128 bytes on Alchemist (#99).
+  - The three norms now build in their form 2 on GPUs with 8-lane sub-groups: Alchemist, the 140T, and Meteor /
+    Arrow Lake, which already used it. Form 2 passes the rotated values through local memory. The B-series and
+    Lunar Lake keep form 0, which doesn't spill there and runs fewer instructions.
+  - `h8r_weights` now does its rotation's lane steps one value at a time.
+  - Both write the same numbers bit for bit. On the laptop the golden hashes of the 4B, 9B and 27B equal main's, and
+    the 9B's logits are the same with `ARC_H8N_FORM=0`, `1` and `2`.
+  - Intel's offline compiler (26.40) builds them with 0 spills on Alchemist, the 140T, Meteor Lake, Lunar Lake and
+    the B-series. The owners' drivers will confirm it.
+  - `ARC_H8N_FORM=0` / `1` / `2` still picks a form on any GPU.
+
 - **The contributor kit keeps the server's host-weights line (#123).** Section F's excerpt of `serverz --ctx auto`
   now includes "X GiB of the weights in host memory". The server's plan counts the encoder reserve and the snapshots,
   so it can put more of the weights on the host than `runz` does: on a B580 12 GB with the 27B it kept 7.80 GiB of
