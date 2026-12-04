@@ -204,6 +204,12 @@ Every step: bit for bit against step 0, the launch budget (a Qwen4 row added at 
    - Found on the way: the GPU's QSA indexer (`qsa_pool` / `qsa_q`) rotates with 1-D cache positions, not the image
      rows' M-RoPE ones. It matters for image prompts past QSA's dense range only (Qwen4 and Flash Next); text is
      unaffected. Fixed on its own branch, `fix/qsa-mrope`.
+     - The indexer now takes the same (t, h, w) sections as the main attention.
+     - A tail block keeps its first member's offsets in 16 bytes after its keys.
+     - With top-64 forced, the KL against the reference with image rows falls from 0.0128 to 0.0073 (max 0.079 to
+       0.051), and the same top token goes from 31 / 32 to 32 / 32.
+     - The shared-layer version must keep this: the indexer's positions come from the same per-row table as the
+       attention's.
 7. **MTP:** the `mtp-*.gguf` sidecar through Flash Next's path (`engine.h` ~592).
    - Done in part 2: `--mtp-model mtp-Qwen4-35B-A3B-Q8_0.gguf` replaces the file's own blk.40 (Q5_K) with the
      sidecar's (Q8_0). Its experts are pinned on the GPU (0.80 GiB), and it gets an expert file of its own

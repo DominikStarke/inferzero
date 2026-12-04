@@ -2,6 +2,18 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Image prompts past the sparse attention's dense range now use image positions in its indexer too.**
+  - **The bug:** in Qwen4's and Flash Next's sparse attention (QSA), the indexer scored keys and queries at plain
+    text positions, while the main attention used the image rows' M-RoPE positions.
+  - **When it matters:** only once a prompt that holds an image runs past the indexer's top-k (2,048 positions). From
+    there the indexer starts to choose which keys to keep.
+  - **The fix:** the indexer now uses the same positions as the main attention.
+  - **What changes:** text prompts stay bit for bit the same. Flash Next's long image prompts change the same way as
+    Qwen4's.
+  - **Saved state:** sessions and slots saved before the fix still load. Blocks begun before it keep text positions.
+  - **Measured on Qwen4:** a test picture, with the indexer forced to choose. Against the f32 reference with image
+    rows, KL falls from 0.0128 to 0.0073 and the top token now matches at 32 of 32 steps (31 before).
+
 - **Qwen4-35B-A3B's vision and its separate MTP head, checked as references (step 0, part 2).** Neither is
   offered to users yet: the model stays unsupported until its shared-layer version.
   - Images: unsloth's BF16 vision file works. On a test picture our answer matches the f32 reference (KL 0.0009, the

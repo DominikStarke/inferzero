@@ -20,7 +20,8 @@ __kernel void dfl_norm_rope(__global float* x, int ld, __global const float* w, 
   float v[QJ];
 #pragma unroll
   for (int j = 0; j < QJ; ++j) v[j] = r[lane + 16 * j];
-  qsa_norm_rope(v, w, eps, pos0 + m, theta_scale, QD);
+  // (1-D positions: no sections, every pair at t)
+  qsa_norm_rope(v, w, eps, (int3)(pos0 + m, pos0 + m, pos0 + m), theta_scale, QD, (int4)(0, 0, 0, 0));
 #pragma unroll
   for (int j = 0; j < QJ; ++j) r[lane + 16 * j] = v[j];
 }

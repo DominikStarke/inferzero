@@ -939,8 +939,12 @@
       L.pk = buf((size_t)qsa_blocks(ctx) * hp.qsa_dim * 4 + 64);
       L.ixsv = buf((size_t)(1 + kMaxDrafts) * L.ix.N * 4);
       L.qsa_i = qsa_n_++;
+      // (its tail page: the QR - 1 raw keys, then 16 bytes, the incomplete block's first member's rotary positions less
+      //  its cache position: ops_flashnext.cl QSA_TAIL_POS, fix/qsa-mrope; both inside the 4 KB page qsa_tail_off gives)
+      const size_t tail_bytes = (size_t)(L.qr - 1) * hp.qsa_dim * 4 + 16;
+      if (tail_bytes > 4096) throw std::runtime_error("QSA: a compress ratio of " + std::to_string(L.qr) + " does not fit its tail page");
       if (!opt.dry) {  // its tail raw keys inside a recurrent state (see conv_bytes, qsa_host)
-        cl_buffer_region r{qsa_tail_off(L.qsa_i), (size_t)(L.qr - 1) * hp.qsa_dim * 4};
+        cl_buffer_region r{qsa_tail_off(L.qsa_i), tail_bytes};
         cl_int err;
         L.qtail = clCreateSubBuffer(layers_[qsa_host()].conv_state, CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &r, &err);
         CL_CHECK(err);

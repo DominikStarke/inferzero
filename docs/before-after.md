@@ -80,6 +80,42 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, QSA's indexer at the image rows' M-RoPE positions** (`zero/kernels/ops_flashnext.cl`
+  `qsa_norm_rope` / `qsa_pool` / `qsa_tail` / `qsa_q`, `zero/engine_qwen.h` `qsa_seq`, `zero/engine_stream.h` the
+  tail page). Qwen4 and Flash Next.
+  - **The fix:** the indexer's keys, pooled keys and queries now rotate with the main attention's (t, h, w)
+    sections instead of the token index.
+  - **The saved state:** a block's first member's position offsets are kept in 16 bytes after the tail keys. Older
+    state holds zeros there, which read as text positions.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175), Qwen4-35B-A3B UD-IQ4_XS.
+  - **The image prompt, measured against the f32 reference:** part 2's picture and prompt (260 image rows), 32
+    forced steps, with the indexer forced to choose (`ARC_QSA_TOPK=64` / `REF_TOPK=64`), standing in for prompts past
+    2,048 positions:
+
+    | | KL mean | KL max | same top token |
+    |---|---:|---:|---:|
+    | before (9897063a) | 0.01285 | 0.07914 | 31 / 32 |
+    | after | **0.00728** | **0.05125** | **32 / 32** |
+
+  - **Text, unchanged bit for bit:** golden equals main's.
+    - Qwen4 base / short / mtp / slots: 9022F2FA10582843, 0718BB0210A1001A, A6DCD027346E9F12, OK.
+    - The 4B, 27B and 35B rows (base / short / mtp): all equal.
+  - **State checks on Qwen4, at the forced top-64 and at the default:** bit-identical.
+    - `--slots-check`, with and without `--mtp`;
+    - `--snap-test`, the device and host snapshots.
+  - **More golden rows, against main's runs:** all equal main's.
+    - The 35B with its DFlash2 drafter (D2C88781C7E33EA5): `dfl_norm_rope` calls the changed helper with `(t, t, t)`
+      and no sections.
+    - Qwen4 split over 2 GPUs (`ARC_TP_SIM`, 9E9D1D2453D9AA40).
+    - `--split layer` refuses Qwen4 on main as on the branch.
+  - **serverz, `ARC_QSA_TOPK=64`:**
+    - A 1,898-token text conversation saved by main's serverz (`--fast`; precise mode saves none) and continued on
+      the branch gives main's 48 tokens with the same log-probs.
+    - The image prompt (1,316 tokens) with the MTP block drafting (`--mtp --draft mtp`, 28 of 48 drafts accepted)
+      gives plain decoding's 48 tokens. Two plain runs equal each other.
+  - **Not checked:** continuing an image conversation saved on main. Main's own serverz lost the GPU on it
+    (`moe_gateup_q`, right after the session loaded; 9897063a, before this change), so it waits for that hang's cause.
+
 - **2026-12-04, Qwen4-35B-A3B step 0 part 2: vision and the MTP sidecar, references only** (`zero/vision_testz.cpp`,
   `tools/ref_forward.cpp` `REF_POS`, `zero/engine_load.h` `adopt_mtp_file`, `src/gguf.h` `adopt`,
   `zero/expert_store.h` `fp_extra`, `tests/launch_budget.txt`; docs/design-qwen4.md). The laptop (125H, driver
