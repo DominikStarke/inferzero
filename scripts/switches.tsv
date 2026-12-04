@@ -20,6 +20,7 @@ ARC_ATTN_FX_DEFS	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_GRF	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_PF	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_PFD	attention	yes	kind	catalog + tuner
+ARC_ATTN_FX_QRE	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_WG	attention	yes	kind	catalog + tuner
 ARC_ATTN_XEMU	tests	no	kind,test	stays hidden: test / log / profile
 ARC_ATTN_XMX	attention	yes	sweep,kind,test	catalog + tuner

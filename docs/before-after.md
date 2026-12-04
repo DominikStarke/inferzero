@@ -80,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, `ARC_ATTN_FX_QRE=1`: `attn_fx -DFX_QRE` as a switch, off by default**
+  - **What changed:** the 2026-12-02 test form (until now only through `ARC_ATTN_FX_DEFS`) gets its own switch
+    (`zero/xe2/engine_xe2.h` `attnfx_defs`), with its default per GPU kind in `xe2_fx_qre`, off everywhere for now.
+    The query's 32-dim slices are read from L1 in each span's score loop instead of held in 32 registers: the same
+    bytes into the same DPAS.
+  - **Spills, scratch messages** (`tools/kernel_isa.ps1`, counting Xe2's LSC scratch since `fix/kernel-isa-lsc`):
+
+    | Form | Compiler | bmg-g21 | bmg-g31 | ptl-h |
+    |---|---|---|---|---|
+    | HD 256 (16 x 2 or 32 x 1), default | driver 32.0.101.9175 (`-DriverIgc`) | 158 | 158 | 165 |
+    | HD 256, default | Windows oneAPI ocloc 26.24 | 167 | 167 | 170 |
+    | HD 256, default | Linux ocloc 26.40 | 0 | 0 | 0 |
+    | HD 256, `FX_QRE` | all three | 0 | 0 | 0 |
+    | HD 128, either form | both Windows compilers | 0 | 0 | 0 |
+
+    - That matches the reports: 2,176 bytes on a Windows Pro B70 (#98), 2,496 on gee456's B390 (driver 9175, #1),
+      0 on Linux (#117).
+    - Instructions, HD 256 with the driver's compiler: 3,584 → 2,985 on bmg, 3,608 → 2,860 on ptl-h.
+  - **Answers:**
+    - The laptop's golden base / short of the 4B, 9B and 27B equal main's. The laptop has no 16-lane XMX, so it never
+      builds `attn_fx`, and `ARC_ATTN_FX_QRE=1` leaves its logits as they were.
+    - On the owners' cards the start-up check compares the form with `attn_q8` before it is used.
+  - **Speed:** not measured. It needs a B60 / B70 A B B A on Windows: the 27B at 4K and 16K, `ARC_ATTN_FX_QRE=0` / `1`,
+    with `--prof` for `attn_fx`'s time. An earlier form that read q again each span cost a B70 4K attention 64 → 96 ms
+    (before the spill was known).
+  - **Memory:** none.
+
 - **2026-12-04, the fused H8 norms in form 2 on the 8-lane kinds, `h8r_weights` value by value**
   - **What changed:**
     - `zero/xe2/engine_xe2.h` `xe2_h8n_form2`: the fused norms get `-DH8N_FORM=2` for blocks of 1,024 on GPUs with

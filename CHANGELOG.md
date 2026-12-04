@@ -8,6 +8,14 @@
   `attn_fx` on a B580 / B60 (bmg-g21) has 167 spill messages with Windows' compiler.
 - **`kernel_isa.ps1 -DriverIgc`** compiles with the installed graphics driver's own compiler instead of ocloc's, for
   any GPU. The Windows drivers spill kernels that Linux's compiler builds clean, and this shows it without the card.
+- **`ARC_ATTN_FX_QRE=1` (opt-in): the prompt attention without its spill on Windows B-series.** On Windows, the
+  B60, B70 and B390 spill `attn_fx` 2.2-2.5 KB a thread at 256-dim heads (every Qwen 3.5 / 3.6 / 3.8 model); Linux
+  doesn't. With this switch each 32-key span reads the query again from cache instead of holding it in registers. It
+  computes the same numbers, and the start-up check against `attn_q8` runs on it.
+  - Compiled offline with the Windows driver's compiler for the B580 / B60, B70 and B390: 158-165 spill messages
+    before, 0 with the switch.
+  - It's off by default until B60 / B70 owners time it against the default on Windows. Reading the query again cost a
+    B70 time once, before the spill was known. `zero/xe2/engine_xe2.h` holds the default per GPU kind.
 
 - **The H8 norm and weight kernels no longer spill on Alchemist and the Arc 140T.** Owners reported
   `rmsnorm_h8r`, `gated_norm_h8r` and `attn_gate_h8r` spilling 1.3-1.5 KB a thread there (#117, #99), and
