@@ -34,6 +34,15 @@
   contributor kit's last-lines excerpts (`contrib_kit.sh` / `.ps1`) now start at the record's `time=` line when the
   record began before them, so the `time=` / `program=` / `kernel=` lines are kept.
 
+- **Fixed: on Linux an integrated GPU's `--ctx auto` plan could leave the system no RAM (#127).** An iGPU's share is
+  system RAM, and Linux's driver offers nearly all of it: tof06's Arc 140T (31 GB of RAM, a 28.51-GiB share) planned
+  Inkling at 487,424 tokens with 0.00 GiB left, and the GPU was lost at the first prompt (ENOMEM). Every memory plan
+  on an integrated GPU (`--ctx auto`, the `--ctx` check, the expert cache, resident weights) now counts at most the
+  RAM less max(4 GiB, 1/8 of it), the same 4 GiB the host-weight plans already keep; a line at load says so when it
+  binds. On the 140T that is about 1.5 GiB less for the context (~45K tokens of Inkling's). On Windows the share is
+  about half the RAM and nothing changes: the 125H laptop (31.71 GiB of RAM, an 18.34-GiB share) keeps its plans.
+  Discrete cards are not touched.
+
 ## 2026-12-03 (unreleased): where a generated token's host waits go
 
 - **`ARC_XTIER_COMP=1` (opt-in): the RAM tier holds the experts the GPU's cache does not (#133).** A mixture-of-experts

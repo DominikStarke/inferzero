@@ -750,7 +750,10 @@ server {
 Each model uses the largest context that fits the GPU memory currently available (set in Intel Graphics Software,
 a 20.4 GiB GPU share on this laptop now; the amount the driver offers changes with what other apps run), minus 0.5 GiB
 for the driver, or the model's training limit. The context adjusts itself when that setting is changed (run
-`zero-server restart` afterwards). The launcher window shows the current numbers. Examples:
+`zero-server restart` afterwards). On an integrated GPU the share is system RAM, and the plans count at most the RAM
+less max(4 GiB, 1/8 of it): on Linux the driver offers nearly all the RAM, and a plan that filled it lost the GPU
+(issue #127); on Windows the share is about half the RAM and this changes nothing. The launcher window shows the
+current numbers. Examples:
 
 | Model | Default context |
 |---|---|

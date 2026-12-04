@@ -102,6 +102,17 @@ That property is what every speed change is held to:
   on. `--bench-pp 16384 --chunk 8192` at 546 slots finished on main too (60.2-63.9 tok/s): the B580's own path is not
   reproduced here. Speed and memory: the same (the walk is the same; the repair runs only when it would have failed).
 
+- **2026-12-04, an integrated GPU's plans keep RAM for the system (#127)** (`zero/engine_slots.h` `igpu_share`,
+  `tools/server_catalog.h`).
+  - Before: an iGPU's plans counted the whole share the driver offers less 0.5 GiB. On Linux that is nearly all
+    the RAM: tof06's Arc 140T (31 GB, a 28.51-GiB share), Inkling `--ctx auto` 487,424 tokens, 0.00 GiB left, GPU
+    lost at the first prompt (ENOMEM). After: the share counts at most the RAM less max(4 GiB, 1/8 of it); on the
+    140T about 1.5 GiB less for the context (Inkling ~440K tokens at 32.2 MiB per 1K, to confirm on that card).
+  - Memory: the plans use up to that much less GPU memory on a Linux iGPU; nothing else changes. Windows' share is
+    about half the RAM, so the cap does not bind: the 125H (31.71 GiB of RAM, 18.34-GiB share, cap 27.71 GiB) keeps
+    every plan (checked: runz on the 4B prints no cap line, so `device_mem()` and every plan built on it are as
+    before). Discrete cards: untouched. Not run on a Linux iGPU here: the 140T's new context is to confirm there.
+
 - **2026-12-03, the RAM tier as the GPU cache's complement (`ARC_XTIER_COMP=1`, opt-in, #133)**
   (`zero/expert_store.h` the complement's records, `zero/xcache.h` demote / settle, `zero/engine_stream.h`;
   `bench/xtrace_sim.cpp --tier`).
