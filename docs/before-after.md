@@ -80,6 +80,49 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-04, Phase 2's first part, Qwen4 as the pilot: the planner, the catalogs' selectors, the layer's coverage
+  check** (`zero/gemm/layer.h` `plan_dense`, `gemm_check_plan`, `gemm_note_outside`; `zero/gemm/catalog.h`;
+  `zero/engine.h` `matmul1` split into `mm_gemv` / `mm_gemv_mt` / `mm_tile`). Meant to change nothing.
+  - **Setup:** the laptop (125H, driver 32.0.101.9175). The baseline is step 0's golden (483135d0, plus its tp2
+    row). Main is 7081c443. "Off" and "on" mean `ARC_GEMM_SHARED` unset and `=1`.
+  - **Logits:** bit for bit, off and on:
+    - Qwen4 base 9022F2FA10582843, short 0718BB0210A1001A, mtp A6DCD027346E9F12, slots ok, tp2 9E9D1D2453D9AA40;
+    - the 4B, 9B, 27B, 35B and Inkling 2 Mini, base and short: equal to their rows.
+  - **Launches:**
+    - every launch `ARC_GEMM_PLAN=1` lists (kernel, options, grid, local size), for `runz --bench-pp 512 --n 8`
+      with the warm-up forced: the same on main, off and on (Qwen4 206 distinct launches, the router's and PLE's
+      included; 27B 618);
+    - the launch budget: 12 / 12 ok, off and on.
+  - **gemm_check --quick** on Qwen4's file: 1,385 rows, 1,260 ok and 0 failed, equal off and on.
+  - **Coverage:** with the layer on, Qwen4 has no product kernel outside the layer, and no plan without a catalog
+    entry, in prompt and generation.
+  - **The checks' cost (a commit on top):** the catalog lookup and the coverage check now run only with
+    `ARC_GEMM_PLAN=1` too, so with the plan log off the layer on adds no per-launch or per-product check. Qwen4's
+    golden base / short / mtp equal step 0's, off and on; in the check mode the coverage run still reports (47 plan
+    lines, 0 outside, 0 misses), and with the layer on and no plan log it prints none.
+  - **Speed:** A = main, B = the branch with the layer off, A B B A, each run through gpu_guard:
+
+    | | A | B | B | A |
+    |---|---:|---:|---:|---:|
+    | 27B pp4096 (best of 3), tok/s | 138.2 | 131.9 | 132.3 | 131.1 |
+    | 27B pp512 (best of 3), tok/s | 106.4 | 105.0 | 109.5 | 109.1 |
+    | Qwen4 pp512 (best of 3), tok/s | 155.1 | 155.5 | 155.8 | 156.4 |
+    | Qwen4 tg64, median step ms | 82.0 | 79.5 | 79.9 | 79.7 |
+
+    The 27B's generation, median step in ms:
+    - `--bench-pp 512 --n 128`, A B B A: 208.0 / 209.3 / 216.9 / 208.5;
+    - `--bench-pp 128 --n 128`, A B B A B A A B: A 208.0, 205.6, 197.9, 198.5 (mean 202.5), B 207.4, 209.4, 202.6,
+      202.6 (mean 205.5).
+
+    The branch reads 1-2 % slower there, while Qwen4's generation reads 2 % faster. Within one set the laptop drifted
+    by 5 % (208 -> 198 ms), and the host work added per GEMM is a compare and a switch, so no cost is claimed either
+    way. A B-series card's A B B A, where the host's share of a step is larger, decides it.
+  - **VRAM / RAM:** none.
+  - **Also:**
+    - `tests/gemm_golden.ps1 -Set NAME=VALUE`;
+    - `docs/routes.md` regenerated (main's lacked five kernels);
+    - `zero/gemm/catalog.h.n` deleted.
+
 - **2026-12-04, a replay key of their own for QSA's pooling steps** (`zero/engine.h` `replay_key`; `zero/replay.h`
   `ARC_REPLAY_WHY`; runz's first-step note).
   - **Setup:** the laptop (125H, driver 32.0.101.9175), Qwen4-35B-A3B UD-IQ4_XS, `ARC_REPLAY=1 ARC_REPLAY_FORCE=1`

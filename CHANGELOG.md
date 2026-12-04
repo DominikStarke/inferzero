@@ -13,6 +13,25 @@
     the median, runz says so and gives the speed without it: the first run after an update builds the generation
     kernels there (14.7 s on a B580's Qwen4).
 
+- **Phase 2 of the shared GEMM layer starts, with Qwen4-35B-A3B as the pilot: the planner, the catalog's selectors
+  and the check that every product runs through the layer.** Nothing changes for users. The logits are bit for bit
+  the same, with `ARC_GEMM_SHARED` off and on.
+  - **The planner:** a dense matrix's route (the one-token GEMV, the 2-8 row GEMV, H8 or the W8 tile) is now chosen
+    in one place, `plan_dense` (`zero/gemm/layer.h`). It uses today's tests in today's order, and each route runs
+    as its own function (`matmul1` was one function with every branch inside).
+  - **The catalogs:** every entry says which product kinds and row counts it serves (one token, 2-8, 9-255,
+    256 and more). In the check mode (below), a plan with no matching entry is reported once.
+  - **The coverage check:** in the check mode, a GEMV, GEMM, expert or f32 product launched outside `linear` /
+    `experts` / `linear_f32` is reported once. Qwen4 has none.
+  - **The check mode** is `ARC_GEMM_SHARED=1` with `ARC_GEMM_PLAN=1`. It also prints each plan once: the product, its
+    weight type, the row class, the route, the reason and the catalog entry. With the plan log off, the layer runs
+    no checks, so a speed comparison of the layer off and on measures the layer alone (the contributor kit's step A
+    sets both).
+  - `tests/gemm_golden.ps1 -Set NAME=VALUE`: switches set for every run, written in the results' header (the
+    shared layer's own runs).
+  - `docs/routes.md` regenerated. The Flash Next kernels' turn is now the Qwen4 pilot's. Five kernels had no row:
+    `amax_probe`, `wcopy_w`, `zfill_w`, `ink_conv1k`, `ink_convk`.
+
 - **Fixed: Qwen4-35B-A3B keeps room for its image encoder.**
   - **Before:** the server kept no GPU memory for Qwen4's image encoder, so the expert cache took it all. The first
     image request then pushed the encoder past the GPU's share:

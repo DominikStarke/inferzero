@@ -56,6 +56,9 @@
 # only for the build and driver it was made with. The runs see the defaults plus their own switch: the shell's ARC_*,
 # INFERZERO_* and ZE_* variables are cleared for them (but ARC_DATA_DIR and ZE_AFFINITY_MASK) and put back after,
 # their names in results.tsv's header. Windows PowerShell 5.1 and 7.
+# -Set NAME=VALUE[,NAME=VALUE]: switches set for every run after that clearing, written in the header ("set for the
+#   runs"). For a path that must give the same hashes as the defaults, such as the shared GEMM layer
+#   (-Set ARC_GEMM_SHARED=1 against a baseline made without it); a row's own switch (fusion, host) is added on top.
 param(
   [string[]]$Models = @(),
   [string[]]$Kinds = @(),
@@ -64,6 +67,7 @@ param(
   [int]$TimeoutS = 1500,
   [switch]$Long,
   [string[]]$DepthLengths = @(),
+  [string[]]$Set = @(),
   [switch]$Tiny,
   [switch]$List
 )
@@ -384,6 +388,14 @@ foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -match "^(ARC_|INFE
 }
 $cleared = @($saved.Keys | Sort-Object) -join " "
 $kept = @($keep | Where-Object { Test-Path "Env:$_" }) -join " "
+# (-Set: the switches every run gets, after the clearing; taken out again at the end with the caller's put back)
+$setFor = @()
+foreach ($kv in @($Set | ForEach-Object { $_ -split "," } | Where-Object { $_ })) {
+  $p = $kv.IndexOf("=")
+  if ($p -lt 1) { throw "-Set takes NAME=VALUE, not '$kv'" }
+  Set-Item ("Env:" + $kv.Substring(0, $p)) $kv.Substring($p + 1)
+  $setFor += $kv
+}
 # a depth run skipped: a SKIP row with its reason (audit 2026-11-30 #4: a skip used to leave no row at all, so a failed
 # serverz --list-models dropped the limit and the 16,384 splits without a word in results.tsv). Not ok when the skip
 # is a failure ($isBad: the limit not known) or, under -Baseline, when the baseline has the row
@@ -531,6 +543,7 @@ foreach ($m in $Models) {
   }
 }
 } finally {
+  foreach ($kv in $setFor) { Remove-Item ("Env:" + $kv.Substring(0, $kv.IndexOf("="))) -ErrorAction SilentlyContinue }
   foreach ($n in $saved.Keys) { Set-Item "Env:$n" $saved[$n] }  # (the caller's shell as it was)
 }
 # (the baseline's rows this run did not produce: GONE, for the models and kinds this run covers; a row's kind is the
@@ -553,7 +566,7 @@ if ($Baseline) {
   foreach ($n in $notFound) { Write-Host "gemm_golden: $n not run (not in the HF cache): not ok under -Baseline"; $bad++ }
 }
 $head = @("# tests/gemm_golden.ps1, $(Get-Date -Format 'yyyy-MM-dd HH:mm'), commit $commit", "# driver: $driver",
-          "# cleared for the runs: $(if ($cleared) { $cleared } else { '-' }); kept: $(if ($kept) { $kept } else { '-' })",
+          "# cleared for the runs: $(if ($cleared) { $cleared } else { '-' }); kept: $(if ($kept) { $kept } else { '-' }); set for the runs: $(if ($setFor.Count) { $setFor -join ' ' } else { '-' })",
           "# baseline: $(if ($Baseline) { $Baseline } else { '-' })$(if ($notFound.Count) { '; models not found: ' + ($notFound -join ' ') })",
           "model`tkind`texpect`thash`tstatus`tform`tseconds`tnote")
 $res = Join-Path $Out "results.tsv"

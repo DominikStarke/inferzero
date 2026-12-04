@@ -156,6 +156,17 @@ What the pilot brings into the shared layer, in Phase 2's order (design-shared-g
 section 2):
 
 1. **The catalog, the planner, the budgets and the route table**: every Qwen4 product as a `GemmOp`.
+   - First slice (`phase2/plan`, 2026-12-04):
+     - `plan_dense` picks a dense matrix's route with today's tests, and `matmul1` runs it through one function per
+       route.
+     - The catalog entries carry selectors: product kinds and shape classes.
+     - With `ARC_GEMM_SHARED=1` and `ARC_GEMM_PLAN=1` (the check mode), the layer reports a plan with no catalog
+       entry, and a product kernel launched outside the layer. Qwen4 shows neither, both prompt and generation.
+       Without the plan log the layer runs no checks, so an off / on A/B measures the layer.
+     - Bit for bit against step 0's golden, off and on.
+   - Next slice: the route's parameters move into the plan, with the per-kind catalog entries. These are rows per
+     sub-group, split-K, the register file and the work-group. With them come the budgets' activation-bytes and
+     host-µs columns, which need those parameters.
 2. **The dense tile and GEMV strategies**:
    - the attention and DeltaNet projections;
    - the hyper-connection products (f32 / BF16 today, `hc_gemm_f32`);
