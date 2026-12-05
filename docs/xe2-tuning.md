@@ -1319,7 +1319,9 @@ to -5 % with Qwen4 on two Pro B60s and a Pro B50 (the table above), -12 % with a
 rule: "just use immediate list if it faster". `xe2_replay_default` (`zero/xe2/engine_xe2.h`) is false for every GPU
 kind, so a step goes to the immediate list unless `ARC_REPLAY=1`, which is still not used where experts are streamed.
 The next work is the routing on the GPU, which helps the immediate list too. Replay comes back as a default only on a
-card that measures it faster than the immediate list.
+card that measures it faster than the immediate list. This changes only replay (mutable command lists, `ARC_REPLAY`).
+Alchemist's batched lists (`ARC_BATCH`) stay on by default there: +70 % generation (an A770's 27B 12.67 -> 21.58
+tok/s, #45; an A750's 4B 46.0 -> 66.3, #72).
 
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 

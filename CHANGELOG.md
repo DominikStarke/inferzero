@@ -6,7 +6,8 @@
   the other GPUs. Replay was neutral or slower wherever users measured it: within the noise on a Pro B60, 0.6 to 5 %
   slower with Qwen4 on two Pro B60s and a Pro B50, and 12 % slower with a 35B on an older release. `ARC_REPLAY=1`
   still turns it on, except where experts are streamed (the fix below). Replay comes back as a default only on a card
-  where it measures faster than the immediate list.
+  where it measures faster than the immediate list. Only replay (mutable command lists, `ARC_REPLAY`) changes:
+  Alchemist's batched lists (`ARC_BATCH`, on by default there) stay as they are.
 
 - **Fix: wrong output with replay on MoE models whose experts are streamed.** With replay on, a generated token whose
   experts were not all in the GPU's expert cache could give wrong logits, and so wrong text.
