@@ -177,6 +177,7 @@ MoE expert kernels read small scattered blocks: the 35B's gate/up IQ3_XXS runs 5
 | 256 registers for kernels with small spills (DeltaNet conv 1 KB, MoE gate/up 2 KB) | spill gone, not faster: fewer threads in flight cost as much |
 | 32-key tiles in prompt attention | the extra live state spills (2–3 KB): 14–20 % slower for Qwen |
 | Splitting head dims for Qwen prompt attention (head 256, `attn_ps`) | bit-identical but slower: 1.0–1.6 vs 1.9–2.2 T MAC/s at first (splitting the dims doubles the per-row softmax and P packing work); once 256 registers were used, slower at every shape (926 vs 1,117 ms) |
+| `attn_ps` again, through `ARC_ATTN_PLAN` (2026-12-05) | at 8 q heads a kv head (the 35B, 16K prompt) every form was 11-25 % slower, its attention 1.7-2.8x longer; at 6 (the 27B) 4-6 % slower (docs/xe2-tuning.md, phase A) |
 | Double-buffered K/V tiles, 8 or 32 tokens per work-group in prompt attention | within 4 % (35B shape at 32K) |
 | The head-dim-split decode attention (`attn_dsplit`) for Qwen verification rows (10 Oct) | up to 2x faster for 2-row passes, but rows no longer bit-identical to single-token decoding; later kept for the 35B only, with fixed key splits and a per-row P bound |
 | LSC prefetch of the next K/V tiles in decode attention (`prefetch()`, 1–4 tiles ahead) | 37 % slower (27B, 32K: 1.12 -> 1.53 ms per layer): the extra messages compete with the real loads |

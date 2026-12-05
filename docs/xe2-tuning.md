@@ -241,6 +241,50 @@ One command measures every switch on any Intel GPU. It can be stopped and run ag
 
 It prints the expected time once the defaults are measured: each candidate costs about two runs of the defaults.
 
+**Measured on Xe-LPG, 2026-12-05: the defaults kept** (the laptop, Core Ultra 5 125H).
+
+How it was measured:
+- the attention plan's prompt keys only, the prompt only (`--bench-pp 16384 --n 16 --prof`, two passes);
+- each candidate as defaults, it, it, defaults (pair 1 = A1 / B1, pair 2 = B2 / A2), the drift being the two default
+  runs' difference;
+- the attention's time from the profile's `attention` row;
+- the logits hashed at 4K: every candidate that ran gave the same logits as the defaults.
+
+`tpw=32` (1,024 work-items) was left out by the driver's limit on both models; the plan now leaves it out itself.
+
+The 27B (6 q heads a kv head; `attn_q8` hs 3, tpw 16). Attention is 7.5-7.8 % of a 16K prompt (9.6-9.9 s of 127 s)
+and 1.9 % of a 4K one. The 4K pairs were noise (one form read +4.1 % with slower attention), so only 16K counts:
+
+| candidate | pair 1 | pair 2 | drift | attention (s) |
+|---|---|---|---|---|
+| `tpw=8` | -1.6 % | -2.7 % | 1.0 % | 9.6 -> 11.1 |
+| `ps,pns=2,phg=3,ptt=2,ptpw=16` | -4.1 % | -5.6 % | 0.9 % | 9.7 -> 15.8 |
+| `ps,pns=2,phg=6,ptt=1,ptpw=16` | -3.8 % | -5.1 % | 0.7 % | 9.8 -> 15.3 |
+
+At 4K, `hs=6` and the two `ps,pns=4` forms were 2.1-3.2 % slower and did not go on to 16K.
+
+The 35B-A3B (8 q heads a kv head; `attn_q8` hs 4, tpw 16). Attention is 18.3-18.5 % of a 16K prompt (3.8 s of
+20.7 s):
+
+| candidate | pair 1 | pair 2 | drift | attention (s) |
+|---|---|---|---|---|
+| `hs=1` | -25.3 % | -26.3 % | 1.0 % | 3.8 -> 11.1 |
+| `hs=2` | -3.1 % | -4.9 % | 2.3 % | 3.8 -> 5.0 |
+| `hs=8` | -35.1 % | -34.3 % | 0.0 % | 3.8 -> 14.8 |
+| `tpw=8` | -0.3 % | -0.8 % | 0.2 % | 3.8 -> 3.9 |
+| `ps,pns=2,phg=1,ptt=4,ptpw=8` | -11.5 % | -11.8 % | 0.2 % | 3.8 -> 6.6 |
+| `ps,pns=2,phg=2,ptt=2,ptpw=8` | -11.0 % | -11.6 % | 0.3 % | 3.8 -> 6.5 |
+| `ps,pns=2,phg=2,ptt=4,ptpw=16` | -20.2 % | -20.2 % | 0.1 % | 3.8 -> 9.0 |
+| `ps,pns=2,phg=4,ptt=1,ptpw=8` | -17.0 % | -17.1 % | 0.1 % | 3.8 -> 8.1 |
+| `ps,pns=2,phg=4,ptt=2,ptpw=16` | -16.8 % | -16.7 % | 0.2 % | 3.8 -> 8.0 |
+| `ps,pns=2,phg=8,ptt=1,ptpw=16` | -15.7 % | -15.6 % | 0.0 % | 3.8 -> 7.6 |
+| `ps,pns=4,phg=2,ptt=4,ptpw=8` | -25.0 % | -25.1 % | 0.0 % | 3.8 -> 10.7 |
+| `ps,pns=4,phg=4,ptt=2,ptpw=8` | -22.4 % | -22.7 % | 0.1 % | 3.8 -> 9.8 |
+| `ps,pns=4,phg=8,ptt=1,ptpw=8` | -21.3 % | -21.7 % | 0.1 % | 3.8 -> 9.4 |
+
+No candidate beat the drift, so there was no 32K or 64K run. A faster attention on Xe-LPG needs a new kernel form,
+not these values.
+
 **Phase X** (A-series and the Arc 140T: 8-lane XMX; other GPUs skip it):
 
 1. `bin\xw_peak.exe --all` builds every form of the prompt GEMM `gemm_xw8` with both operands packed, about 600:
