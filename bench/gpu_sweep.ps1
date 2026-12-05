@@ -315,7 +315,10 @@ function Check-And-Combine([string]$m, [string]$kind, $win) {
 # and values, the decode's values ("T 1 -> attn_dec"; Qwen4 / Flash Next's precise mode decodes through attn_fa)
 function Attn-Probe([string]$m, [string]$base) {
   $o = Invoke-Runz $m ((($base, "ARC_GEMM_PLAN=1") | Where-Object { $_ }) -join " ") @("--bench-pp", "512", "--n", "4")
-  $p = @{ hpg = 0; hd = 0; route = ""; vals = @{}; dec = @{}; gdn = [bool]($o | Where-Object { $_ -match '^gemm-plan: gdn_' }) }
+  $p = @{ hpg = 0; hd = 0; route = ""; vals = @{}; dec = @{}; gdn = [bool]($o | Where-Object { $_ -match '^gemm-plan: gdn_' })
+          rate = (Best-PP $o); tg = (TG $o); load = 0.0 }  # (the kit's expected time: pp512 tok/s, tg4 tok/s, the load's ms)
+  $ll = $o | Where-Object { $_ -match '^loaded: .*\| load (\d+) ms' } | Select-Object -First 1
+  if ($ll -and $ll -match '\| load (\d+) ms') { $p.load = [double]$Matches[1] }
   foreach ($l in $o) {
     if ($l -notmatch 'gemm-layer plan: attention \| hpg (\d+) hd (\d+) \| T (\S+) -> (\S+)[^|]*\| ([^|]*)') { continue }
     $p.hpg = [int]$Matches[1]; $p.hd = [int]$Matches[2]; $t = $Matches[3]; $route = $Matches[4]; $v = $Matches[5]
@@ -505,17 +508,15 @@ function Kit-Line([string]$x, $r, [string]$lg) {
 function Kit-Head([int]$c) {
   Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,9} {8,4}  {9}" -f "plan (pp$c tok/s, first pass)", "A", "B", "B", "A", "B vs A", "drift", "attn ms", "wins", "logits at 4K")
 }
-# The kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits; timed for the expected time
+# The kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits. For the expected time, from
+# the probe's own lines: a run's start (the load + 3 s), a 4K prompt (4,096 / pp512's tok/s), tg128 (128 / tg4's)
 function Kit-Prep([string]$m, [string]$base, [string]$label, [bool]$qsa, [string]$kind) {
-  $t0 = [DateTime]::Now
   $p = Attn-Probe $m $base
-  $tp = ([DateTime]::Now - $t0).TotalSeconds
-  $e = @{ m = $m; base = $base; label = $label; qsa = $qsa; p = $p; cands = @(); h0 = $null; tp = $tp; t4 = 0.0; gdn = $false }
+  $e = @{ m = $m; base = $base; label = $label; qsa = $qsa; p = $p; cands = @(); h0 = $null; gdn = $false
+          L = $p.load / 1000 + 3; t4 = $(if ($p.rate -gt 0) { 4096 / $p.rate } else { 60 }); g = $(if ($p.tg -gt 0) { 128 / $p.tg } else { 30 }) }
   if (-not $p.hpg -or -not $p.route) { return $e }
   $e.cands = @(Kit-Cands $kind $p $qsa)
-  $t1 = [DateTime]::Now
   $e.h0 = Kit-Hash $m (Attn-Set $base "")
-  $e.t4 = [Math]::Max(1.0, ([DateTime]::Now - $t1).TotalSeconds - $tp)
   $e
 }
 function Kit-Model($e, [string]$kind) {
@@ -596,21 +597,19 @@ function Attn-Kit([string]$kind) {
   }
   # (the GDN epi per DeltaNet model, never in the precise mode: its two-pass activations keep the separate gdn_conv)
   $gd = @(); foreach ($e in $es) { if ($e.p.gdn -and $e.p.route -ne 'attn_fa' -and -not ($gd | Where-Object { $_.m -eq $e.m })) { $gd += $e } }
-  # the expected time: a load ~ half the probe (its warm-up and itself), a 16K pass ~5x and a 32K pass ~12x the 4K's
-  $tot = 0.0; $per32 = 0.0
+  # the expected time: a 16K prompt pass ~4.5x the 4K's, a 32K one ~10x (the laptop's 27B and 35B-A3B: 3.8-4.7x,
+  # 8.4-11.3x); a run's start and its warm-up (a 512 prompt) where a setting is new
+  $tot = 0.0; $per32 = 0.0; $nc = 0
   foreach ($e in $es) {
     if (-not $e.p.route) { continue }
-    $L = $e.tp / 2; $r16 = $L + 2 * 5 * $e.t4; $r32 = $L + 2 * 12 * $e.t4
-    $tot += @($e.cands).Count * ($e.tp + $e.t4 + $L + 4 * $r16)
-    if (-not @($e.cands).Count) { $tot += 2 * $r16 }
+    $w = $e.L + $e.t4 / 8; $r16 = $e.L + 2 * 4.5 * $e.t4; $r32 = $e.L + 2 * 10 * $e.t4; $n = @($e.cands).Count; $nc += $n
+    $tot += $n * ($w + $e.L + $e.t4 + 4 * $r16)
+    if (-not $n) { $tot += 2 * $r16 }
     $tot += 2 * $r32; $per32 = [Math]::Max($per32, 4 * $r32)
   }
-  foreach ($e in $gd) { $tot += 2 * ($e.tp + $e.t4) + 4 * ($e.tp / 2 + $e.t4 + 15) }
-  $nc = 0; $tps = 0.0; foreach ($e in $es) { $nc += @($e.cands).Count; $tps += $e.tp }
-  if ($tps -gt 2 * $es.Count) {  # (not when the runs came back saved)
-    Write-Output ("expected time: ~{0} ({1} candidates in {2} model / mode parts{3})" -f (Fmt-T $tot), $nc, $es.Count,
-      $(if ($nc) { ", plus ~" + (Fmt-T $per32) + " for each candidate that goes on to 32K" } else { "" }))
-  }
+  foreach ($e in $gd) { $tot += 2 * ($e.L + $e.t4 / 8) + $e.L + $e.t4 + 4 * ($e.L + $e.t4 + $e.g) }
+  Write-Output ("expected time: ~{0} ({1} candidates in {2} model / mode parts{3})" -f (Fmt-T $tot), $nc, $es.Count,
+    $(if ($nc) { ", plus ~" + (Fmt-T $per32) + " for each candidate that goes on to 32K" } else { "" }))
   foreach ($e in $es) { try { Kit-Model $e $kind } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
   foreach ($e in $gd) { try { Kit-Gdn $e } catch { Write-Output ("ARC_GDN_CONV_EPI, {0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
 }

@@ -416,6 +416,9 @@ attn_probe() {  # model base
   run "$1" "${2:+$2 }ARC_GEMM_PLAN=1" --bench-pp 512 --n 4
   A_HPG=0; A_HD=0; A_ROUTE=""; A_V=(); A_DEC=""; A_GDN=0
   grep -aq '^gemm-plan: gdn_' "$OUT" && A_GDN=1
+  # (the kit's expected time: pp512 tok/s, tg4 tok/s, the load's ms)
+  A_RATE="$(best_pp)"; A_TG="$(tg_of)"
+  A_LOAD="$(grep -aE '^loaded: ' "$OUT" | head -n 1 | grep -oE '\| load [0-9]+ ms' | grep -oE '[0-9]+')"
   local l t route v
   local re='gemm-layer plan: attention \| hpg ([0-9]+) hd ([0-9]+) \| T ([^ ]+) -> ([^ ]+)[^|]*\| ([^|]*)'
   # (key value pairs, not "work-group 512")
@@ -628,18 +631,20 @@ kit_line() {  # plan logits
       (pa > 0 ? sprintf("%+.1f %%", (pb / pa - 1) * 100) : ""), sprintf("%.1f %%", 100 * dr), (aa > 0 ? sprintf("%+.1f %%", (ba / aa - 1) * 100) : ""),
       (w == 1 ? "yes" : "no"), lg }'
 }
-# the kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits; timed for the expected time
-E_N=0; declare -a E_M E_BASE E_LABEL E_QSA E_ROUTE E_PLAN E_CANDS E_H0 E_TP E_T4 E_GDN
+# the kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits. For the expected time, from
+# the probe's own lines -> E_EST "L t4 g": a run's start (the load + 3 s), a 4K prompt (4,096 / pp512's tok/s), tg128
+# (128 / tg4's)
+E_N=0; declare -a E_M E_BASE E_LABEL E_QSA E_ROUTE E_PLAN E_CANDS E_H0 E_EST E_GDN
 kit_prep() {  # model base label qsa kind
-  local i=$E_N t0=$SECONDS t1 k; E_N=$((E_N + 1))
-  E_M[$i]="$1"; E_BASE[$i]="$2"; E_LABEL[$i]="$3"; E_QSA[$i]="$4"; E_CANDS[$i]=""; E_H0[$i]=""; E_T4[$i]=1; E_GDN[$i]=0
+  local i=$E_N k; E_N=$((E_N + 1))
+  E_M[$i]="$1"; E_BASE[$i]="$2"; E_LABEL[$i]="$3"; E_QSA[$i]="$4"; E_CANDS[$i]=""; E_H0[$i]=""; E_GDN[$i]=0
   attn_probe "$1" "$2"
-  E_TP[$i]=$((SECONDS - t0)); E_ROUTE[$i]="$A_ROUTE"; E_GDN[$i]="$A_GDN"
+  E_ROUTE[$i]="$A_ROUTE"; E_GDN[$i]="$A_GDN"
+  E_EST[$i]="$(LC_ALL=C awk -v l="${A_LOAD:-0}" -v r="${A_RATE:-0}" -v g="${A_TG:-0}" 'BEGIN { printf "%.1f %.1f %.1f", l / 1000 + 3, (r > 0 ? 4096 / r : 60), (g > 0 ? 128 / g : 30) }')"
   E_PLAN[$i]="$A_HPG q heads a kv head, $A_HD dims; prompt chunks $A_ROUTE ($(for k in "${!A_V[@]}"; do echo "$k ${A_V[$k]}"; done | sort | paste -sd, - | sed 's/,/, /g'))"
   { [ "$A_HPG" = 0 ] || [ -z "$A_ROUTE" ]; } && { E_ROUTE[$i]=""; return 0; }
   kit_cands "$5" "$4"; E_CANDS[$i]="${A_CANDS[*]}"
-  t1=$SECONDS; attn_set "$2" ""; kit_hash "$1" "$AS"; E_H0[$i]="$KH"
-  E_T4[$i]=$((SECONDS - t1 - E_TP[$i])); [ "${E_T4[$i]}" -ge 1 ] || E_T4[$i]=1
+  attn_set "$2" ""; kit_hash "$1" "$AS"; E_H0[$i]="$KH"
   return 0
 }
 kit_model() {  # index kind
@@ -723,18 +728,17 @@ attn_kit() {  # kind
     dup=0; for j in "${gd[@]}"; do [ "${E_M[$j]}" = "${E_M[$i]}" ] && dup=1; done
     [ "$dup" = 0 ] && gd+=("$i")
   done
-  # the expected time: a load ~ half the probe (its warm-up and itself), a 16K pass ~5x and a 32K pass ~12x the 4K's
-  read -r tot per32 nc ok <<< "$( { for ((i = 0; i < E_N; i++)); do read -r -a cs <<< "${E_CANDS[$i]}"
-        echo "${E_ROUTE[$i]:--} ${#cs[@]} ${E_TP[$i]} ${E_T4[$i]} 0"; done
-      for j in "${gd[@]}"; do echo "gdn 0 ${E_TP[$j]} ${E_T4[$j]} 1"; done; } |
-    LC_ALL=C awk '{ L = $3 / 2; r16 = L + 10 * $4; r32 = L + 24 * $4
-      if ($5 == 1) { tot += 2 * ($3 + $4) + 4 * (L + $4 + 15); next }
-      tps += $3; parts++; if ($1 == "-") next
-      tot += $2 * ($3 + $4 + L + 4 * r16); if (!$2) tot += 2 * r16; tot += 2 * r32; if (4 * r32 > p) p = 4 * r32; nc += $2 }
-      END { printf "%d %d %d %d", tot, p, nc, (tps > 2 * parts) }')"
-  if [ "$ok" = 1 ]; then  # (not when the runs came back saved)
-    echo "expected time: ~$(fmt_t "$tot") ($nc candidates in $E_N model / mode parts$([ "$nc" -gt 0 ] && echo ", plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"))"
-  fi
+  # the expected time: a 16K prompt pass ~4.5x the 4K's, a 32K one ~10x (the laptop's 27B and 35B-A3B: 3.8-4.7x,
+  # 8.4-11.3x); a run's start and its warm-up (a 512 prompt) where a setting is new
+  read -r tot per32 nc <<< "$( { for ((i = 0; i < E_N; i++)); do read -r -a cs <<< "${E_CANDS[$i]}"
+        echo "${E_ROUTE[$i]:--} ${#cs[@]} ${E_EST[$i]} 0"; done
+      for j in "${gd[@]}"; do echo "gdn 0 ${E_EST[$j]} 1"; done; } |
+    LC_ALL=C awk '{ L = $3; t4 = $4; w = L + t4 / 8; r16 = L + 9 * t4; r32 = L + 20 * t4
+      if ($6 == 1) { tot += 2 * w + L + t4 + 4 * (L + t4 + $5); next }
+      if ($1 == "-") next
+      tot += $2 * (w + L + t4 + 4 * r16); if (!$2) tot += 2 * r16; tot += 2 * r32; if (4 * r32 > p) p = 4 * r32; nc += $2 }
+      END { printf "%d %d %d", tot, p, nc }')"
+  echo "expected time: ~$(fmt_t "$tot") ($nc candidates in $E_N model / mode parts$([ "$nc" -gt 0 ] && echo ", plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"))"
   for ((i = 0; i < E_N; i++)); do kit_model "$i" "$1"; done
   for j in "${gd[@]}"; do kit_gdn "$j"; done
 }
