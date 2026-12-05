@@ -2,6 +2,18 @@
 
 ## 2026-12-06 (unreleased)
 
+- **The prompt attention's tile loop runs fewer instructions, with the same results.** `attn_q8`, the prompt
+  attention on DP4a, loops over 16-key tiles. Four changes take its loop from 1,074 to 973 instructions a tile in the
+  35B-A3B's form on Meteor Lake (Intel's offline compiler); the logits do not change.
+  - The tile's place in the cache (`b % blocks`) is carried from one tile to the next. Before, each tile computed it
+    with two integer divisions, about 70 instructions on this GPU.
+  - Each V scale is read in every lane, then the unused ones are set to 0. Before, the read sat inside a branch.
+  - The K, V and scale reads add a 32-bit offset to pointers set once per work-group, not 64-bit sums every tile.
+  - The factor that scales P to 8 bits uses `native_divide`. For these values it gives the same bits as the exact
+    division, without that division's cases for huge, tiny or equal operands, on every GPU kind (checked in the
+    compiled code for Meteor Lake, Arrow Lake, Alchemist, Battlemage and Panther Lake).
+  - On the laptop, the 35B-A3B at a 32K prompt: attention 14.9 -> 14.4 s, the prompt +2 %.
+
 - **Meteor Lake: the prompt attention reads K four words at a time (`ARC_ATTN_PLAN` key `k4`).** `attn_q8`, the prompt
   attention on DP4a, keeps each 16-key tile of K and V in shared local memory. Each lane read its key's K words one at
   a time: 64 reads a tile. With `k4` the tile's K half is stored so that a lane reads 4 words as one 16-byte read: 16

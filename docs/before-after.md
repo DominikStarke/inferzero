@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-06, `attn_q8`'s tile loop: 1,074 -> 973 instructions, the same results** (`zero/kernels/ops_attn.cl`:
+  `b % nbc` carried by the loop; the V scale read in every lane, then selected; the K / V / scale reads as 32-bit
+  offsets from pointers set once; P's 8-bit factor by `native_divide`, `PV_PACK`, shared with `attn_split` and the
+  decode kernels). Phase 2's E, after the ISA count (ocloc 26.40, mtl-h, the 35B's form with k4: the loop's steady
+  path without the softmax's rescale blocks).
+  - Instructions a tile: 1,074 (512 DP4a) -> 1,000 (the divisions) -> 996 (the scale read) -> 990 (the offsets) -> 973
+    (`native_divide`).
+  - Speed, the laptop (125H), the 35B-A3B at a 32K prompt (`--bench-pp 32768 --n 0 --prof`, two passes, the first
+    timed), main / branch / branch / main: attention 14.93 / 14.40 / 14.41 / 14.91 s (-3.4 %), prompt 599.1 / 600.8
+    / 607.7 / 585.3 tok/s (+2.0 %). The last two changes, in one A B B A against the first two: 14.55 / 14.45 / 14.44
+    / 14.58 s (-0.8 %; `native_divide` alone -0.2 to -0.4 %, the offsets alone within noise).
+  - Accuracy: bit for bit. 4K logits (the prompt and 8 tokens) against main: the 27B, the 35B-A3B with k4 on and off,
+    Qwen4 precise and fast; Qwen4 fast at 8K (its QSA form) the same. Golden base and short, 12 / 12 against main.
+    `native_divide` on the other kinds, ocloc 26.40 (arl-h, dg2-g10, bmg-g21, ptl-h, as on mtl-h): the exact division
+    is `math.inv` of the bound times 255, plus branches for a bound at or above 2^73, a denormal one and one equal to
+    255; `native_divide` is the same `math.inv` and multiply without them. The bounds that reach it (above 2^-100,
+    `pb` <= 1 times a V scale) take the same path on each, so the bits stay the same there too.
+  - Spills, ocloc 26.40: 0 on mtl-h, arl-h, dg2-g10 and bmg-g21 in the forms that run (the 35B, the 27B, the 4B / 9B,
+    with and without k4), but Qwen4's QSA form on mtl-h, 256 -> 192 and 320 -> 256 with k4 (the laptop's driver: 0).
+    The 27B's k4 form, which the plan never builds (3 q heads a sub-group), 384 -> 480 on arl-h / dg2-g10.
+  - Launches: the launch budget on six models, 0 over.
+  - Not kept: double-buffered tiles (`-DDOUBLE_BUF`, one barrier a tile), the same results and the same time (14.13 /
+    14.22 / 14.22 / 14.23 s); P . V summed in integers across tiles (`docs/lessons-intel-arc-igpu.md`, section 5).
+
 - **2026-12-06, `attn_q8` reads K's tile as uint4 (`ARC_ATTN_PLAN` key `k4`; on by default for Meteor Lake)**
   (`zero/kernels/ops_attn.cl` `-DQ8_K4`: K's half of the shared-memory tile stored [word / 4][key][word % 4], QK's
   sums from one 16-byte read a lane for 4 words, 16 reads a tile instead of 64; `zero/gemm/attn_plan.h`,
