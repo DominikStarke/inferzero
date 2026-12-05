@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     ze_kernel_handle_t k;
     ZE_CHECK(zeKernelCreate(mod, &kd, &k));
     ze_kernel_properties_t kp{};
-    kp.stype = 0x1e;
+    kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
     zeKernelGetProperties(k, &kp);
     printf("%s: OpenCL spill %zu | Level Zero spill %u, private %u\n", argv[2], spill, kp.spillMemSize, kp.privateMemSize);
     return 0;
@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
       ze_kernel_handle_t k;
       ZE_CHECK(zeKernelCreate(mod, &kd, &k));
       ze_kernel_properties_t kp{};
-      kp.stype = 0x1e;
+      kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
       zeKernelGetProperties(k, &kp);
       zspill = kp.spillMemSize;
       ZE_CHECK(zeKernelSetGroupSize(k, (uint32_t)kLocal, 1, 1));

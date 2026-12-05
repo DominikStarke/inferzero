@@ -186,7 +186,7 @@
     if (std::find(gc_log_->begin(), gc_log_->end(), s) != gc_log_->end()) return;
     gc_log_->push_back(s);
     ze_kernel_properties_t kp{};
-    kp.stype = (ze_structure_type_t)0x1e;
+    kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
     if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS) gc_props_.push_back({kp.privateMemSize, kp.spillMemSize});
     else gc_props_.push_back({0, 0});
   }
