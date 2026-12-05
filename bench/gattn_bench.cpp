@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
   cl_mem bq = cl.buffer(CL_MEM_READ_ONLY, q.size() * 4, q.data()), bk = cl.buffer(CL_MEM_READ_ONLY, k.size() * 2, k.data());
   cl_mem bv = cl.buffer(CL_MEM_READ_ONLY, v.size() * 2, v.data());
   cl_mem bo = cl.buffer(CL_MEM_READ_WRITE, (size_t)T * nh * hd * 4);
-  const std::string src = read_file("zero/kernels/ops.cl") + read_file("zero/kernels/ops_attn.cl") + read_file("zero/kernels/ops_attn_g.cl");
+  const std::string src = read_file("zero/kernels/ops.cl") + read_file("zero/kernels/gemm/tile.h.cl") + read_file("zero/kernels/ops_attn.cl") + read_file("zero/kernels/ops_attn_g.cl");
   std::vector<float> ref, out((size_t)T * nh * hd);
   const double pairs = (double)T * (p0 + (T + 1) / 2.0), flop = 4.0 * hd * nh * pairs;  // (QK and PV, 2 per FMA)
   printf("nh %d nkv %d hd %d | N %d, %d queries | FS %d GR %d KB %d\n", nh, nkv, hd, N, T, fs, gr, kb);

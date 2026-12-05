@@ -15,45 +15,8 @@
 #error "attn_x: one scale per row (SB = 1) and at most 4 q heads per sub-group"
 #endif
 
-#ifdef ATTN_XMX_EMU
-// one DPAS 4 x 16 x 32 (int8 / u8 x int8, int sums): a: lane l holds row r's values 2l (low byte), 2l + 1 (high);
-// b: lane n = column n, its 32 values as 8 words (value 4i + j in byte j of word i); result: component r = row r, lane = column
-// (each lane's two bytes are taken apart before they are shuffled, as whole ints: a shuffled word shifted by 8 * (k & 1)
-//  in the unrolled loop gave wrong sums on the 125H's GPU compiler (2026-11-09: every output of attn_q8's check
-//  apart), while the CPU's OpenCL got it right; split first, both agree)
-inline int4 ax_i8(short4 a, int8 b, int4 acc) {
-  const int bw[8] = {b.s0, b.s1, b.s2, b.s3, b.s4, b.s5, b.s6, b.s7};
-  int c[4] = {acc.x, acc.y, acc.z, acc.w};
-  const int a0[4] = {(int)(char)(a.x & 0xFF), (int)(char)(a.y & 0xFF), (int)(char)(a.z & 0xFF), (int)(char)(a.w & 0xFF)};
-  const int a1[4] = {(int)(char)((a.x >> 8) & 0xFF), (int)(char)((a.y >> 8) & 0xFF), (int)(char)((a.z >> 8) & 0xFF),
-                     (int)(char)((a.w >> 8) & 0xFF)};
-#pragma unroll
-  for (int p = 0; p < 16; ++p) {  // (values 2p, 2p + 1: lane p's low and high byte)
-    const int b0 = (int)(char)(bw[(2 * p) >> 2] >> (8 * ((2 * p) & 3)));
-    const int b1 = (int)(char)(bw[(2 * p + 1) >> 2] >> (8 * ((2 * p + 1) & 3)));
-#pragma unroll
-    for (int r = 0; r < 4; ++r) c[r] += intel_sub_group_shuffle(a0[r], p) * b0 + intel_sub_group_shuffle(a1[r], p) * b1;
-  }
-  return (int4)(c[0], c[1], c[2], c[3]);
-}
-inline int4 ax_u8(ushort4 a, int8 b, int4 acc) {
-  const int bw[8] = {b.s0, b.s1, b.s2, b.s3, b.s4, b.s5, b.s6, b.s7};
-  int c[4] = {acc.x, acc.y, acc.z, acc.w};
-  const int a0[4] = {a.x & 0xFF, a.y & 0xFF, a.z & 0xFF, a.w & 0xFF};
-  const int a1[4] = {(a.x >> 8) & 0xFF, (a.y >> 8) & 0xFF, (a.z >> 8) & 0xFF, (a.w >> 8) & 0xFF};
-#pragma unroll
-  for (int p = 0; p < 16; ++p) {
-    const int b0 = (int)(char)(bw[(2 * p) >> 2] >> (8 * ((2 * p) & 3)));
-    const int b1 = (int)(char)(bw[(2 * p + 1) >> 2] >> (8 * ((2 * p + 1) & 3)));
-#pragma unroll
-    for (int r = 0; r < 4; ++r) c[r] += intel_sub_group_shuffle(a0[r], p) * b0 + intel_sub_group_shuffle(a1[r], p) * b1;
-  }
-  return (int4)(c[0], c[1], c[2], c[3]);
-}
-#else
-#define ax_i8(a, b, acc) intel_sub_group_i8_i8_matrix_mad_k32((a), (b), (acc))
-#define ax_u8(a, b, acc) intel_sub_group_u8_i8_matrix_mad_k32((a), (b), (acc))
-#endif
+// (one DPAS 4 x 16 x 32, int8 / u8 x int8, and its emulation with -DATTN_XMX_EMU: tile.h.cl's tile_i8_r4 /
+//  tile_u8_r4, kernels/gemm/tile.h.cl, put in front of this file)
 
 // q as the scores' A operand, once per work-item: qa[kb] row r = head r's dims 32 kb + 2 lane, + 1 (from qw[r][kb / 2],
 // whose lane w holds dims 64 c + 4w .. 4w + 3); rows past HS zero
@@ -79,7 +42,7 @@ inline int4 ax_u8(ushort4 a, int8 b, int4 acc) {
         const int w = (kb & 1) * 8 + ww;                                                \
         k8_[ww] = KW_EXPR;                                                              \
       }                                                                                 \
-      acc_ = ax_i8(qa[kb], as_int8((uint8)(k8_[0], k8_[1], k8_[2], k8_[3], k8_[4], k8_[5], k8_[6], k8_[7])), acc_); \
+      acc_ = tile_i8_r4(qa[kb], as_int8((uint8)(k8_[0], k8_[1], k8_[2], k8_[3], k8_[4], k8_[5], k8_[6], k8_[7])), acc_); \
     }                                                                                   \
     const float ks = ksc[sob];                                                          \
     const int ai_[4] = {acc_.x, acc_.y, acc_.z, acc_.w};                                \
@@ -104,7 +67,7 @@ inline int4 ax_u8(ushort4 a, int8 b, int4 acc) {
     }                                                                                   \
     _Pragma("unroll") for (int i = 0; i < DPL; ++i) {                                   \
       const uint4 v = vt[16 * (i) + lane];                                              \
-      const int4 a_ = ax_u8(pa_, as_int8((uint8)(v.x, v.y, v.z, v.w, 0u, 0u, 0u, 0u)), (int4)0); \
+      const int4 a_ = tile_u8_r4(pa_, as_int8((uint8)(v.x, v.y, v.z, v.w, 0u, 0u, 0u, 0u)), (int4)0); \
       const int ai_[4] = {a_.x, a_.y, a_.z, a_.w};                                      \
       _Pragma("unroll") for (int r = 0; r < HS; ++r) o[r][i] = fma((float)ai_[r], ps[r], o[r][i]); \
     }                                                                                   \

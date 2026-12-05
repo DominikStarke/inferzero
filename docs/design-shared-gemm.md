@@ -281,6 +281,14 @@ The shared building blocks are a kernel include, `zero/kernels/gemm/tile.h.cl`. 
 
 The tile sizes come from the same `GpuTraits` and planner (a `fused` shape class), so attention and DeltaNet get the same per-GPU tuning as the GEMMs. When the tile code gets faster, these kernels get it too. Their numbers still change only with their own kernel, so their KL stays the model's own.
 
+**Built so far (2026-12-05, Phase 2 item 5, slice 5).** `tile.h.cl` holds the pieces the kernels had each written for themselves, moved as they were:
+- the online softmax's step (`TILE_SM_STEP`, `TILE_EXP2`): `attn_q8`, `attn_split` and `attn_decode` through `SOFTMAX_TILE`, and `attn_ps` and `attn_dsplit`, which had copies;
+- P quantized to 8 bits and packed for DP4a (`tile_pack_p`, `tile_p_quant`, `tile_pv4`, `TILE_PDOT`): the same kernels;
+- the 8-row reductions and P's 8-row A operand (`tile_rmax8`, `tile_rsum8`, `tile_p_pair`): `attn_fx`;
+- the DPAS products, int8 / u8 at 4 and 8 rows and f16 at 16 and 8 lanes, with their emulation by shuffles, and f16's hi / lo split (`tile_i8_r4`, `tile_u8_r4`, `tile_i8_r8`, `tile_u8_r8`, `tile_f16_r8`, `tile_f16_sg8`, `tile_hi8` ... `TILE_MAD3`): `attn_q8` on XMX (`attn_x.cl`), `attn_fx`, `gdn_chunk_x` / `_x8`.
+
+It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in front of `attn_x.cl`, `attn_fx.cl` and `gdn_x.cl` (`zero/engine_setup.h` `kernel()`), with an include guard. Every form these kernels build compiles to the same GPU assembly as before (ocloc, mtl, bmg-g21 and arl-h; the two lines of the source's hash aside), so their results are bit for bit. Still to come: the tile loads (2D block loads), the register-tile accumulation shared with the GEMMs, and the tile sizes from the planner. Those change the kernels' code, so each is measured per family. `gdn_chunk` (f32, `ops_gdn.cl`) shares nothing with these yet.
+
 **DeltaNet in detail** (zero/engine_qwen.h `layer_gdn`). It has three parts that can go further.
 
 *1. Decode: 6-7 launches a layer today, against a floor of 3 (3.7).* Today, with `ARC_GDN_FUSE` on, a DeltaNet layer runs:

@@ -2354,10 +2354,12 @@ inline std::string read_file(const std::string& path) {
 // A kernel program kept in parts, files in a fixed order, that were one file once (ops.cl 3,516 lines, decode.cl
 // 2,047). A kernel of part k builds from parts 0..k: the text before it is what it was in the one file, so its code is
 // too, and a norm's or a GEMV's build no longer compiles the attention, encoder, Flash Next or MoE kernels after it.
+// (gemm/tile.h.cl, the shared tile functions, 2026-12-05: a part with no kernels, in front of the attention's)
 struct KernelParts {
-  static constexpr std::initializer_list<const char*> kOps = {"ops.cl", "ops_attn.cl", "ops_attn_g.cl", "ops_vit.cl",
-                                                              "ops_flashnext.cl", "ops_dflash.cl", "ops_gdn.cl",
-                                                              "ops_ds41.cl", "ops_inkling.cl"};
+  static constexpr std::initializer_list<const char*> kOps = {"ops.cl", "gemm/tile.h.cl", "ops_attn.cl",
+                                                              "ops_attn_g.cl", "ops_vit.cl", "ops_flashnext.cl",
+                                                              "ops_dflash.cl", "ops_gdn.cl", "ops_ds41.cl",
+                                                              "ops_inkling.cl"};
   static constexpr std::initializer_list<const char*> kDecode = {"decode.cl", "decode_moe.cl"};
   std::vector<std::string> prefix;              // prefix[k]: parts 0..k
   std::unordered_map<std::string, int> part_of;  // kernel name -> its part

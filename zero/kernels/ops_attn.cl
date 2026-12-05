@@ -353,20 +353,8 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 #define DPL (HD / 16)    // output dims per lane
 #define BLK_U (4 * HD)   // uints per 16-key block of K (and of V)
 
-// Packs P (lane = key, values 0..255) of a 16-key tile into 4 words held by every lane: word w = keys 4w..4w+3.
-inline uint4 pack_p(int q) {
-  uint x = (uint)(q & 0xFF) << (8 * (get_sub_group_local_id() & 3));
-  x |= intel_sub_group_shuffle_xor(x, 1);
-  x |= intel_sub_group_shuffle_xor(x, 2);
-  return (uint4)(intel_sub_group_shuffle(x, 0), intel_sub_group_shuffle(x, 4), intel_sub_group_shuffle(x, 8),
-                 intel_sub_group_shuffle(x, 12));
-}
-
-#ifdef PRECISE_EXP
-#define EXP2 exp2
-#else
-#define EXP2 native_exp2
-#endif
+// (P's packing, its quantization, the online softmax's step and exp2: the shared tile functions, kernels/gemm/tile.h.cl,
+//  the ops part in front of this one)
 // Scales: q [row][head][SB], K and V [cache block][SB][16 keys], SB scale blocks per row (-DSB): 1 = one per row
 // (Qwen), KC = one per 64-dim block (Gemma 4, whose V rows have a few large dims that a per-row scale would let
 // swamp the rest). The GEMM-like loops always go over the KC 64-dim chunks of a row.
@@ -428,33 +416,11 @@ inline uint4 pack_p(int q) {
   }
 #endif
 
-// Online-softmax step for one q head over a 16-key tile (lane = key). Scores are in the log2 domain (log2(e) is
-// folded into the q scales). The accumulators are rescaled only when the running max grows (a uniform branch).
-// Leaves pk = this key's weight relative to the running max and pb = exp2(tile max - running max) >= pk.
-#define SOFTMAX_TILE(r, sv, valid)                                                      \
-  {                                                                                     \
-    const float tm = sub_group_reduce_max(sv);                                          \
-    if (tm > mx[r]) {                                                                   \
-      const float corr = EXP2(mx[r] - tm);                                              \
-      lp[r] *= corr;                                                                    \
-      _Pragma("unroll") for (int i = 0; i < DPL; ++i) o[r][i] *= corr;                  \
-      mx[r] = tm;                                                                       \
-    }                                                                                   \
-    pk[r] = (valid) ? EXP2((sv) - mx[r]) : 0.0f;                                        \
-    lp[r] += pk[r];                                                                     \
-    pb[r] = EXP2(tm - mx[r]);                                                           \
-  }
+// Online-softmax step for q head r over a 16-key tile (lane = key): tile.h.cl's TILE_SM_STEP on head r's state.
+#define SOFTMAX_TILE(r, sv, valid) TILE_SM_STEP(mx[r], lp[r], o[r], DPL, pk[r], pb[r], sv, valid)
 
-// P is quantized to 0..255 (unsigned x signed DP4a) or, with -DP7, to 0..127 (signed DP4a).
-#ifdef P7
-#define PQMAX 127.0f
-#define PDOT(p, v) dot_4x8packed_ss_int(p, v)
-#define PDOT_ACC(p, v, a) dot_acc_sat_4x8packed_ss_int(p, v, a)
-#else
-#define PQMAX 255.0f
-#define PDOT(p, v) dot_4x8packed_us_int(p, v)
-#define PDOT_ACC(p, v, a) dot_acc_sat_4x8packed_us_int(p, v, a)
-#endif
+// P is quantized to 0..255 (unsigned x signed DP4a) or, with -DP7, to 0..127 (signed DP4a): tile.h.cl's TILE_PQMAX,
+// TILE_PDOT, TILE_PDOT_ACC.
 // o[r][i] += P . V[dim 16*i + lane] for the HS heads; vt points at the tile's V block ([HD dims][4 words]).
 // P * vscale(key, block) is quantized to 8 bits against the bound pb * max vscale of the tile and dotted with the
 // int8 V bytes (SageAttention-style block quantization of P); with SB = KC once per 64-dim block (dims 16*i..,
@@ -469,20 +435,20 @@ inline uint4 pack_p(int q) {
   {                                                                                     \
     float pmv = 0.0f;                                                                   \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) pmv = lane == r ? pb[r] * vmt : pmv; \
-    const float invv = pmv > 0.0f ? PQMAX / pmv : 0.0f;                                 \
+    const float invv = pmv > 0.0f ? TILE_PQMAX / pmv : 0.0f;                            \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) {                                    \
-      pw[r] = pack_p(convert_int_rte(pk[r] * vs * sub_group_broadcast(invv, r)));       \
-      ps[r] = sub_group_broadcast(pmv, r) * (1.0f / PQMAX);                             \
+      pw[r] = tile_pack_p(convert_int_rte(pk[r] * vs * sub_group_broadcast(invv, r)));  \
+      ps[r] = sub_group_broadcast(pmv, r) * (1.0f / TILE_PQMAX);                        \
     }                                                                                   \
   }
 #define PV_DIM(vt, i)                                                                   \
   {                                                                                     \
     const uint4 v = vt[16 * (i) + lane];                                                \
     int a[HS];                                                                          \
-    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = PDOT(pw[r].x, v.x);           \
-    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = PDOT_ACC(pw[r].y, v.y, a[r]); \
-    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = PDOT_ACC(pw[r].z, v.z, a[r]); \
-    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = PDOT_ACC(pw[r].w, v.w, a[r]); \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT(pw[r].x, v.x);      \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT_ACC(pw[r].y, v.y, a[r]); \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT_ACC(pw[r].z, v.z, a[r]); \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT_ACC(pw[r].w, v.w, a[r]); \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) o[r][i] = fma((float)a[r], ps[r], o[r][i]);\
   }
 #if SB == 1
@@ -794,17 +760,7 @@ __kernel void attn_ps(__global const char* qi, __global const float* qsc, __glob
         for (int j = 0; j < PNS; ++j) sc += as_float(sp[rg][j][x][lane]);
 #endif
         const float sv = valid ? sc : -INFINITY;
-        const float tm = sub_group_reduce_max(sv);
-        if (tm > mx[x]) {
-          const float corr = EXP2(mx[x] - tm);
-          lp[x] *= corr;
-#pragma unroll
-          for (int i = 0; i < 4 * PCS; ++i) o[x][i] *= corr;
-          mx[x] = tm;
-        }
-        pk[x] = valid ? EXP2(sv - mx[x]) : 0.0f;
-        lp[x] += pk[x];
-        pb[x] = EXP2(tm - mx[x]);
+        TILE_SM_STEP(mx[x], lp[x], o[x], 4 * PCS, pk[x], pb[x], sv, valid)
       }
     }
     // P * V for this sub-group's dims; P quantized against each token's bound as in PV_PACK
@@ -825,21 +781,15 @@ __kernel void attn_ps(__global const char* qi, __global const float* qsc, __glob
         for (int x = 0; x < PRH; ++x) {
           const int t = x / PHG;
           const float pm = pb[x] * vmt[t];
-          pw[x] = pack_p(convert_int_rte(pk[x] * vst[t] * (pm > 0.0f ? PQMAX / pm : 0.0f)));
-          pq[x] = pm * (1.0f / PQMAX);
+          pw[x] = tile_p_quant(pk[x], vst[t], pm);
+          pq[x] = pm * (1.0f / TILE_PQMAX);
         }
       }
 #pragma unroll
       for (int ii = 0; ii < 4; ++ii) {
         const uint4 v = Vt[16 * (4 * c + ii) + lane];
 #pragma unroll
-        for (int x = 0; x < PRH; ++x) {
-          int a = PDOT(pw[x].x, v.x);
-          a += PDOT(pw[x].y, v.y);
-          a += PDOT(pw[x].z, v.z);
-          a += PDOT(pw[x].w, v.w);
-          o[x][4 * cc + ii] = fma((float)a, pq[x], o[x][4 * cc + ii]);
-        }
+        for (int x = 0; x < PRH; ++x) o[x][4 * cc + ii] = fma((float)tile_pv4(pw[x], v), pq[x], o[x][4 * cc + ii]);
       }
     }
   }
@@ -1139,17 +1089,7 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
 #pragma unroll
         for (int j = 0; j < NSUB; ++j) sv += spb[(j * RH + x) * SG + lane];
         sv = valid ? sv : -INFINITY;
-        const float tm = sub_group_reduce_max(sv);
-        if (tm > mx[x]) {
-          const float corr = EXP2(mx[x] - tm);
-          lp[x] *= corr;
-#pragma unroll
-          for (int i = 0; i < 4 * CPS; ++i) o[x][i] *= corr;
-          mx[x] = tm;
-        }
-        pk[x] = valid ? EXP2(sv - mx[x]) : 0.0f;
-        lp[x] += pk[x];
-        pb[x] = EXP2(tm - mx[x]);
+        TILE_SM_STEP(mx[x], lp[x], o[x], 4 * CPS, pk[x], pb[x], sv, valid)
       }
     }
     // P * V for this sub-group's dims (P re-quantized per 64-dim block with SB > 1, as PV_PACK); keys outside every
@@ -1172,8 +1112,8 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
           const int m = x / HG, pos = pos0 + m, lo = max(s0, win > 0 ? pos - win + 1 : 0), hi = min(s1, pos);
           const float vs = m < M_valid && key >= lo && key <= hi ? vraw : 0.0f, vmt = sub_group_reduce_max(vs);
           const float pm = pb[x] * vmt;
-          pw[x] = pack_p(convert_int_rte(pk[x] * vs * (pm > 0.0f ? PQMAX / pm : 0.0f)));
-          pq[x] = pm * (1.0f / PQMAX);
+          pw[x] = tile_p_quant(pk[x], vs, pm);
+          pq[x] = pm * (1.0f / TILE_PQMAX);
         }
 #else
         const bool used = key >= lo_all && key <= hi_all;  // the bound covers only keys some row sees
@@ -1181,8 +1121,8 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
 #pragma unroll
         for (int x = 0; x < RH; ++x) {
           const float pm = pb[x] * vmt;
-          pw[x] = pack_p(convert_int_rte(pk[x] * vs * (pm > 0.0f ? PQMAX / pm : 0.0f)));
-          pq[x] = pm * (1.0f / PQMAX);
+          pw[x] = tile_p_quant(pk[x], vs, pm);
+          pq[x] = pm * (1.0f / TILE_PQMAX);
         }
 #endif
       }
@@ -1190,13 +1130,7 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
       for (int ii = 0; ii < 4; ++ii) {
         const uint4 v = vt[64 * c + 16 * ii + lane];
 #pragma unroll
-        for (int x = 0; x < RH; ++x) {
-          int a = PDOT(pw[x].x, v.x);
-          a += PDOT(pw[x].y, v.y);
-          a += PDOT(pw[x].z, v.z);
-          a += PDOT(pw[x].w, v.w);
-          o[x][4 * cc + ii] = fma((float)a, pq[x], o[x][4 * cc + ii]);
-        }
+        for (int x = 0; x < RH; ++x) o[x][4 * cc + ii] = fma((float)tile_pv4(pw[x], v), pq[x], o[x][4 * cc + ii]);
       }
     }
   }

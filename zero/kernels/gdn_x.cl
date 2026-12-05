@@ -17,33 +17,10 @@
 // lo*hi: f16 alone (11 bits) is too coarse for v - S k, a difference of close values. DPAS is cheap here (~170 per
 // sub-group and chunk); the vector work (A, P, T, the splits) is the rest.
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
-#ifdef GDN_XMX_EMU
-// one DPAS 8 x 16 x 16 (as gemm_x16.cl's X16_EMU): a: lane l = A[r][l] in component r; b: lane n = column n, its 16
-// values as 8 half pairs (k = 2i low, 2i + 1 high); result: component r = row r, lane = column
-inline float8 gx_mad(short8 a, int8 b, float8 acc) {
-  const int bw[8] = {b.s0, b.s1, b.s2, b.s3, b.s4, b.s5, b.s6, b.s7};
-  float c[8] = {acc.s0, acc.s1, acc.s2, acc.s3, acc.s4, acc.s5, acc.s6, acc.s7};
-  const uint ar[8] = {as_ushort(a.s0), as_ushort(a.s1), as_ushort(a.s2), as_ushort(a.s3),
-                      as_ushort(a.s4), as_ushort(a.s5), as_ushort(a.s6), as_ushort(a.s7)};
-#pragma unroll
-  for (int k = 0; k < 16; ++k) {
-    const half2 bh = as_half2(bw[k >> 1]);
-    const float bk = (k & 1) ? (float)bh.s1 : (float)bh.s0;
-#pragma unroll
-    for (int r = 0; r < 8; ++r) c[r] = fma((float)as_half((ushort)intel_sub_group_shuffle(ar[r], k)), bk, c[r]);
-  }
-  return (float8)(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
-}
-#else
-#define gx_mad(a, b, acc) intel_sub_group_f16_f16_matrix_mad_k16((a), (b), (acc))
-#endif
-// x = hi + lo in f16 (A operands: 8 values a lane; B operands: 16 values a lane as 8 pairs)
-inline short8 gx_hi8(float8 x) { return as_short8(convert_half8_rte(x)); }
-inline short8 gx_lo8(float8 x) { return as_short8(convert_half8_rte(x - convert_float8(convert_half8_rte(x)))); }
-inline int8 gx_hi16(float16 x) { return as_int8(convert_half16_rte(x)); }
-inline int8 gx_lo16(float16 x) { return as_int8(convert_half16_rte(x - convert_float16(convert_half16_rte(x)))); }
+// (one DPAS 8 x 16 x 16 and its emulation with -DGDN_XMX_EMU, the f16 hi / lo split: tile.h.cl's tile_f16_r8,
+//  tile_hi8 / tile_lo8 / tile_hi16 / tile_lo16 and TILE_MAD3; kernels/gemm/tile.h.cl, put in front of this file)
 // acc += a b with both split: hi*hi + hi*lo + lo*hi
-#define GX_MAD3(acc, ah, al, bh, bl) acc = gx_mad((al), (bh), gx_mad((ah), (bl), gx_mad((ah), (bh), (acc))))
+#define GX_MAD3(acc, ah, al, bh, bl) TILE_MAD3(tile_f16_r8, acc, ah, al, bh, bl)
 // Operand scales, powers of two (exact, undone on the f32 sums): k (unit rows, elements ~0.09), q (also / sqrt(128),
 // ~0.008), P (~0.05) and the deltas are scaled into f16's normal range before the hi / lo split, so the low halves are
 // not subnormal (~4e-6 for q: a DPAS that flushes f16 subnormals would drop them, leaving ~11 bits)
@@ -161,7 +138,7 @@ __kernel void gdn_chunk_x(__global const float* x, int C, __global const float* 
     float8 pk[2] = {(float8)0.0f, (float8)0.0f}, pq[2] = {(float8)0.0f, (float8)0.0f};
 #pragma unroll
     for (int kb = 0; kb < 8; ++kb) {
-      const short8 sh = gx_hi8(st[kb]), sl = gx_lo8(st[kb]);
+      const short8 sh = tile_hi8(st[kb]), sl = tile_lo8(st[kb]);
 #pragma unroll
       for (int ib = 0; ib < 2; ++ib) {
         const int i = 16 * ib + ln;
@@ -186,11 +163,11 @@ __kernel void gdn_chunk_x(__global const float* x, int C, __global const float* 
     }
 #pragma unroll
     for (int lb = 0; lb < 2; ++lb) {
-      const short8 eh = gx_hi8(et[lb]), el = gx_lo8(et[lb]);
+      const short8 eh = tile_hi8(et[lb]), el = tile_lo8(et[lb]);
 #pragma unroll
       for (int ib = 0; ib < 2; ++ib) {
         const float16 tr = vload16(0, &T[16 * ib + ln][16 * lb]);
-        GX_MAD3(dt[ib], eh, el, gx_hi16(tr), gx_lo16(tr));
+        GX_MAD3(dt[ib], eh, el, tile_hi16(tr), tile_lo16(tr));
       }
     }
 #pragma unroll
@@ -200,11 +177,11 @@ __kernel void gdn_chunk_x(__global const float* x, int C, __global const float* 
 #pragma unroll
     for (int lb = 0; lb < 2; ++lb) {
       const float8 ds = dt[lb] * GX_ES;
-      const short8 dh = gx_hi8(ds), dl = gx_lo8(ds);
+      const short8 dh = tile_hi8(ds), dl = tile_lo8(ds);
 #pragma unroll
       for (int ib = 0; ib < 2; ++ib) {
         const float16 pr = vload16(0, &P[16 * ib + ln][16 * lb]) * GX_PS;
-        GX_MAD3(o2[ib], dh, dl, gx_hi16(pr), gx_lo16(pr));
+        GX_MAD3(o2[ib], dh, dl, tile_hi16(pr), tile_lo16(pr));
       }
     }
 #pragma unroll
@@ -220,8 +197,8 @@ __kernel void gdn_chunk_x(__global const float* x, int C, __global const float* 
     for (int lb = 0; lb < 2; ++lb) {
       const int l = 16 * lb + ln;
       const float8 dd = dt[lb] * (l < n ? exp(lgn - lg[l]) * GX_ES : 0.0f);
-      ddh[lb] = gx_hi8(dd);
-      ddl[lb] = gx_lo8(dd);
+      ddh[lb] = tile_hi8(dd);
+      ddl[lb] = tile_lo8(dd);
     }
 #pragma unroll
     for (int kb = 0; kb < 8; ++kb) {
@@ -253,27 +230,8 @@ __kernel void gdn_chunk_x(__global const float* x, int C, __global const float* 
 // of 16 sub-groups of 8 per v-head (128 work-items); sub-group g holds state rows 8g..8g+7 as 16 accumulators of 8 key
 // dims. An A operand of 16 values comes from two such accumulators (lane l < 4: values 2l, 2l + 1 of the first,
 // l >= 4: of the second, through shuffles). The same products and splits as gdn_chunk_x; 4 token blocks of 8.
-#ifdef GDN_XMX_EMU
-inline float8 gx8_mad(int8 a, int8 b, float8 acc) {  // (as gemm_x16.cl's X16_EMU with X16_SG8)
-  const int bw[8] = {b.s0, b.s1, b.s2, b.s3, b.s4, b.s5, b.s6, b.s7};
-  float c[8] = {acc.s0, acc.s1, acc.s2, acc.s3, acc.s4, acc.s5, acc.s6, acc.s7};
-  const uint ar[8] = {(uint)a.s0, (uint)a.s1, (uint)a.s2, (uint)a.s3, (uint)a.s4, (uint)a.s5, (uint)a.s6, (uint)a.s7};
-#pragma unroll
-  for (int k = 0; k < 16; ++k) {
-    const half2 bh = as_half2(bw[k >> 1]);
-    const float bk = (k & 1) ? (float)bh.s1 : (float)bh.s0;
-#pragma unroll
-    for (int r = 0; r < 8; ++r) {
-      const half2 ah = as_half2(intel_sub_group_shuffle(ar[r], k >> 1));
-      c[r] = fma((k & 1) ? (float)ah.s1 : (float)ah.s0, bk, c[r]);
-    }
-  }
-  return (float8)(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
-}
-#else
-#define gx8_mad(a, b, acc) intel_sub_group_f16_f16_matrix_mad_k16((a), (b), (acc))
-#endif
-#define GX8_MAD3(acc, ah, al, bh, bl) acc = gx8_mad((al), (bh), gx8_mad((ah), (bl), gx8_mad((ah), (bh), (acc))))
+// (the DPAS and its emulation: tile.h.cl's tile_f16_sg8)
+#define GX8_MAD3(acc, ah, al, bh, bl) TILE_MAD3(tile_f16_sg8, acc, ah, al, bh, bl)
 // two half8 (values 2l and 2l + 1 of each row) as the int8 A operand
 inline int8 gx8_pair(half8 a, half8 b) {
   return (int8)(as_int((half2)(a.s0, b.s0)), as_int((half2)(a.s1, b.s1)), as_int((half2)(a.s2, b.s2)),
@@ -432,7 +390,7 @@ __kernel void gdn_chunk_x8(__global const float* x, int C, __global const float*
 #pragma unroll
       for (int ib = 0; ib < 4; ++ib) {
         const float16 tr = vload16(0, &T[8 * ib + ln][16 * lb]);
-        GX8_MAD3(dt[ib], eh, el, gx_hi16(tr), gx_lo16(tr));
+        GX8_MAD3(dt[ib], eh, el, tile_hi16(tr), tile_lo16(tr));
       }
     }
 #pragma unroll
@@ -444,7 +402,7 @@ __kernel void gdn_chunk_x8(__global const float* x, int C, __global const float*
 #pragma unroll
       for (int ib = 0; ib < 4; ++ib) {
         const float16 pr = vload16(0, &P[8 * ib + ln][16 * lb]) * GX_PS;
-        GX8_MAD3(o2[ib], dh, dl, gx_hi16(pr), gx_lo16(pr));
+        GX8_MAD3(o2[ib], dh, dl, tile_hi16(pr), tile_lo16(pr));
       }
     }
 #pragma unroll

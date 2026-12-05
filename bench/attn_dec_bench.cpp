@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
   const int cap = (P + 1 + 255) / 256 * 256, nbc = cap / 16;
   ClRt cl;
   if (!cl.init()) return 1;
-  const std::string src = getenv("ATT_FILE") ? read_file(getenv("ATT_FILE")) : read_file("zero/kernels/ops.cl") + read_file("zero/kernels/ops_attn.cl");
+  const std::string src = getenv("ATT_FILE") ? read_file(getenv("ATT_FILE")) : read_file("zero/kernels/ops.cl") + read_file("zero/kernels/gemm/tile.h.cl") + read_file("zero/kernels/ops_attn.cl");
   // (ATT_GRF128: the default register file, twice the threads per EU)
   const std::string base = std::string("-cl-std=CL3.0 -cl-mad-enable ") +
                            (getenv("ATT_GRF128") ? "" : "-cl-intel-256-GRF-per-thread ") + "-DHD=" + std::to_string(hd) +
