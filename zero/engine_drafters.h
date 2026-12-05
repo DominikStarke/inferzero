@@ -827,14 +827,10 @@
       if (!cd.empty()) {
         dfl_used_ = false;
         copy_used_ = true;
-        // A split with copy drafting has no MTP drafter to consume these synchronized rows later.
-        if (mtp_block_ && !tp_on()) mtp_sync_rows(tok);
+        if (mtp_block_) mtp_sync_rows(tok);  // (the block's KV rows of the pending tokens and `tok`, as its drafts would)
         return cd;
       }
     }
-    // On a split, copy drafting is the only drafter enabled here. In particular, do not fall through to ordinary
-    // MTP (or DFlash) when the context has no reusable continuation.
-    if (tp_on() && opt.copy_draft) return {};
     dfl_used_ = dfl_ && (!mtp_block_ || dfl_pick());
     if (dfl_used_) {
       if (mtp_block_) mtp_sync_rows(tok);
@@ -937,11 +933,6 @@
     if (hp.hc && hp.ple_layer >= 0 && accepted < nd) hc_rollback(accepted + 1);
     else if (hp.qsa_own && accepted < nd) qsa_rollback(accepted + 1);
     if (accepted < nd) pos -= nd - accepted;
-    if (tp_on() && opt.copy_draft) {
-      // A split's copied drafts have no MTP continuation state to save or restore.
-      last_drafts_.clear();
-      return;
-    }
     if (!has_mtp) {
       last_drafts_.clear();
       return;
