@@ -2,6 +2,25 @@
 
 ## 2026-12-04 (unreleased)
 
+- **`gpu_sweep` has an attention kit for owners' cards: `-Phases A -AttnKit`.** Phase A's full grid takes hours. The kit
+  tries a short list of `ARC_ATTN_PLAN` values chosen for the GPU's kind, read from runz's start line:
+  - the B-series, Lunar Lake and Panther Lake get `attn_fx`'s prefetch, register and tile values, and `q8x`;
+  - Alchemist gets `attn_q8`'s `hs`, `tpw` and two split-prompt forms;
+  - the Max gets `attn_fx`'s values;
+  - Qwen4 gets `gq` in its precise mode and `hs` / `tpw` in its fast mode;
+  - Meteor Lake and the 140T get no values: only the attention's share of the prompt, and the GDN epi.
+
+  How it measures:
+  - Each value's logits are hashed once at 4K.
+  - Each value runs as defaults, it, it, defaults on a 16K prompt. It goes on to 32K only when both pairs beat the
+    drift.
+  - It prints the attention's share of the prompt at 16K and 32K for each model.
+  - It measures `ARC_GDN_CONV_EPI=1` on generation after a 4K prompt, the same way.
+  - A context that does not fit the card is skipped with a line.
+  - The expected time is printed at the start.
+
+  `-Model` or `-MoeModel` alone runs only that model's part. `bench/gpu_sweep.sh` has the same (`--attn-kit`).
+
 - **Fix: `ARC_ATTN_PLAN` work-groups too large for the driver no longer end the run.** On the laptop, the 27B with
   `ARC_ATTN_PLAN=tpw=32` asked `attn_q8` for 1,024 work-items; the driver refused that at the first launch, and
   runz stopped (exit 5). Two changes:

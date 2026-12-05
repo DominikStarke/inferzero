@@ -241,6 +241,44 @@ One command measures every switch on any Intel GPU. It can be stopped and run ag
 
 It prints the expected time once the defaults are measured: each candidate costs about two runs of the defaults.
 
+**The attention kit (`-Phases A -AttnKit`, sh `--phases A --attn-kit`).** A short list per GPU kind instead of the
+grid, measured where the attention's share of the prompt is large. Run it with the dense model, the MoE model or both:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File bench\gpu_sweep.ps1 -Model <Qwen3.8 27B> -MoeModel <35B-A3B or Qwen4> -Phases A -AttnKit
+```
+
+```bash
+bash bench/gpu_sweep.sh --model <Qwen3.8 27B> --moe-model <35B-A3B or Qwen4> --phases A --attn-kit
+```
+
+The GPU kind comes from runz's start line (its PCI id, read by the rules of `zero/gemm/kind.h`). The candidates:
+
+| GPU kind | the prompt's route | candidates |
+|---|---|---|
+| B-series (B580, B60, B70), Lunar Lake (140V), Panther Lake (B390) | `attn_fx` | `pfd=2`, `pfd=3`, `qre=1`, `grf=128`, `pf=0`, `nt=32,nh=1`, `nt=8,nh=4` (8 q heads a kv head), `q8x` (other logits by design: a KL check first) |
+| Alchemist (A770, A750) | `attn_q8` | `hs` (each divisor), `tpw=8`, the two `attn_ps` forms of 512 work-items with the most rows a sub-group |
+| Data Center GPU Max | `attn_fx` | `grf=256`, `pfd=2`, `pfd=3`, `qre=1`, `nt=32,nh=1` |
+| any of the above, Qwen4's precise mode | `attn_fa` | the `gq` values dividing 8 but the default (default 4: 1, 2, 8; default 2: 1, 4) |
+| any of the above, Qwen4's fast mode | `attn_q8` | `hs`, `tpw` |
+| Meteor Lake, Arrow Lake (the 140T) | | none: the shares and the GDN epi only |
+
+A value equal to the default is left out, and so are the decode split's keys.
+
+The steps:
+1. Each candidate's logits once at 4K (the prompt's last position and 8 tokens, hashed).
+2. At 16K, each candidate as defaults, it, it, defaults (the prompt only: `--bench-pp 16384 --n 16 --prof`, two
+   passes, the first timed). It "wins" when both pairs' gains beat the drift between the two default runs, and at
+   least 0.5 %.
+3. At 32K the same, only for the winners.
+4. Per model, the attention kernels' share of the profiled prompt pass at 16K and 32K, from the defaults' runs (two
+   default runs where no candidate runs there).
+5. Per DeltaNet model, `ARC_GDN_CONV_EPI=1` as defaults, it, it, defaults: tg128 after a 4K prompt, and its 4K logits,
+   which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`.
+
+Every run has `--must-fit`. A context that does not fit the GPU is skipped with a line, and the kit goes on. It prints
+the expected time once the models are probed, and goes on where it stopped when run again.
+
 **Measured on Xe-LPG, 2026-12-05: the defaults kept** (the laptop, Core Ultra 5 125H).
 
 How it was measured:
