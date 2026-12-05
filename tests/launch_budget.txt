@@ -15,7 +15,10 @@
 # (-HostRuns 3), the least disturbed run. The rows re-measured that way on main 94b165ef the same day (main's own 27B
 # had been over 1.5x its old row, the higher of two runs, so the check failed merges at random). The laptop's
 # spread is large: three runs of one model differed up to 2.5x (the 4B 1,440 / 3,570 / 2,700).
-Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	7119680	3740218176	1440
+# The 4B's row since 2026-12-05 evening: 1,440 had been one quiet run; three later budget runs' lowest-of-three were
+# 1,640, 1,860 and 2,460 (the last over 1.5x 1,440), so the middle one, 1,860. A build on the laptop during a run
+# raises host times: none while measuring.
+Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	7119680	3740218176	1860
 Qwen3.5-9B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) Graphics 0x7d55	426	161	538	-	2 3 1 8 7	9081344	4945033728	1810
 Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf	Intel(R) Arc(TM) Graphics 0x7d55	837	321	1522	-	2 3 1 8 7	22700544	17458740864	4010
 Qwen3.6-35B-A3B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	632	241	1232	-	2 3 1 4 6 8 7	4492544	1989357824	2200

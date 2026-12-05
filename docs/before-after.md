@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, Phase 2 item 4, first part: replay's step event, the bounce buffer's free, the probe**
+  (`zero/replay.h`, `zero/clrt.h`). The laptop (125H, driver 32.0.101.9175), Qwen4-35B-A3B UD-IQ4_XS,
+  `--bench-pp 4096 --n 128`, replay forced (`ARC_REPLAY=1 ARC_REPLAY_FORCE=1`) where on; the laptop is not a B-series
+  card, so its default is replay off and does not change:
+
+  | Run | Median step | From a wait's end to the GPU's next work | Steps recorded |
+  |---|---|---|---|
+  | replay off | 81.7 ms | 83.5 us a wait | - |
+  | replay before (a list's event each segment, the second step recording again) | 88.9 ms | - | 44 segments in step 2 for "memory freed" |
+  | replay, one event a step | 86.7-90.9 ms | 187.6-241.2 us | 10 new shapes in step 2, memory freed 0 |
+
+  - Where replay loses: after each host wait (Qwen4's MoE routing reads, about 40 a step) the GPU stays idle until
+    the whole segment is noted, updated and appended, 188-241 us a wait against 84-134 us without replay, where the
+    GPU starts on the first kernel. Sending a segment's first launch at once as a list of its own (tried, not in this
+    change) brought the step to 83.2 ms and the gap to 97 us, but changed Qwen4's logits on its split-token path
+    (greedy "5 0 0 0"; `ARC_XSPLIT=0` right): to be understood before it comes back.
+  - The probe a step, replay on (one event a step): 81-117 us in 10-13 update calls (92-95 arguments), 614-643 us
+    appending 41-42 lists, 57-73 us noting about 920 launches. The arguments updated, by kernel (`ARC_REPLAY_WHY=2`):
+    the position in attn_fa, attn_prep and the QSA kernels (about 71 a step), the MoE kernels' weight bases and
+    tables (about 20).
+  - Answers: golden base and short, every model (4B, 9B, 27B, 35B, Inkling, Qwen4), equal to the baselines with
+    replay off and forced on (one event a step); Qwen4 also with `ARC_REPLAY_EV=seg`.
+  - Memory: 16 events a GPU for the steps.
+  - The B-series' gain is what the owners measure: the iGPU's flushes are cheap.
+
 - **2026-12-05, replay off by default for the qwen4exp family (Qwen4-35B-A3B, Flash Next) on the B-series**
   (`zero/xe2/engine_xe2.h` `xe2_replay_default`: `!hp.hc`). `ARC_REPLAY=1` still turns it on. Users' cards on release
   2026.12.05.01, Qwen4 `--bench-pp 4096 --n 256`, two runs each (tok/s, median step), before = replay on by default:

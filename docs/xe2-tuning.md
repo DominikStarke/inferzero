@@ -1327,8 +1327,10 @@ user's log could not show whether it ran).
 | `ARC_COPY_DRAFT=1` | copy drafting without `--copy-draft`: drafts copied from an earlier place in the context where the last tokens appear (`zero/engine_drafters.h`) |
 | `ARC_COPY_NGRAM=n` / `ARC_COPY_MIN=m` | copy drafting's match length: the last n tokens (default 8) down to m (default 4) |
 | `ARC_QSA_ALWAYS=1` | QSA's sparse attention even where every row sees all its blocks (a test of the sparse path) |
-| `ARC_REPLAY_WHY=1` | replay: a line for each step that does not match its recording, naming the step, the segment, the launch and what differed (the kernel launched against the one recorded, more or fewer launches or segments) (`zero/replay.h`) |
-| `ARC_DBG_PLE=file` | Flash Next: the last row's key, value, streams and gated values written to a file, to compare with `tools/ref_forward REF_DBG_PLE` |
+| `ARC_REPLAY_WHY=1` | replay: a line for each step that does not match its recording, naming the step, the segment, the launch and what differed (the kernel launched against the one recorded, more or fewer launches or segments), and the caller (file and line) of any GPU memory freed after the first step (`zero/replay.h`) |
+| `ARC_REPLAY_WHY=2` | as `=1`, and at exit the arguments the updates changed, by kernel and argument index, the most updated first |
+| `ARC_REPLAY_EV=seg` | replay: every segment's list signals an event of its own, as before 2026-12-05, instead of one event a step after its last segment (the default, `step`); for measuring the two against each other |
+| `ARC_REPLAY_PROBE=1` | replay: at exit, the host's time a step in replay's own calls: the update calls, the lists' appends, noting the launches, and the waits for a list's or a step's run; with replay on or off, the time from a host wait's end to the GPU's next work (the GPU idle) || `ARC_DBG_PLE=file` | Flash Next: the last row's key, value, streams and gated values written to a file, to compare with `tools/ref_forward REF_DBG_PLE` |
 | `ARC_TEST_DRIVER=x.y.z.w` | the driver-version warning checked as if the driver were that one (a test of the warning) |
 | `ARC_DS_LM=n` | DeepSeek-V4.1: the layer-major segment's length (0: the default) |
 | `ARC_HCF_NB=1/2/4` | Flash Next's f32 HC GEMM: output columns a work-item; bit-identical at any value |

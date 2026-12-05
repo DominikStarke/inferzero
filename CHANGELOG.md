@@ -2,6 +2,22 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Replay: fewer re-recordings and flushes, and tools to measure it (Phase 2, item 4, first part).** Replay is on
+  by default for B-series cards (not Qwen4 or Flash Next). The logits are bit for bit the same with replay off and on.
+  - **No re-recording in the second step.** The bounce buffer for reads and writes grew during the first generation
+    step. Its free made every recorded list record again in the second step: Qwen4's "memory freed since its
+    recording" on a Pro B50. It is never a kernel argument, so its free no longer counts.
+  - **One event a step.** Each segment's list used to signal a host-visible event of its own, about 45 a step on
+    Qwen4. Now one event follows the step's last segment, and a list is known to be over when its step is.
+    `ARC_REPLAY_EV=seg` brings back the old way, to measure the two against each other.
+  - **Measuring:**
+    - `ARC_REPLAY_PROBE=1` prints the host's time a step in replay's calls (updates, appends, noting the launches,
+      waits). With replay on or off, it also prints the time from a host wait's end to the GPU's next work.
+    - The exit line counts the arguments updated a step and the update calls a step.
+    - `ARC_REPLAY_WHY=1` names the caller of a GPU free after the first step. `ARC_REPLAY_WHY=2` lists the updated
+      arguments by kernel.
+  - `tests/test_launch_budget.ps1 -Models` takes a bare file name and finds it in the Hugging Face cache.
+
 - **Replay is off by default for Qwen4 and Flash Next on B-series cards.** On release 2026.12.05.01, Qwen4's
   generation replayed with nothing falling back but ran slower than `ARC_REPLAY=0`: -3.5 % and -0.6 % on two Pro B60s,
   -5 % on a Pro B50 (#121, #131, #124). Replay stays the default only where it is not slower, so these two models

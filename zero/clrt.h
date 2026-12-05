@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <source_location>
 #include <stdexcept>
 #include <fstream>
 #include <mutex>
@@ -276,11 +277,58 @@ inline ze_context_handle_t C() { return ctx_of(D()); }
 // and the process ended, 0xC0000005 in ze_intel_gpu64.dll (2026-11-04, and three times on 2026-11-10 at the start of a
 // meeting's transcription: Qwen3-ASR's encoder grows its buffers after the server's 1-s warm-up clip)
 inline std::atomic<uint32_t> mem_gen{1};
-inline ze_result_t mem_free(ze_context_handle_t c, void* p) {
+// (ARC_REPLAY_WHY=1: a free after the first replayed step is named by its caller's file and line, since it makes every
+//  list recorded before it record again ("memory freed since its recording"); rp_steps: steps begun, zero/replay.h)
+inline std::atomic<uint64_t> rp_steps{0};
+// (ARC_REPLAY_PROBE=1, Phase 2 item 4: the host's time from a wait's end (the GPU idle) to the next work it gives the
+//  GPU, a kernel on the immediate list or a replayed list; with or without replay, so the two compare. The GPU is idle
+//  for that long after each of a step's waits (Qwen4's MoE routing reads: about 40 a step on a streamed model))
+inline bool probe_env() {
+  static const bool on = getenv("ARC_REPLAY_PROBE") && atoi(getenv("ARC_REPLAY_PROBE")) != 0;
+  return on;
+}
+inline thread_local bool idle_pending = false;
+inline thread_local std::chrono::steady_clock::time_point idle_t0{};
+inline std::atomic<uint64_t> idle_ns{0}, idle_n{0};
+inline void idle_from_wait() {
+  if (!probe_env()) return;
+  static std::once_flag f;  // (the line at exit, with replay on or off)
+  std::call_once(f, [] {
+    std::atexit([] {
+      const uint64_t n = idle_n.load(), ns = idle_ns.load();
+      zlog::eprintf("inferzero: ARC_REPLAY_PROBE: %llu host waits followed by work (the prompt's too); from a wait's end "
+                    "to the GPU's next work %.1f us a wait, %.1f ms in all\n", (unsigned long long)n,
+                    n ? (double)ns / 1000.0 / (double)n : 0.0, (double)ns / 1e6);
+    });
+  });
+  idle_t0 = std::chrono::steady_clock::now();
+  idle_pending = true;
+}
+inline void idle_to_work() {
+  if (!idle_pending) return;
+  idle_pending = false;
+  idle_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_t0).count();
+  ++idle_n;
+}
+inline void mem_free_say(const std::source_location& at, size_t n) {
+  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
+  const uint64_t s = rp_steps.load(std::memory_order_relaxed);
+  if (on && s) {
+    const char* f = at.file_name();
+    for (const char* q = f; *q; ++q) if (*q == '/' || *q == '\\') f = q + 1;
+    zlog::eprintf("inferzero: ARC_REPLAY_WHY: memory freed after step %llu: %s:%u (%zu bytes)\n", (unsigned long long)s, f,
+                  (unsigned)at.line(), n);
+  }
+}
+inline ze_result_t mem_free_n(ze_context_handle_t c, void* p, const std::source_location& at, size_t n) {
   // (counted before the free: after it, another thread could get the same address and set it on a kernel before the
   //  count moved; a review, 2026-11-17. Counting early is harmless: at worst an argument is set again)
   mem_gen.fetch_add(1, std::memory_order_relaxed);
+  mem_free_say(at, n);
   return zeMemFree(c, p);
+}
+inline ze_result_t mem_free(ze_context_handle_t c, void* p, const std::source_location at = std::source_location::current()) {
+  return mem_free_n(c, p, at, 0);
 }
 // Called when the GPU runs out of memory (the share is shared with every other program: a browser or the desktop
 // taking more makes a launch or allocation fail): frees some memory (the engine shrinks its expert cache) and returns
@@ -601,6 +649,7 @@ inline void wait_plain(const Dev& d, W w, const char* what) {
     gpufail::gpu_fatal(gpufail::Hang, "GPU " + std::to_string(d.index) + ": " + what + " did not finish within " +
                                           std::to_string(lim / 1000000000ull) + " s (ARC_GPU_WAIT_S)");
   if (r != ZE_RESULT_SUCCESS) ze_fail(r, __FILE__, __LINE__, what);
+  idle_from_wait();  // (ARC_REPLAY_PROBE: the GPU idle from here to the next work)
   if (st) {
     const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     uint64_t m = wait_max_ns.load();
@@ -877,7 +926,11 @@ inline char* staging(size_t n) {
     //  the old buffer in place)
     const size_t sz = std::max(n, (size_t)1 << 22);
     char* p = (char*)host_alloc(sz);
-    if (D().stage) { sync(); mem_free(C(), D().stage); }
+    // (not through mem_free: the bounce buffer of reads and writes is never a kernel argument, so its free leaves no
+    //  cached argument naming it and need not move mem_gen. Through mem_free it made every replayed list recorded in
+    //  the first generation step record again in the second, Qwen4's "memory freed since its recording" on a Pro B50,
+    //  #124, 2026-12-05: the step's first read past 4 MiB grew it)
+    if (D().stage) { sync(); zeMemFree(C(), D().stage); }
     D().stage = p;
     D().stage_n = sz;
   }
@@ -1310,7 +1363,7 @@ inline cl_mem absent_buffer(size_t n, const std::string& name) {
   return m;
 }
 }  // namespace zrt
-inline cl_int clReleaseMemObject(cl_mem m) {
+inline cl_int clReleaseMemObject(cl_mem m, const std::source_location at = std::source_location::current()) {
   if (!m) return CL_SUCCESS;
   zrt::Dev& d = m->d ? *m->d : zrt::D();
   if (m->owner) {
@@ -1320,7 +1373,7 @@ inline cl_int clReleaseMemObject(cl_mem m) {
     if (zeCommandListHostSynchronize(zrt::imm(d), lim) == ZE_RESULT_NOT_READY && lim != UINT64_MAX)
       gpufail::gpu_fatal(gpufail::Hang, "GPU " + std::to_string(d.index) + ": the work before a buffer's free did not finish within " +
                                             std::to_string(lim / 1000000000ull) + " s (ARC_GPU_WAIT_S)");
-    zrt::mem_free(zrt::ctx_of(d), m->ptr);
+    zrt::mem_free_n(zrt::ctx_of(d), m->ptr, at, m->size);  // (named by clReleaseMemObject's caller)
     d.device_bytes -= m->size;
   }
   d.mems.erase(m);
@@ -1561,6 +1614,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     // (a recording that failed: what the list holds goes now, and this kernel through the immediate list below)
   }
   ze_result_t r = zeCommandListAppendLaunchKernel(zrt::imm_k(zrt::D()), k->k, &gc, sig, 0, nullptr);
+  zrt::idle_to_work();  // (ARC_REPLAY_PROBE: the first kernel after a wait)
   static const long fake_oom = getenv("ARC_FAKE_OOM") ? atol(getenv("ARC_FAKE_OOM")) : 0;  // (test: launch N "fails")
   static std::atomic<long> launches{0};  // (several threads launch: a split shard's main list and its sum thread)
   const long nth = fake_oom ? ++launches : 0;

@@ -19,9 +19,12 @@
 //  QSA's steps needed keys of their own. Now a shape that recurs keeps its list, whatever the step around it, and a
 //  new one costs only its own segments' recording)
 //
-// The list's last run must be over before it is updated: a list whose run is still going (its event not signalled)
-// gets a second list of the same shape, recorded once, and the two take turns; the host waits only when both are
-// running. A kernel whose arguments are not all known (local memory sizes, ARC_ARG_CACHE=0) ends the segment and goes
+// The list's last run must be over before it is updated: a list whose run is still going gets a second list of the
+// same shape, recorded once, and the two take turns; the host waits only when both are running. Whether a run is over
+// comes from one host-scope event a step, signalled on the immediate list after the step's last segment (2026-12-05,
+// Phase 2 item 4: until then each list signalled an event of its own, a host-visible flush per segment, about 45 a
+// step on Qwen4; ARC_REPLAY_EV=seg brings that back). The host's own waits (sync, wait_guarded) wait for the immediate
+// list, never for these events, so no wait the host needs depends on them. A kernel whose arguments are not all known (local memory sizes, ARC_ARG_CACHE=0) ends the segment and goes
 // to the immediate list as without ARC_REPLAY. A list recorded before any GPU memory was freed (zrt::mem_gen: Level
 // Zero keeps a buffer argument's allocation, so a buffer freed and another made at the same address must be set
 // again, the 2026-11-04 crash) is recorded again; an update the driver refuses drops the list and the segment's
@@ -36,8 +39,12 @@
 //  unload, the OOM retry, threads, the exception path, the reasons)
 #pragma once
 #include <cstddef>
+#include <cstring>
+#include <chrono>
 #include <algorithm>
 #include <exception>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -214,25 +221,104 @@ struct Replay {
   std::vector<ze_event_pool_handle_t> pools;
   std::vector<ze_event_handle_t> ev_free;
   uint32_t ord = 0;
+  // (the step's events, ARC_REPLAY_EV unset or =step, Phase 2 item 4 D: the lists go without an event of their own and
+  //  one host-scope event a step is signalled after its last segment, sev[step % kRpStepEv]; a list is over when the
+  //  step it last ran in is. sev_step: the step each slot was last signalled for, done_step: the last step known over)
+  ze_event_pool_handle_t sev_pool = nullptr;
+  std::vector<ze_event_handle_t> sev;
+  std::vector<uint64_t> sev_step;
+  uint64_t done_step = 0;
+  bool step_appended = false;  // (a list went to the GPU in this step: its event is signalled at the step's end)
   // (this thread is the step's: no other thread touches the rest of this struct while it is)
   bool mine() const { return key.load(std::memory_order_acquire) >= 0 && owner.load(std::memory_order_acquire) == std::this_thread::get_id(); }
 };
 inline constexpr size_t kRpMaxLists = 2048;  // (a GPU's lists at most: 4 pools of 512 events)
+inline constexpr uint32_t kRpStepEv = 16;    // (steps whose event can be outstanding; a slot reused waits for its step)
+// (ARC_REPLAY_EV, 2026-12-05, Phase 2 item 4 D: "step" (the default) one host-scope event a step, after its last
+//  segment; "seg" every segment's list with an event of its own, as before, each a host-visible signal (on a Pro B50,
+//  #124, about 45 a step on Qwen4, with the weights read at 101.8 against 109.1 GB/s without replay). For measuring the
+//  two against each other; the same commands in the same order either way, so the same results)
+inline bool rp_ev_step() {
+  static const bool step = [] {
+    const char* e = getenv("ARC_REPLAY_EV");
+    return !(e && strcmp(e, "seg") == 0);
+  }();
+  return step;
+}
+// (ARC_REPLAY_PROBE=1, 2026-12-05, Phase 2 item 4 A, for a Pro B50's owner (#124): the host's time in replay's own
+//  calls, a step: the update calls, the lists' appends, noting the launches, and the waits for a list's or a step's
+//  run; printed at exit. Compare with ARC_REPLAY=0 ARC_LAUNCH_STATS=1's appending a token. Nothing else changes)
+inline bool rp_probe_on() { return probe_env(); }
+enum RpProbe { RpPUpd, RpPApp, RpPNote, RpPWait, RpPN };
+inline std::atomic<uint64_t> rp_probe_ns[RpPN]{}, rp_probe_n[RpPN]{};
+struct RpTime {  // (the time of a scope into rp_probe_ns[w], when ARC_REPLAY_PROBE is on)
+  RpProbe w;
+  bool on;
+  std::chrono::steady_clock::time_point t0;
+  explicit RpTime(RpProbe x) : w(x), on(rp_probe_on()) {
+    if (on) t0 = std::chrono::steady_clock::now();
+  }
+  ~RpTime() {
+    if (!on) return;
+    rp_probe_ns[w] += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    ++rp_probe_n[w];
+  }
+};
 inline std::atomic<uint64_t> rp_n_rep{0}, rp_n_rec{0}, rp_n_lists{0}, rp_n_second{0}, rp_n_out{0}, rp_n_upd{0},
-    rp_n_why[RpWhyN]{};
+    rp_n_upd_calls{0}, rp_n_upd_other{0}, rp_n_why[RpWhyN]{};
+// (ARC_REPLAY_WHY=2, a diagnostic, 2026-12-05: which kernels' arguments the updates change, counted by kernel and
+//  argument index and printed at exit, the most updated first; for Phase 2 item 4, a replayed step with no update)
+inline bool rp_args_on() {
+  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) >= 2;
+  return on;
+}
+// (made on the heap and never destroyed: the exit line's handler, registered before their first use, runs after a
+//  function-local static made later would already be gone)
+inline std::mutex& rp_args_mu() { static std::mutex* m = new std::mutex; return *m; }
+inline std::unordered_map<std::string, uint64_t>& rp_args_count() {
+  static auto* m = new std::unordered_map<std::string, uint64_t>;
+  return *m;
+}
+inline void rp_args_print() {
+  std::lock_guard<std::mutex> lk(rp_args_mu());
+  std::vector<std::pair<std::string, uint64_t>> v(rp_args_count().begin(), rp_args_count().end());
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+  const uint64_t steps = rp_n_rep.load() + rp_n_rec.load();
+  for (const auto& [k, n] : v)
+    zlog::eprintf("inferzero: ARC_REPLAY_WHY: updated %llu times (%.1f a step): %s\n", (unsigned long long)n,
+                  steps ? (double)n / (double)steps : 0.0, k.c_str());
+}
 inline void rp_stats_at_exit() {
   static std::once_flag f;
   std::call_once(f, [] {
     std::atexit([] {
+      if (rp_args_on()) rp_args_print();
+      if (rp_probe_on()) {
+        const uint64_t st = rp_n_rep.load() + rp_n_rec.load();
+        auto us = [st](RpProbe w) { return st ? (double)rp_probe_ns[w].load() / 1000.0 / (double)st : 0.0; };
+        auto n = [st](RpProbe w) { return st ? (double)rp_probe_n[w].load() / (double)st : 0.0; };
+        zlog::eprintf("inferzero: ARC_REPLAY_PROBE: a step (%llu steps, events: %s): %.1f us in %.1f update calls, "
+                      "%.1f us appending %.1f lists, %.1f us noting %.1f launches, %.1f us waiting in %.1f waits for a "
+                      "list's or a step's run; host total %.1f us a step\n",
+                      (unsigned long long)st, rp_ev_step() ? "one a step" : "one a segment", us(RpPUpd), n(RpPUpd),
+                      us(RpPApp), n(RpPApp), us(RpPNote), n(RpPNote), us(RpPWait), n(RpPWait),
+                      us(RpPUpd) + us(RpPApp) + us(RpPNote) + us(RpPWait));
+      }
+      // (the updates a step, Phase 2 item 4: arguments, and the update calls into the driver (one a segment with any
+      //  change), over every step begun)
+      const uint64_t steps = rp_n_rep.load() + rp_n_rec.load();
+      const double per = steps ? 1.0 / (double)steps : 0.0;
       zlog::eprintf("inferzero: ARC_REPLAY: %llu steps replayed whole, %llu with a list recorded (%llu lists, %llu of "
                     "them second lists of a shape still running); segments one launch at a time: memory freed %llu, "
                     "an update refused %llu, past %zu lists %llu, other %llu; %llu launches outside the lists (an "
-                    "untracked argument); %llu arguments updated\n",
+                    "untracked argument); %llu arguments updated (%.1f a step, in %.1f update calls a step; %.1f group "
+                    "counts or sizes a step)\n",
                     (unsigned long long)rp_n_rep.load(), (unsigned long long)rp_n_rec.load(),
                     (unsigned long long)rp_n_lists.load(), (unsigned long long)rp_n_second.load(),
                     (unsigned long long)rp_n_why[RpMemGen].load(), (unsigned long long)rp_n_why[RpUpdate].load(),
                     kRpMaxLists, (unsigned long long)rp_n_why[RpCap].load(), (unsigned long long)rp_n_why[RpOther].load(),
-                    (unsigned long long)rp_n_out.load(), (unsigned long long)rp_n_upd.load());
+                    (unsigned long long)rp_n_out.load(), (unsigned long long)rp_n_upd.load(), rp_n_upd.load() * per,
+                    rp_n_upd_calls.load() * per, rp_n_upd_other.load() * per);
     });
   });
 }
@@ -270,9 +356,93 @@ inline void rp_why_say(uint64_t step, size_t seg, const std::string& what) {
   static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
   if (on) zlog::eprintf("inferzero: ARC_REPLAY_WHY: step %llu, segment %zu: %s\n", (unsigned long long)step, seg, what.c_str());
 }
+// (the step's events, ARC_REPLAY_EV=step: step s over, known from its slot's event; a slot signalled since for a later
+//  step was waited for before its reuse, so done_step covers s then)
+inline bool rp_step_over(Replay& r, uint64_t s) {
+  if (s <= r.done_step) return true;
+  const uint32_t i = (uint32_t)(s % kRpStepEv);
+  if (r.sev.empty() || r.sev_step[i] != s) return true;  // (never signalled for s: no list of s went to the GPU)
+  if (zeEventHostSynchronize(r.sev[i], 0) != ZE_RESULT_SUCCESS) return false;  // (timeout 0: a query)
+  r.done_step = std::max(r.done_step, s);
+  return true;
+}
+// whether g's last run is over (a query, no wait)
+inline bool rp_seg_over(Replay& r, RpSeg& g) {
+  if (!g.used) return true;
+  if (!rp_ev_step()) return !g.done || zeEventHostSynchronize(g.done, 0) == ZE_RESULT_SUCCESS;
+  if (g.last == r.step_no && r.key.load(std::memory_order_relaxed) >= 0) return false;  // (this step's: its event is not out yet)
+  return rp_step_over(r, g.last);
+}
+// g's last run waited for: its own event, its step's, or (a list of the step under way, whose event is not out yet)
+// everything appended to the immediate list so far
+inline void rp_seg_wait(Dev& d, Replay& r, RpSeg& g) {
+  if (!g.used) return;
+  const RpTime pt(RpPWait);
+  if (!rp_ev_step()) {
+    if (g.done) wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
+    return;
+  }
+  if (rp_seg_over(r, g)) return;
+  const uint32_t i = (uint32_t)(g.last % kRpStepEv);
+  // (its step's event when out: every step but one under way, whose event rp_end signals before it lets go of the key;
+  //  the drops in rp_begin and rp_end, and another thread's rp_drop_all, come after it)
+  const bool under_way = g.last == r.step_no && r.key.load(std::memory_order_relaxed) >= 0;
+  if (!under_way && !r.sev.empty() && r.sev_step[i] == g.last) {
+    wait_plain(d, [&r, i](uint64_t t) { return zeEventHostSynchronize(r.sev[i], t); }, "a replayed step");
+    r.done_step = std::max(r.done_step, g.last);
+    return;
+  }
+  wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "a replayed list");
+}
+// a list to the GPU, with its own event (ARC_REPLAY_EV=seg) or none (the step's event follows its last segment)
+inline void rp_append_seg(Dev& d, Replay& r, RpSeg& g) {
+  const RpTime pt(RpPApp);
+  if (!rp_ev_step() && g.used) ZE_CHECK(zeEventHostReset(g.done));
+  g.used = true;
+  g.last = r.step_no;
+  r.step_appended = true;
+  rp_append_list(d, g.l, rp_ev_step() ? nullptr : g.done);
+  idle_to_work();  // (ARC_REPLAY_PROBE: the first list after a wait)
+}
+// the step's end (ARC_REPLAY_EV=step): its event signalled after its last segment, on the immediate list (in order);
+// a slot still out for an older step is waited for first. False when the event could not be had (the lists' runs are
+// then waited for by a sync of the immediate list, rp_seg_over says not over until then)
+inline void rp_step_signal(Dev& d, Replay& r) {
+  if (!rp_ev_step() || !r.step_appended) return;
+  if (r.sev.empty()) {
+    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, kRpStepEv};
+    if (zeEventPoolCreate(ctx_of(d), &pd, 1, &d.dev, &r.sev_pool) != ZE_RESULT_SUCCESS) r.sev_pool = nullptr;
+    std::vector<ze_event_handle_t> ev;
+    for (uint32_t i = 0; r.sev_pool && i < kRpStepEv; ++i) {
+      ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, i, 0x4 /* signal: host scope */, 0};
+      ze_event_handle_t e = nullptr;
+      if (zeEventCreate(r.sev_pool, &ed, &e) != ZE_RESULT_SUCCESS) break;
+      ev.push_back(e);
+    }
+    if (ev.size() != kRpStepEv) {  // (none: every list's run then waited for by a sync, rare and slow, said once)
+      for (ze_event_handle_t e : ev) zeEventDestroy(e);
+      if (r.sev_pool) zeEventPoolDestroy(r.sev_pool);
+      r.sev_pool = nullptr;
+      wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "a replayed step");
+      r.done_step = r.step_no;
+      return;
+    }
+    r.sev = std::move(ev);
+    r.sev_step.assign(kRpStepEv, 0);
+  }
+  const uint32_t i = (uint32_t)(r.step_no % kRpStepEv);
+  if (r.sev_step[i] && r.sev_step[i] > r.done_step) {  // (the slot's older step: over before its event is reset)
+    const RpTime pt(RpPWait);
+    wait_plain(d, [&r, i](uint64_t t) { return zeEventHostSynchronize(r.sev[i], t); }, "a replayed step");
+    r.done_step = std::max(r.done_step, r.sev_step[i]);
+  }
+  ZE_CHECK(zeEventHostReset(r.sev[i]));
+  ZE_CHECK(zeCommandListAppendBarrier(d.cl, r.sev[i], 0, nullptr));  // (on the in-order list: the signal after the step)
+  r.sev_step[i] = r.step_no;
+}
 // a list destroyed, its event back to the pool (its last run waited for first)
 inline void rp_drop_seg(Dev& d, Replay& r, RpSeg& g) {
-  if (g.used && g.done) wait_plain(d, [&g](uint64_t t) { return zeEventHostSynchronize(g.done, t); }, "a replayed list");
+  rp_seg_wait(d, r, g);
   if (g.l) zeCommandListDestroy(g.l);
   g.l = nullptr;
   if (g.done) {
@@ -382,10 +552,22 @@ inline bool rp_record(Dev& d, Replay& r, RpSeg& g, uint32_t gen) {
     return false;
   }
   g.gen = gen;
-  g.last = r.step_no;
-  g.used = true;
-  rp_append_list(d, g.l, g.done);
+  g.used = false;  // (new: no earlier run, its event not to be reset)
+  rp_append_seg(d, r, g);
   return true;
+}
+// (ARC_REPLAY_WHY=2: the update just made, counted by kernel and argument)
+inline void rp_args_note(const Replay& r, const RpSeg& g) {
+  auto name = [&g](uint64_t id) -> const char* {
+    for (const RpCmd& c : g.cmds)
+      if (c.id == id) return c.k->name.c_str();
+    return "?";
+  };
+  std::lock_guard<std::mutex> lk(rp_args_mu());
+  auto& m = rp_args_count();
+  for (const auto& a : r.argd) ++m[std::string(name(a.commandId)) + " arg " + std::to_string(a.argIndex)];
+  for (const auto& a : r.cntd) ++m[std::string(name(a.commandId)) + " group count"];
+  for (const auto& a : r.sized) ++m[std::string(name(a.commandId)) + " group size"];
 }
 // g (the noted launches' shape, its last run over) updated with what differs and appended; false when the driver
 // refused the update
@@ -422,13 +604,16 @@ inline bool rp_update(Dev& d, Replay& r, RpSeg& g) {
     for (size_t i = 0; i + 1 < n; ++i) *(const void**)((char*)chain[i] + offsetof(RpFns::ArgDesc, pNext)) = chain[i + 1];
     const RpFns::CmdsDesc cd{(ze_structure_type_t)0x00020018, chain[0], 0};
     // (a refused update leaves the event signalled, so the drop's wait returns: the Researcher's review of ede9772, 1)
-    if (rp_fns().update(g.l, &cd) != ZE_RESULT_SUCCESS || batch_fns(false).close(g.l) != ZE_RESULT_SUCCESS) return false;
+    {
+      const RpTime pt(RpPUpd);
+      if (rp_fns().update(g.l, &cd) != ZE_RESULT_SUCCESS || batch_fns(false).close(g.l) != ZE_RESULT_SUCCESS) return false;
+    }
     rp_n_upd += r.argd.size();
+    rp_n_upd_calls += 1;
+    rp_n_upd_other += r.cntd.size() + r.sized.size();
+    if (rp_args_on()) rp_args_note(r, g);
   }
-  if (g.used) ZE_CHECK(zeEventHostReset(g.done));
-  g.used = true;
-  g.last = r.step_no;
-  rp_append_list(d, g.l, g.done);
+  rp_append_seg(d, r, g);
   return true;
 }
 // whether g was recorded from launches of the noted shape (the same kernels in order, each argument of the same size)
@@ -466,12 +651,12 @@ inline void rp_seg_end(Dev& d, Replay& r) {
   }
   RpSeg* g = nullptr;
   for (RpSeg& x : v)
-    if (!x.used || zeEventHostSynchronize(x.done, 0) == ZE_RESULT_SUCCESS) { g = &x; break; }  // (timeout 0: a query)
+    if (rp_seg_over(r, x)) { g = &x; break; }  // (a query: its own event, or its step's)
   if (!g && v.size() >= 2) {  // (both still running: the older one waited for, ARC_LAUNCH_STATS' cause of its own)
     g = v[0].last <= v[1].last ? &v[0] : &v[1];
     const Why w("replay: the segment's last run");
     const WaitNote wn;
-    wait_plain(d, [g](uint64_t t) { return zeEventHostSynchronize(g->done, t); }, "a replayed list");
+    rp_seg_wait(d, r, *g);
   }
   if (g) {
     if (!rp_update(d, r, *g)) {  // (the list dropped, the launches one by one; a list recorded the next time)
@@ -551,6 +736,7 @@ inline bool rp_launch(Dev& d, ZKernel* k, const ze_group_count_t& gc, const uint
     ++rp_n_out;
     return false;
   }
+  const RpTime pt(RpPNote);
   RpNote n{k, gc, {ls[0], ls[1], ls[2]}, (uint32_t)r.note_args.size(), (uint32_t)k->rp_nargs};
   r.note_args.insert(r.note_args.end(), k->args.begin(), k->args.begin() + k->rp_nargs);
   r.notes.push_back(n);
@@ -610,10 +796,12 @@ inline bool rp_begin() {
   //  Researcher's review of 9184768, 3)
   if (r.stale.exchange(false, std::memory_order_acq_rel)) rp_drop_lists(d, r);
   ++r.step_no;
+  rp_steps.store(r.step_no, std::memory_order_relaxed);  // (mem_free's ARC_REPLAY_WHY line, zero/clrt.h)
   r.seen.clear();
   rp_clear_notes(r);
   r.seg_no = 0;
   r.step_rec = false;
+  r.step_appended = false;
   r.owner.store(std::this_thread::get_id(), std::memory_order_release);
   unclaim.keep = true;
   r.key.store(1, std::memory_order_release);
@@ -626,6 +814,7 @@ inline void rp_end() {
   if (!rp || !rp->mine()) return;
   Replay& r = *rp;
   flush(d);
+  rp_step_signal(d, r);  // (ARC_REPLAY_EV=step: the step's event after its last segment, before any drop below)
   // (-2 before anything that could throw: no step, so no launch is noted (mine() wants >= 0), but still claimed, so
   //  no other thread begins one while this drops lists; -1 on every way out)
   r.key.store(-2, std::memory_order_release);

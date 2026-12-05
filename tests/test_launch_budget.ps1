@@ -14,6 +14,8 @@
 #   OVER    above the row: a launch was added. The test fails (exit 1)
 #   UNDER   below the row: a gain. The row is to be lowered in the same commit (the test passes and says so)
 #   ok      equal
+# -Models takes paths or bare file names; a bare name is looked up in the Hugging Face cache, and a name found in
+# neither stops the test with "model not found".
 # A model whose file is not in the Hugging Face cache, or that has no row for this card, is said and skipped (its
 # counts are printed, to add a row). The gap to the floor (a token) is printed too. A run that checked no model at all
 # (every model skipped: none found, or the GPU's name changed with a driver and no row matches) is NOTHING CHECKED and
@@ -60,12 +62,22 @@ foreach ($l in (Get-Content $Budget -Encoding UTF8)) {
 $hostTol = 1.5
 
 # the models: those given, else every model file named in the budget, found in the Hugging Face cache
+$hub = Join-Path $env:USERPROFILE ".cache\huggingface\hub"
 if ($Models.Count -eq 0) {
-  $hub = Join-Path $env:USERPROFILE ".cache\huggingface\hub"
   foreach ($n in @($rows | ForEach-Object { $_.model } | Select-Object -Unique)) {
     $f = Get-ChildItem -Path $hub -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($f) { $Models += $f.FullName } else { Write-Host "launch_budget: model not found in the HF cache, skipped: $n" }
   }
+} else {
+  # (a given name that is not a file: found in the HF cache as the no-argument form finds them, else a clear stop; the
+  #  Researcher, 2026-12-05: a bare name had failed as "a run failed (exit 1 / 1)")
+  $Models = @($Models | ForEach-Object {
+    if (Test-Path -LiteralPath $_ -PathType Leaf) { (Resolve-Path -LiteralPath $_).Path }
+    else {
+      $f = Get-ChildItem -Path $hub -Recurse -Filter (Split-Path $_ -Leaf) -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($f) { $f.FullName } else { throw "launch_budget: model not found (not a file, not in the HF cache $hub): $_" }
+    }
+  })
 }
 if ($Models.Count -eq 0) { throw "no models: give -Models a.gguf,b.gguf" }
 
