@@ -1290,6 +1290,13 @@ both Inkling 2 Mini files, the 4B, the 27B and the 35B-A3B were bit-identical to
 back. At a 4K prompt, Qwen4's host waits went from 81.7 to 41.0 a token (the 40.7 waits before each update gone) and
 its appending from 0.77 to 0.09 ms a token. No second list was needed there: the token's read had waited for the GPU.
 
+**Not used where experts are streamed, since 2026-12-05.** A step that can miss an expert (a model with an expert
+cache, unless every expert is in it) runs without replay, even with `ARC_REPLAY=1`: replayed steps with cache misses
+gave wrong logits (the laptop, Qwen4 / the 35B-A3B / Inkling 2 Mini with `ARC_XCACHE_GB=3`-`4 ARC_XWARM=0`, golden base
+and short changed against replay off; right with `ARC_XSPLIT=0`). The cause is not found yet. `ARC_REPLAY_FORCE=1`
+replays those steps too, for tests only. The check runs at every step (`replay_family`, `zero/engine.h`). A cache that
+gives memory back during a step ends that step's replay at its next MoE layer (`rp_miss_stop`).
+
 **Off by default for Qwen4 and Flash Next since 2026-12-05.** On release 2026.12.05.01, Qwen4 at `--bench-pp 4096
 --n 256` replayed 250-254 of 256 steps whole with nothing falling back, but the replayed steps were slower than
 `ARC_REPLAY=0` on three cards:

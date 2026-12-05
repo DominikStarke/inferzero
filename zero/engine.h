@@ -980,7 +980,31 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
                       : nullptr;
     if (why && !rp_said_ && (rp_said_ = true) && first_for_device("replay_not_used"))  // (the flag first: no lock a token)
       zlog::eprintf("inferzero: %s: %s\n", zrt::rp_unused(), why);
-    return !why;
+    if (why) return false;
+    // (2026-12-05: not where a step can miss an expert, the expert cache with experts not in it (the SSD, the RAM
+    //  tier, the CPU's share ARC_XCPU, the split token): replayed steps with cache misses gave wrong output on the
+    //  laptop, Qwen4 / the 35B-A3B / Inkling with a small cold cache, golden base and short changed against replay off;
+    //  ARC_XSPLIT=0 right. The cause is not found yet. A step with every expert in the cache (XCache::all_in, checked
+    //  here as the MoE layers check it) replays as before; ARC_REPLAY_FORCE=1 replays the others too, for tests only.
+    //  Checked at every step; a cache shrunk during a step ends that step's replay at its next MoE layer, rp_miss_stop)
+    if (xc_ && !rp_forced() && !(xc_->all_in_ok || xc_->all_in())) {
+      if (!rp_miss_said_ && (rp_miss_said_ = true) && first_for_device("replay_not_used_streamed"))
+        zlog::eprintf("inferzero: %s: streamed experts (replay with cache misses gave wrong output, 2026-12-05; "
+                      "ARC_REPLAY_FORCE=1 for tests only)\n", zrt::rp_unused());
+      return false;
+    }
+    return true;
+  }
+  mutable bool rp_miss_said_ = false;
+  static bool rp_forced() {
+    static const bool force = getenv("ARC_REPLAY_FORCE") && atoi(getenv("ARC_REPLAY_FORCE")) != 0;
+    return force;
+  }
+  // (a MoE layer of a replayed step that finds the cache no longer holding every expert: shrink(), a launch or a list
+  //  out of memory during the step. The step goes on without replay from this layer, as a step at its end: its
+  //  segment flushed, its event signalled; the next step's replay_family says no. Nothing when no step is replayed)
+  void rp_miss_stop() const {
+    if (xc_ && !xc_->all_in_ok && !rp_forced()) zrt::rp_end();
   }
   const std::vector<float>& forward(const int* tokens, int n) {
     deferred_ = false;  // (engine_compact.h: this call's head, if deferred, sets it again)

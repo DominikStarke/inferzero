@@ -2,6 +2,24 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fix: wrong output with replay on MoE models whose experts are streamed.** With replay on, a generated token whose
+  experts were not all in the GPU's expert cache could give wrong logits, and so wrong text.
+  - **Who was affected:** B-series cards (Pro B50, Pro B60, B580, B570) running a MoE model that does not fit in VRAM.
+    Such a model streams its experts (from the SSD, the RAM tier or the CPU's share), so some tokens miss the cache.
+    Replay is on by default on the B-series since 2026-12-03 (not for Qwen4 or Flash Next since 2026-12-05), so these
+    users got wrong output without setting anything. `ARC_REPLAY=1` did the same on any card.
+  - **Not affected:** dense models, MoE models with every expert on the GPU, other GPUs (replay is off by default there).
+  - **The fix:** replay is not used for a step that can miss an expert: a model with an expert cache, unless every
+    expert is in it. That holds even with `ARC_REPLAY=1`. The log says once:
+    `replay (the default here) not used: streamed experts (replay with cache misses gave wrong output, 2026-12-05;
+    ARC_REPLAY_FORCE=1 for tests only)`. Those steps run as with `ARC_REPLAY=0`. Models with every expert on the GPU
+    replay as before. The check runs at every step. If the cache gives memory back during a step (a launch ran out
+    of memory), replay stops at that step's next MoE layer.
+  - **Found by:** the laptop's golden check with a small cold expert cache (`ARC_XCACHE_GB=3` or `4`,
+    `ARC_XWARM=0`). Qwen4, the 35B-A3B and Inkling 2 Mini changed with replay forced and were right with replay off.
+    The earlier golden runs had every expert cached, so they never missed. The cause is still being looked for; with
+    the split token off (`ARC_XSPLIT=0`) replay was right too.
+
 - **Replay: fewer re-recordings and flushes, and tools to measure it (Phase 2, item 4, first part).** Replay is on
   by default for B-series cards (not Qwen4 or Flash Next). The logits are bit for bit the same with replay off and on.
   - **No re-recording in the second step.** The bounce buffer for reads and writes grew during the first generation

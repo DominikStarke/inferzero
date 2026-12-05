@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, fix: replay not used where experts are streamed** (`zero/engine.h` replay_family). An accuracy fix:
+  replayed steps with expert-cache misses gave wrong logits. The laptop (125H), golden base and short, a small cold
+  cache (`ARC_XWARM=0`), against the baselines (replay off):
+
+  | Model, cache | replay off | replay forced, before | replay forced, `ARC_XSPLIT=0` | after the fix |
+  |---|---|---|---|---|
+  | Qwen4-35B-A3B, `ARC_XCACHE_GB=4` (72-78 % hits) | ok / ok | changed / changed | ok / ok | ok / ok |
+  | Qwen3.6-35B-A3B, `ARC_XCACHE_GB=3` (64-74 %) | ok / ok | changed / changed | ok / ok | ok / ok |
+  | Inkling 2 Mini, `ARC_XCACHE_GB=3` (68-82 %) | ok / ok | changed / changed | ok / ok | ok / ok |
+
+  - "After the fix": the gate's test with replay forced through it (a test build); the release build with
+    `ARC_REPLAY=1` gives the same.
+  - The CPU's share of dense matrices kept in RAM is not gated: the 4B with `ARC_HOST_CPU=1 ARC_HOST_WEIGHTS_GB=1`,
+    replay forced against off, base and short equal (5B0091E489ED8C8D / DA402E6884A71BB4, 16 steps replayed).
+  - Speed: a streamed MoE model now generates as with `ARC_REPLAY=0` on the B-series. Dense models and MoE models
+    with every expert on the GPU are unchanged.
+
 - **2026-12-05, Phase 2 item 4, first part: replay's step event, the bounce buffer's free, the probe**
   (`zero/replay.h`, `zero/clrt.h`). The laptop (125H, driver 32.0.101.9175), Qwen4-35B-A3B UD-IQ4_XS,
   `--bench-pp 4096 --n 128`, replay forced (`ARC_REPLAY=1 ARC_REPLAY_FORCE=1`) where on; the laptop is not a B-series
