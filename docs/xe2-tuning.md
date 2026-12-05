@@ -277,7 +277,15 @@ The steps:
    which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`.
 
 Every run has `--must-fit`. A context that does not fit the GPU is skipped with a line, and the kit goes on. It prints
-the expected time once the models are probed, and goes on where it stopped when run again.
+the expected time once the models are probed, and goes on where it stopped when run again. The estimate comes from
+the probe's own numbers: the load, the 512-token prompt's speed, and the generation speed.
+
+On the laptop (Meteor Lake, 2026-12-05), the 27B and the 35B-A3B took 50 minutes:
+
+| model | attention's share of the prompt at 16K | at 32K | `ARC_GDN_CONV_EPI=1`, tg128 after 4K |
+|---|---|---|---|
+| Qwen3.8 27B | 7.5 % (9.7 of 130 s) | 13.8 % (39.4 of 286 s) | -2.3 % (drift 2.5 %), same logits |
+| Qwen3.6 35B-A3B | 16.1 % (3.8 of 23.8 s) | 27.1 % (15.6 of 57.7 s) | -2.5 % (drift 2.4 %), same logits |
 
 **Measured on Xe-LPG, 2026-12-05: the defaults kept** (the laptop, Core Ultra 5 125H).
 
