@@ -510,18 +510,28 @@
       h8_src_ = read_file(opt.kernel_dir + "/h8.cl");
       if (h8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/h8.cl");
     }
+    // (the shared tile functions, kernels/gemm/tile.h.cl, in front of the XMX files that use them: gdn_x.cl, attn_fx.cl,
+    //  attn_x.cl. The ops parts hold it as a part of their own, KernelParts::kOps; its include guard keeps attnx's
+    //  second copy, the ops parts behind attn_x.cl, out)
+    auto tile_src = [&]() {
+      const std::string t = read_file(opt.kernel_dir + "/gemm/tile.h.cl");
+      if (t.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm/tile.h.cl");
+      return t + "\n";
+    };
     if (which == "gdnx" && gdnx_src_.empty()) {  // (the chunked DeltaNet on XMX, zero/xe2/engine_xe2.h)
       gdnx_src_ = read_file(opt.kernel_dir + "/gdn_x.cl");
       if (gdnx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gdn_x.cl");
+      gdnx_src_ = tile_src() + gdnx_src_;
     }
     if (which == "attnfx" && attnfx_src_.empty()) {  // (the prompt attention as flash attention on XMX, engine_xe2.h)
       attnfx_src_ = read_file(opt.kernel_dir + "/attn_fx.cl");
       if (attnfx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_fx.cl");
+      attnfx_src_ = tile_src() + attnfx_src_;
     }
     if (which == "attnx" && attnx_src_.empty()) {  // (attn_q8 on XMX: attn_x.cl in front of the ops parts, engine_xe2.h)
       const std::string ax = read_file(opt.kernel_dir + "/attn_x.cl");
       if (ax.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_x.cl");
-      attnx_src_ = ax + "\n" + ops_.for_kernel("attn_q8");
+      attnx_src_ = tile_src() + ax + "\n" + ops_.for_kernel("attn_q8");
     }
     const std::string& src = which == "gemm" ? gemm_src_ : which == "decode" ? dec_.for_kernel(name) : which == "moe" ? moe_src_
                              : which == "asr" ? asr_src_ : which == "x16" ? x16_src_ : which == "h8" ? h8_src_ : which == "x8" ? x8_src_

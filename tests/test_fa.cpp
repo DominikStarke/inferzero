@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
   auto ops_src = [&]() {
     if (!file.empty()) return read_file(file);
     std::string s;
-    for (const char* f : {"ops.cl", "ops_attn.cl", "ops_attn_g.cl", "ops_vit.cl", "ops_flashnext.cl", "ops_dflash.cl"})
+    for (const char* f : {"ops.cl", "gemm/tile.h.cl", "ops_attn.cl", "ops_attn_g.cl", "ops_vit.cl", "ops_flashnext.cl", "ops_dflash.cl"})
       s += read_file(std::string("zero/kernels/") + f);
     return s;
   };

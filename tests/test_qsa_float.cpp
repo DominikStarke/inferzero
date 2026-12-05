@@ -11,7 +11,7 @@ int main() {
 #endif
   ClRt cl;
   if (!cl.init()) return 1;
-  const std::string src = read_file("zero/kernels/ops.cl") + read_file("zero/kernels/ops_attn.cl");
+  const std::string src = read_file("zero/kernels/ops.cl") + read_file("zero/kernels/gemm/tile.h.cl") + read_file("zero/kernels/ops_attn.cl");
   const std::string flags = "-cl-std=CL3.0 -cl-mad-enable -DSG=16 -DNO_SG8 -DGQ=2 -DFA_QSA";
   cl_program ordinary = cl.build(src, flags), split_program = cl.build(src, flags + " -DFA_QSA_SPLIT");
   std::mt19937 rng(81);

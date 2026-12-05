@@ -44,38 +44,8 @@
 #error "attn_fx: HD a multiple of 32 up to 256, NH dividing HPG"
 #endif
 
-// The 8 rows' reduction over the 16 lanes at once (a transposing butterfly: 4 + 2 + 1 + 1 shuffles, then 8 to give
-// every lane all rows; 8 separate sub-group reductions take ~32). After the butterfly lane l holds row (l >> 1)'s result.
-#define FX_RED8_DEF(name, OP)                                                                     \
-  inline float8 name(float8 v) {                                                                \
-    const uint l = get_sub_group_local_id();                                                    \
-    const bool b3 = (l & 8) != 0, b2 = (l & 4) != 0, b1 = (l & 2) != 0;                         \
-    float c[4], d[2];                                                                           \
-    c[0] = OP(b3 ? v.s4 : v.s0, intel_sub_group_shuffle_xor(b3 ? v.s0 : v.s4, 8));             \
-    c[1] = OP(b3 ? v.s5 : v.s1, intel_sub_group_shuffle_xor(b3 ? v.s1 : v.s5, 8));             \
-    c[2] = OP(b3 ? v.s6 : v.s2, intel_sub_group_shuffle_xor(b3 ? v.s2 : v.s6, 8));             \
-    c[3] = OP(b3 ? v.s7 : v.s3, intel_sub_group_shuffle_xor(b3 ? v.s3 : v.s7, 8));             \
-    d[0] = OP(b2 ? c[2] : c[0], intel_sub_group_shuffle_xor(b2 ? c[0] : c[2], 4));             \
-    d[1] = OP(b2 ? c[3] : c[1], intel_sub_group_shuffle_xor(b2 ? c[1] : c[3], 4));             \
-    float e = OP(b1 ? d[1] : d[0], intel_sub_group_shuffle_xor(b1 ? d[0] : d[1], 2));          \
-    e = OP(e, intel_sub_group_shuffle_xor(e, 1));                                               \
-    return (float8)(intel_sub_group_shuffle(e, 0), intel_sub_group_shuffle(e, 2), intel_sub_group_shuffle(e, 4), \
-                    intel_sub_group_shuffle(e, 6), intel_sub_group_shuffle(e, 8), intel_sub_group_shuffle(e, 10), \
-                    intel_sub_group_shuffle(e, 12), intel_sub_group_shuffle(e, 14));             \
-  }
-#define FX_ADD(a, b) ((a) + (b))
-FX_RED8_DEF(fx_rmax8, fmax)
-FX_RED8_DEF(fx_rsum8, FX_ADD)
-
-// rows r, r + 1 of P (lane = key, 0..255) of the span's two 16-key blocks, as A operand halves: lane l < 8 keys 2l, 2l + 1
-// of block 0, lanes 8..15 keys 2(l - 8), 2(l - 8) + 1 of block 1; low byte the even key, row r in the low 16 bits
-inline uint fx_pair(int a0, int b0, int a1, int b1, int lane) {
-  const uint w0 = (uint)a0 | ((uint)b0 << 16), w1 = (uint)a1 | ((uint)b1 << 16);
-  const uint e0 = w0 | (intel_sub_group_shuffle_xor(w0, 1) << 8), e1 = w1 | (intel_sub_group_shuffle_xor(w1, 1) << 8);
-  const int src = (2 * lane) & 15;
-  const uint g0 = intel_sub_group_shuffle(e0, src), g1 = intel_sub_group_shuffle(e1, src);
-  return lane < 8 ? g0 : g1;
-}
+// (the 8 rows' reductions over the 16 lanes, P's rows as the A operand of the P . V DPAS, the DPAS itself: tile.h.cl's
+//  tile_rmax8 / tile_rsum8, tile_p_pair, tile_i8_r8 / tile_u8_r8; kernels/gemm/tile.h.cl, put in front of this file)
 
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void attn_fx(__global const char* qi, __global const float* qsc, __global const uint* kq,
@@ -172,8 +142,8 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     for (int kb = 0; kb < FX_KB; ++kb) {
 #ifndef FX_ABL_QK  // (ablations, timing only, wrong results; ARC_ATTN_FX=2 skips the start-up check)
       const short8 qk = FX_QA(kb);
-      a0 = intel_sub_group_i8_i8_matrix_mad_k32(qk, as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
-      a1 = intel_sub_group_i8_i8_matrix_mad_k32(qk, as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
+      a0 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
+      a1 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
 #else
       a0 ^= as_int8(intel_sub_group_block_read8(kp0 + kb * 128)) ^ convert_int8(FX_QA(kb));
       a1 ^= as_int8(intel_sub_group_block_read8(kp1 + kb * 128));
@@ -188,7 +158,7 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     }
     // online softmax step per row. No branch on "the max grew" (the IGC crash): the rescale is folded into the P . V
     // update, o = o * corr + P . V, corr = 1 where the max stayed
-    const float8 tm = fx_rmax8(fmax(s0, s1));
+    const float8 tm = tile_rmax8(fmax(s0, s1));
     const int8 grew = isgreater(tm, mx);
     const float8 mn = fmax(mx, tm);
     const float8 corr = select((float8)1.0f, native_exp2(mx - mn), grew);  // (mx = -inf: 0)
@@ -206,8 +176,8 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     const float8 inv = select((float8)0.0f, 255.0f * native_recip(pmv), isgreater(pmv, (float8)0.0f));
     const int8 q0 = min(convert_int8_rte(p0 * vs0 * inv), (int8)255), q1 = min(convert_int8_rte(p1 * vs1 * inv), (int8)255);
     const float8 ps = pmv * (1.0f / 255.0f);
-    const uint pr0 = fx_pair(q0.s0, q0.s1, q1.s0, q1.s1, lane), pr1 = fx_pair(q0.s2, q0.s3, q1.s2, q1.s3, lane),
-               pr2 = fx_pair(q0.s4, q0.s5, q1.s4, q1.s5, lane), pr3 = fx_pair(q0.s6, q0.s7, q1.s6, q1.s7, lane);
+    const uint pr0 = tile_p_pair(q0.s0, q0.s1, q1.s0, q1.s1, lane), pr1 = tile_p_pair(q0.s2, q0.s3, q1.s2, q1.s3, lane),
+               pr2 = tile_p_pair(q0.s4, q0.s5, q1.s4, q1.s5, lane), pr3 = tile_p_pair(q0.s6, q0.s7, q1.s6, q1.s7, lane);
     const ushort8 pa = (ushort8)((ushort)pr0, (ushort)(pr0 >> 16), (ushort)pr1, (ushort)(pr1 >> 16), (ushort)pr2,
                                  (ushort)(pr2 >> 16), (ushort)pr3, (ushort)(pr3 >> 16));
     // P . V: lane = dim 16 i + lane, the 32 keys' bytes of that dim from the two blocks
@@ -222,7 +192,7 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
 #if defined(FX_ABL_PVD)  // (the loads, no DPAS)
       const int8 acc = as_int8((uint8)(v0, v1)) ^ convert_int8(pa);
 #else
-      const int8 acc = intel_sub_group_u8_i8_matrix_mad_k32(pa, as_int8((uint8)(v0, v1)), (int8)0);
+      const int8 acc = tile_u8_r8(pa, as_int8((uint8)(v0, v1)), (int8)0);
 #endif
 #if defined(FX_ABL_UPD)  // (no rescale or float update)
       o[i] += as_float8(acc);
@@ -233,7 +203,7 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     }
   }
 
-  const float8 inv = (float8)1.0f / fx_rsum8(lp);
+  const float8 inv = (float8)1.0f / tile_rsum8(lp);
 #define FX_WR(r, c)                                                                     \
   if (r < nrow) {                                                                       \
     __global float* dst = out + ((size_t)(m0 + r) * nh + h) * HD + lane;                \
