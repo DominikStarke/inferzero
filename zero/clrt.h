@@ -1544,7 +1544,7 @@ inline bool kernel_group_fits(cl_kernel k, uint32_t x, uint32_t* limit = nullptr
   }
   if (limit) {  // (the reported limit, for the message only)
     ze_kernel_properties_t kp{};
-    kp.stype = (ze_structure_type_t)0x1e;
+    kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
     if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS)
       *limit = kp.maxNumSubgroups * (kp.requiredSubgroupSize ? kp.requiredSubgroupSize : kp.maxSubgroupSize);
   }
@@ -2324,7 +2324,7 @@ struct ClRt {
     const bool scan = zrt::spill_scan_on.load(std::memory_order_relaxed);
     if (kprops != 0 || scan || zrt::gemm_form_route) {  // (gemm_form_route: the shared layer's record, above)
       ze_kernel_properties_t kp{};
-      kp.stype = (ze_structure_type_t)0x1e;
+      kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
       if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS) {
         if (scan) zrt::spill_scan_note(name, prog->opts, kp.privateMemSize, kp.spillMemSize);
         if (zrt::gemm_form_route) zrt::gemm_form_note(name, prog->opts, device_id, kp.privateMemSize, kp.spillMemSize);
@@ -2414,7 +2414,7 @@ template <typename T, typename... R> inline void set_args(cl_kernel k, cl_uint i
 // Researcher's review: moe_gateup_q's at 13 / 16 for 11 / 14). Throws on a kernel without arguments
 template <typename T> inline void set_last_arg(cl_kernel k, const T& v) {
   ze_kernel_properties_t kp{};
-  kp.stype = (ze_structure_type_t)0x1e;  // (ZE_STRUCTURE_TYPE_KERNEL_PROPERTIES, as the ARC_ZE_KPROPS line)
+  kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
   ZE_CHECK(zeKernelGetProperties(k->k, &kp));
   if (kp.numKernelArgs == 0) throw std::runtime_error("set_last_arg: a kernel without arguments");
   set_args(k, kp.numKernelArgs - 1, v);

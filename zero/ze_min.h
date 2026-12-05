@@ -35,6 +35,7 @@ typedef uint32_t ze_structure_type_t;
 #define ZE_STYPE_HOST_MEM_ALLOC_DESC 0x16u
 #define ZE_STYPE_MODULE_DESC 0x1bu
 #define ZE_STYPE_KERNEL_DESC 0x1du
+#define ZE_STYPE_KERNEL_PROPERTIES 0x1eu
 
 struct ze_device_properties_t {
   ze_structure_type_t stype;
