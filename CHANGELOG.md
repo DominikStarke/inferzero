@@ -2,6 +2,19 @@
 
 ## 2026-12-04 (unreleased)
 
+- **`gpu_sweep` has a phase for the attention at depth (A).** It reads the model's attention plan, then tries each
+  `ARC_ATTN_PLAN` value the kernels take on that GPU against the defaults, at 4K, 16K and 32K-token prompts
+  (`-AttnContexts`). For each value it gives the prompt's speed, the attention kernels' time, the generation speed
+  at that depth (256 tokens), and whether the logits stay the same: the prompt's last position and 8 generated
+  tokens, hashed. A faster value with other logits is listed as needing a KL check first.
+  - Qwen4 and Flash Next are swept in both modes.
+  - `-AttnPlans "a;b"` runs a list of your own, `-AttnAll` the whole grid, and `-AttnAbba` runs each value as
+    defaults, it, it, defaults for noisy GPUs.
+  - It prints the expected time once the defaults are measured.
+  - It runs only when asked, `-Phases A` (or `-Phases GPAXDTKM` with the others): the default phases stay
+    `GPXDTKM`, so a sweep run for other reasons takes no longer. `bench/gpu_sweep.sh` has the same
+    phase (`--attn-contexts`, `--attn-plans`, `--attn-all`, `--attn-abba`).
+
 - **The Qwen models' attention choices moved into the shared GEMM layer.** Which attention kernel a step runs
   (`attn_q8`, `attn_q8` on XMX, the flash attention `attn_fx`, the split prompt attention, `attn_fa`, the decode
   kernels) and its settings were picked in several places. A plan now holds them: `plan_attention` in
