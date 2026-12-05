@@ -672,7 +672,23 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       zlog::eprintf("inferzero: Arc 140T preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
                     "--budget 0 decodes them just in time and turns it on\n", opt.w8_budget_gb);
     h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/xe2/engine_xe2.h)
-    if (xe2_replay_default()) zrt::rp_default_on(zrt::D().index);  // (a GPU kind's replay default: none since 2026-12-05, engine_xe2.h)
+    // (replay, the generation steps from recorded mutable command lists, was removed on 2026-12-05 (the user): neutral
+    //  or slower than the immediate list on every card measured. A user's ARC_REPLAY gets one line, not silence;
+    //  ARC_REPLAY_PROBE, named in the 2026.12.05.03 notes, points to ARC_LAUNCH_STATS, which keeps its measurement)
+    if (getenv("ARC_REPLAY")) {
+      static std::once_flag said;
+      std::call_once(said, [] {
+        zlog::eprintf("inferzero: ARC_REPLAY: replay was removed on 2026-12-05 (it measured slower than the immediate "
+                      "list); ignored\n");
+      });
+    }
+    if (getenv("ARC_REPLAY_PROBE")) {
+      static std::once_flag said;
+      std::call_once(said, [] {
+        zlog::eprintf("inferzero: ARC_REPLAY_PROBE: replay was removed on 2026-12-05; ignored (ARC_LAUNCH_STATS=1 "
+                      "gives its GPU idle time after host waits)\n");
+      });
+    }
     h8_dp4a_ = !p140_ && !h8_auto_ && h8_dp4a_wanted();  // (every prompt chunk on iGPUs without XMX: engine_xe2.h)
     h8_init();  // (H8 prompt GEMMs, ARC_H8=1: zero/engine_h8.h; after q2_init, before alloc_buffers)
     p140_ = p140_ && h8_;
@@ -965,47 +981,6 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, src, CL_TRUE, 0, (size_t)T * W * 4, pp_out_->data() + (size_t)t0 * W, 0, nullptr,
                                  nullptr));
   }
-  // (ARC_REPLAY's families, 2026-11-24: Inkling 2 first (the Researcher's plan); one GPU, no layer split, no DSpark,
-  //  no profile (its events go through the immediate list). UNTESTED HERE: no build or run on the laptop)
-  //  (set but not covered: one line why, the switch-line rule; the Researcher's review of ede9772, 6)
-  mutable bool rp_said_ = false;
-  bool replay_family() const {
-    if (!zrt::rp_env(zrt::D().index)) return false;
-    // (every model's one-token steps since 2026-12-02: the laptop's 125H, golden base and 128 generated tokens against
-    //  ARC_REPLAY=0 bit for bit with 0 steps falling back on the 4B, the 27B, the 35B-A3B and both Inkling 2 Mini files;
-    //  drafting's verification passes, 2-8 rows, run as without it)
-    const char* why = dsp_ ? "not with DSpark drafting"
-                      : profile ? "not with the profiler"
-                      : zrt::tp_guarded || !pp_first() || !pp_last() ? "not on a split model"
-                      : nullptr;
-    if (why && !rp_said_ && (rp_said_ = true) && first_for_device("replay_not_used"))  // (the flag first: no lock a token)
-      zlog::eprintf("inferzero: %s: %s\n", zrt::rp_unused(), why);
-    if (why) return false;
-    // (2026-12-05: not where a step can miss an expert, the expert cache with experts not in it (the SSD, the RAM
-    //  tier, the CPU's share ARC_XCPU, the split token): replayed steps with cache misses gave wrong output on the
-    //  laptop, Qwen4 / the 35B-A3B / Inkling with a small cold cache, golden base and short changed against replay off;
-    //  ARC_XSPLIT=0 right. The cause is not found yet. A step with every expert in the cache (XCache::all_in, checked
-    //  here as the MoE layers check it) replays as before; ARC_REPLAY_FORCE=1 replays the others too, for tests only.
-    //  Checked at every step; a cache shrunk during a step ends that step's replay at its next MoE layer, rp_miss_stop)
-    if (xc_ && !rp_forced() && !(xc_->all_in_ok || xc_->all_in())) {
-      if (!rp_miss_said_ && (rp_miss_said_ = true) && first_for_device("replay_not_used_streamed"))
-        zlog::eprintf("inferzero: %s: streamed experts (replay with cache misses gave wrong output, 2026-12-05; "
-                      "ARC_REPLAY_FORCE=1 for tests only)\n", zrt::rp_unused());
-      return false;
-    }
-    return true;
-  }
-  mutable bool rp_miss_said_ = false;
-  static bool rp_forced() {
-    static const bool force = getenv("ARC_REPLAY_FORCE") && atoi(getenv("ARC_REPLAY_FORCE")) != 0;
-    return force;
-  }
-  // (a MoE layer of a replayed step that finds the cache no longer holding every expert: shrink(), a launch or a list
-  //  out of memory during the step. The step goes on without replay from this layer, as a step at its end: its
-  //  segment flushed, its event signalled; the next step's replay_family says no. Nothing when no step is replayed)
-  void rp_miss_stop() const {
-    if (xc_ && !xc_->all_in_ok && !rp_forced()) zrt::rp_end();
-  }
   const std::vector<float>& forward(const int* tokens, int n) {
     deferred_ = false;  // (engine_compact.h: this call's head, if deferred, sets it again)
     TP_MIRROR(forward(tokens, n), TpMirror::kLogits, 0);
@@ -1042,13 +1017,6 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       const int T = std::min(step, n - c0);
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
-      // (ARC_REPLAY, zero/replay.h: a generated token's step goes to the GPU as lists recorded once per segment shape
-      //  and replayed; the step's code runs unchanged, its launches noted. Every model, replay_family)
-      //  (QSA (Qwen4, Flash Next, the QSA 27B): a step that completes a block of a layer's ratio launches qsa_pool too,
-      //   and past the dense range qsa_q: their segments are shapes of their own, each with its list. Until 2026-12-05
-      //   a step was one recording, and such steps needed keys of their own: one key for all fell back every time the
-      //   kinds alternated, Qwen4 on a B580 and the laptop, #123)
-      zrt::RpScope replay_step(n == 1 && replay_family());
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);

@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, replay removed** (`zero/replay.h` deleted, its hooks in `zero/clrt.h` and `zero/engine.h`; the user:
+  "can you do housekeeping by deleting these slow replay"). Removed, no speed change: off by default everywhere since
+  2026.12.05.03, so the default path is the same code.
+  - Accuracy, the laptop (125H): golden base and short on six models (Qwen3.5 4B / 9B, Qwen3.8 27B, Qwen3.6 35B-A3B,
+    Inkling 2 Mini, Qwen4-35B-A3B), 12 / 12 bit for bit against main; `ARC_BATCH=64` (Alchemist's batched lists,
+    forced) on the 4B, 2 / 2 bit for bit; `ARC_REPLAY=1 ARC_REPLAY_PROBE=1` on the 4B, bit for bit, each with its
+    one "ignored" line.
+  - Launches: the launch budget on the six models, launches and activation bytes a token and a 512 chunk as their
+    rows. Host time a token, the 4B / 9B, the lowest of 5, A B B A against main's build: main 1,490 / 2,560 and
+    2,010 / 2,460 µs, removed 1,580 / 1,950 and 1,620 / 2,290 µs (the same within the laptop's noise; the first
+    pass, lowest of 3, had both over the 1.5x line under load, as main's merge run did with the 9B).
+
 - **2026-12-05, replay off by default on every GPU** (`zero/xe2/engine_xe2.h` `xe2_replay_default`: false; the user:
   "just use immediate list if it faster"). A default change on the B-series only; `ARC_REPLAY=1` turns replay on.
   - Speed: the B-series' generation as with `ARC_REPLAY=0`, measured by users against replay on:

@@ -2,6 +2,17 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Replay removed.** The engine no longer records generation steps into mutable command lists and replays them
+  (`zero/replay.h` and its hooks are gone). It measured slower than the immediate list wherever users measured it,
+  and it was off by default on every GPU since 2026.12.05.03, so nothing changes for anyone who did not set it.
+  - `ARC_REPLAY` is ignored: if it is set, the log says once
+    `ARC_REPLAY: replay was removed on 2026-12-05 (it measured slower than the immediate list); ignored`.
+  - `ARC_REPLAY_FORCE`, `ARC_REPLAY_WHY`, `ARC_REPLAY_EV` and `ARC_REPLAY_HEAD` are gone.
+  - `ARC_REPLAY_PROBE` is ignored with a line of its own, too. Its measurement of the GPU's idle time after a host
+    wait stays, under `ARC_LAUNCH_STATS=1`, and the line says so.
+  - Alchemist's batched lists (`ARC_BATCH`, on by default there) stay as they are, with the same launches.
+  - `bench/replay_probe.cpp` stays as a standalone probe of a card's launch costs.
+
 - **The expert stats time the host's gap after each routing read.** For a MoE model whose experts are streamed, every
   layer of a generated token waits for its routing, then the host splits the experts into cached and missing ones
   before the GPU gets its next kernel. A new line in the expert stats gives that read and that gap, by the layer's

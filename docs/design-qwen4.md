@@ -247,7 +247,8 @@ section 2):
    - **The check mode** prints each expert plan with its values; the experts' route still comes from the plan, not
      from a catalog search, as before.
 4. **The submission layer with replay** for every model, as the plan requires. Qwen4's done condition: 0 fallbacks
-   on the B-series.
+   on the B-series. **Replay part: removed 2026-12-05 (the user)**: slower than the immediate list on Qwen4 on two
+   Pro B60s and a Pro B50 (-0.6 to -5 %), so there is nothing left to fall back from.
 5. **The DeltaNet chain and the attention on the shared tile functions**, QSA's indexer included. Then, as its own
    KL-checked step, **the rotated k8v4 KV cache** (int8 K, V rotated per head and stored in 4 bits; plan section 5g
    lever 12, moved here by the user on 2026-12-04). It is opt-in first, checked on QSA's own cache, with KL token by
