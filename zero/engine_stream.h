@@ -456,6 +456,19 @@
   int xall_prev_il_ = 1 << 30;   // (ARC_XALL: the last MoE layer of one token; a lower one starts the next token)
   using hclk = std::chrono::steady_clock;
   static double hms(hclk::time_point a) { return std::chrono::duration<double, std::milli>(hclk::now() - a).count(); }
+  // (2026-12-05, GPU-side routing step 3a: a one-token split layer's routing read (engine_moe.h), and the host's time
+  //  from its return to the layer's first expert kernel, when the GPU has no kernel queued. By the layer's experts:
+  //  0 hits and misses (the hits' kernels go first), 1 all hits, 2 misses read first (the SSD, the RAM tier or the
+  //  CPU's share in it). What a hit / miss split on the GPU would remove: kinds 0 and 1)
+  double split_read_ms_ = 0, gap_ms_[3] = {0, 0, 0};
+  uint64_t split_reads_ = 0, gap_n_[3] = {0, 0, 0};
+  hclk::time_point gap_t0_;
+  bool gap_on_ = false;
+  void gap_end(int kind) {
+    gap_ms_[kind] += hms(gap_t0_);
+    ++gap_n_[kind];
+    gap_on_ = false;
+  }
   void stream_layer(Layer& L, int T, bool gemm, const int* tl1 = nullptr) {
     const int NU = hp.n_expert_used;
     const auto h0 = hclk::now();
@@ -578,6 +591,17 @@
       snprintf(g, sizeof g, "\nhost, one-token steps: %llu layer waits, routing reads %.0f ms (%.3f ms a wait), ensure %.0f ms (%.3f ms a wait)",
                (unsigned long long)gen_waits_, gen_sync_ms_, gen_sync_ms_ / gen_waits_, gen_ensure_ms_, gen_ensure_ms_ / gen_waits_);
       out += g;
+    }
+    if (split_reads_) {  // (step 3a: a split layer's read, then the host until its first expert kernel)
+      char s[320];
+      snprintf(s, sizeof s,
+               "\nhost, split layers: %llu routing reads %.0f ms (%.3f ms a read); then to the first expert kernel: "
+               "hits and misses %llu, %.0f ms (%.3f); all hits %llu, %.0f ms (%.3f); misses read first %llu, %.0f ms (%.3f)",
+               (unsigned long long)split_reads_, split_read_ms_, split_read_ms_ / split_reads_,
+               (unsigned long long)gap_n_[0], gap_ms_[0], gap_ms_[0] / std::max<uint64_t>(1, gap_n_[0]),
+               (unsigned long long)gap_n_[1], gap_ms_[1], gap_ms_[1] / std::max<uint64_t>(1, gap_n_[1]),
+               (unsigned long long)gap_n_[2], gap_ms_[2], gap_ms_[2] / std::max<uint64_t>(1, gap_n_[2]));
+      out += s;
     }
     return out;
   }
