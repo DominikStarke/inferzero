@@ -461,7 +461,9 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 //  a branch around the load; the same values)
 // (255 / the bound by native_divide: the reciprocal and product the division compiles to for a normal bound, without
 //  its cases for huge, denormal or equal operands (~17 instructions a tile); a bound under 2^-100 packs a zero P,
-//  whose keys added below 2^-80 of the row's sum before. 35B and the 12 golden hashes bit for bit)
+//  whose keys added below 2^-80 of the row's sum before. 35B and the 12 golden hashes bit for bit. ocloc 26.40 on
+//  mtl-h, arl-h, dg2-g10, bmg-g21 and ptl-h: the division's path for a bound in 2^-100..2^73 other than 255 is the
+//  same math.inv and multiply by 255 on each)
 #define PV_PACK(c, valid, sob)                                                          \
   const float vs_ = vsc[(sob) + (c) * 16];                                              \
   const float vs = (valid) ? vs_ : 0.0f, vmt = sub_group_reduce_max(vs);                \

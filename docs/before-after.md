@@ -93,6 +93,10 @@ That property is what every speed change is held to:
     / 14.58 s (-0.8 %; `native_divide` alone -0.2 to -0.4 %, the offsets alone within noise).
   - Accuracy: bit for bit. 4K logits (the prompt and 8 tokens) against main: the 27B, the 35B-A3B with k4 on and off,
     Qwen4 precise and fast; Qwen4 fast at 8K (its QSA form) the same. Golden base and short, 12 / 12 against main.
+    `native_divide` on the other kinds, ocloc 26.40 (arl-h, dg2-g10, bmg-g21, ptl-h, as on mtl-h): the exact division
+    is `math.inv` of the bound times 255, plus branches for a bound at or above 2^73, a denormal one and one equal to
+    255; `native_divide` is the same `math.inv` and multiply without them. The bounds that reach it (above 2^-100,
+    `pb` <= 1 times a V scale) take the same path on each, so the bits stay the same there too.
   - Spills, ocloc 26.40: 0 on mtl-h, arl-h, dg2-g10 and bmg-g21 in the forms that run (the 35B, the 27B, the 4B / 9B,
     with and without k4), but Qwen4's QSA form on mtl-h, 256 -> 192 and 320 -> 256 with k4 (the laptop's driver: 0).
     The 27B's k4 form, which the plan never builds (3 q heads a sub-group), 384 -> 480 on arl-h / dg2-g10.

@@ -10,7 +10,8 @@
   - Each V scale is read in every lane, then the unused ones are set to 0. Before, the read sat inside a branch.
   - The K, V and scale reads add a 32-bit offset to pointers set once per work-group, not 64-bit sums every tile.
   - The factor that scales P to 8 bits uses `native_divide`. For these values it gives the same bits as the exact
-    division, without that division's cases for huge, tiny or equal operands.
+    division, without that division's cases for huge, tiny or equal operands, on every GPU kind (checked in the
+    compiled code for Meteor Lake, Arrow Lake, Alchemist, Battlemage and Panther Lake).
   - On the laptop, the 35B-A3B at a 32K prompt: attention 14.9 -> 14.4 s, the prompt +2 %.
 
 - **Meteor Lake: the prompt attention reads K four words at a time (`ARC_ATTN_PLAN` key `k4`).** `attn_q8`, the prompt
