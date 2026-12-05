@@ -2,7 +2,8 @@
 # (Arc iGPUs, A-series, B-series, Data Center GPU Max). bench/gpu_sweep.sh is the same for Linux; the two must stay the
 # same (change both together). Paste the whole output into the GitHub issue.
 #   .\bench\gpu_sweep.ps1 -Model <Qwen3.8 27B or another dense gguf> [-MoeModel <35B-A3B or Flash Next gguf>]
-#        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
+#        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPAXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
+#        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll]
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench\f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
 # Phases (all by default, in this order; -Phases picks some):
@@ -14,6 +15,20 @@
 #         "same", or "differs: needs a KL check";
 #      C  the best combination: only each setting's best value, added one at a time from the largest gain down, each
 #         kept only when the run gets faster still; then the defaults against it at tg128 and each context's prompt;
+#   A  the attention at depth (the Qwen models; -Model, then -MoeModel; Qwen4 / Flash Next in both modes, the precise
+#      default and ARC_FN_PRECISE=0): each candidate ARC_ATTN_PLAN (zero/gemm/attn_plan.h) against the defaults at each
+#      -AttnContexts prompt (default 4096,16384,32768; -Quick 4096,16384): one runz --bench-pp N --n 256 --prof run
+#      (ARC_BENCH_RUNS=2: the first prompt pass timed, the second profiled for the attention kernels' ms, then 256
+#      tokens generated at that depth, tg256), and the logits' hash: the same ids as --bench-pp through --tokens-file,
+#      --n 8 --dump-logits (the prompt's last position and 8 tokens at that depth, where the decode split's keys act).
+#      The candidates come from the model's own plan (ARC_GEMM_PLAN=1's attention lines: its route, q heads a kv head,
+#      values): attn_q8's hs / tpw and attn_ps on DP4a GPUs, attn_fx's nt / nh / pf / pfd / grf / qre and the q8 / q8x
+#      routes on 16-lane XMX, attn_fa's gq in the precise mode, the decode split's keys everywhere; -AttnAll the whole
+#      grid, -AttnPlans "a;b;c" a list of your own (the plans separated by ";", each passed whole through the
+#      environment). "same" logits: the candidate may win on speed alone; "differs": it needs a KL check before it can
+#      become a default (attn_fx against attn_q8 changes the numbers by design). -AttnAbba: each candidate as defaults,
+#      it, it, defaults (for noisy GPUs such as iGPUs). It prints the expected time once the defaults are measured;
+#      ~30-60 minutes a model at the default contexts on a B-series card, hours on an iGPU at 32K;
 #   X  8-lane XMX GPUs (A-series, the Arc 140T): bin\xw_peak --all, every form of the prompt GEMM (~600 tiles, work-
 #      groups, local memory stages, prefetches; each built, spills dropped, timed after an untimed launch, the best
 #      checked bit for bit), then its best 3 per chunk size as the engine's switches in the model at each context,
@@ -39,8 +54,12 @@ param(
   [string]$MoeModel = "",
   [string]$DFlash = "",
   [string]$Device = "",
-  [string]$Phases = "GPXDTKM",
+  [string]$Phases = "GPAXDTKM",
   [string[]]$Contexts = @(),  # (a list: -Contexts 512,4096 unquoted arrives as an array, quoted or through -File as one string; #5)
+  [string[]]$AttnContexts = @(),
+  [string]$AttnPlans = "",
+  [switch]$AttnAbba,
+  [switch]$AttnAll,
   [string]$XwArgs = "",
   [switch]$Quick,
   [switch]$Fresh
@@ -89,13 +108,18 @@ $TILES8 = @("32x16 (default)|", "32x32|ARC_GEMM_XW_NC=2", "16x32|ARC_GEMM_XW_TM=
 $TILES16 = @("32x64 (default)|", "32x32|ARC_GEMM_XW_NC=2", "32x96|ARC_GEMM_XW_NC=6", "32x128|ARC_GEMM_XW_NC=8",
   "16x128|ARC_GEMM_XW_TM=16 ARC_GEMM_XW_NC=8", "64x64|ARC_GEMM_XW_TM=64", "32x64 WGX 1|ARC_GEMM_XW_WGX=1", "32x64 WGX 2|ARC_GEMM_XW_WGX=2")
 $vars = @("ARC_GEMM_XW_TM", "ARC_GEMM_XW_NC", "ARC_BENCH_RUNS", "ARC_GEMM_XW_BIG", "ARC_GEMM_XW_EPI2", "ARC_GEMM_XW_DB",
-  "ARC_GEMM_XW_SLM_TILE", "ARC_GEMM_XW_SLM_WG", "ARC_GEMM_XW_SLM_CPS", "ARC_GEMM_XW_PTR", "ARC_GEMM_XW_WGX", "ARC_GEMM_XW_LOCK", "ARC_GEMM_XW_2D", "ARC_GEMM_XW_C_RND", "ARC_GEMM_XW_PF", "ARC_GEMM_XW_PFD", "ARC_GEMM_XW_PFL") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
+  "ARC_GEMM_XW_SLM_TILE", "ARC_GEMM_XW_SLM_WG", "ARC_GEMM_XW_SLM_CPS", "ARC_GEMM_XW_PTR", "ARC_GEMM_XW_WGX", "ARC_GEMM_XW_LOCK", "ARC_GEMM_XW_2D", "ARC_GEMM_XW_C_RND", "ARC_GEMM_XW_PF", "ARC_GEMM_XW_PFD", "ARC_GEMM_XW_PFL",
+  "ARC_ATTN_PLAN", "ARC_GEMM_PLAN", "ARC_FN_PRECISE") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
 function Vals([string]$item) { $p = $item -split '\|'; if ($Quick) { $p[2] -split ' ' } else { $p[1] -split ' ' } }
 $Contexts = (@($Contexts) | Where-Object { $_ }) -join ','  # (either form, to one comma list)
 if (-not $Contexts) { $Contexts = if ($Quick) { "512,4096" } else { "512,4096,32768,max" } }
 $ctxList = @($Contexts -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 foreach ($c in $ctxList) { if ($c -ne "max" -and -not ($c -match '^\d+$' -and [int]$c -ge 64)) { throw "-Contexts: numbers of at least 64 or max ($c)" } }
+$AttnContexts = (@($AttnContexts) | Where-Object { $_ }) -join ','
+if (-not $AttnContexts) { $AttnContexts = if ($Quick) { "4096,16384" } else { "4096,16384,32768" } }
+$attnCtx = @($AttnContexts -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($c in $attnCtx) { if (-not ($c -match '^\d+$' -and [int]$c -ge 512)) { throw "-AttnContexts: numbers of at least 512 ($c)" } }
 
 # --- the saved runs (going on after an interruption): each finished run's output under a key of the model, its
 # settings, its arguments and how many times that run came before, in a folder per model, device and build
@@ -275,6 +299,169 @@ function Check-And-Combine([string]$m, [string]$kind, $win) {
   $script:comboBest = $cur
 }
 
+# --- A: the attention at depth, ARC_ATTN_PLAN's candidates against the defaults (the Qwen models)
+# The model's plan from a short run's ARC_GEMM_PLAN=1 attention lines: its q heads a kv head, the prompt chunk's route
+# and values, the decode's values ("T 1 -> attn_dec"; Qwen4 / Flash Next's precise mode decodes through attn_fa)
+function Attn-Probe([string]$m, [string]$base) {
+  $o = Invoke-Runz $m ((($base, "ARC_GEMM_PLAN=1") | Where-Object { $_ }) -join " ") @("--bench-pp", "512", "--n", "4")
+  $p = @{ hpg = 0; hd = 0; route = ""; vals = @{}; dec = @{} }
+  foreach ($l in $o) {
+    if ($l -notmatch 'gemm-layer plan: attention \| hpg (\d+) hd (\d+) \| T (\S+) -> (\S+)[^|]*\| ([^|]*)') { continue }
+    $p.hpg = [int]$Matches[1]; $p.hd = [int]$Matches[2]; $t = $Matches[3]; $route = $Matches[4]; $v = $Matches[5]
+    if ($t -eq '>=256' -and $route -ne 'attn_dec') {
+      $p.route = $route
+      # (key value pairs, not "work-group 512")
+      foreach ($mm in [regex]::Matches($v, '(?<![-a-z])([a-z]+) (-?\d+)')) { $p.vals[$mm.Groups[1].Value] = [int]$mm.Groups[2].Value }
+    }
+    if ($t -eq '1' -and $route -eq 'attn_dec' -and $l -match 'split sg (\d+) smax (\d+) grf (\d+) kw8 (\d+)') {
+      $p.dec = @{ sg = [int]$Matches[1]; smax = [int]$Matches[2]; grf = [int]$Matches[3]; kw8 = [int]$Matches[4]; len = 256 }
+      if ($l -match 'len (\d+)') { $p.dec.len = [int]$Matches[1] }
+    }
+  }
+  $p
+}
+function Divs([int]$n) { @(1..$n | Where-Object { $n % $_ -eq 0 }) }
+function Pow2([double]$n) { $i = [int]$n; $i -eq $n -and $i -gt 0 -and ($i -band ($i - 1)) -eq 0 }
+# The candidates: the values the kernels take (as zero/gemm/attn_plan.h checks them), today's left out
+function Attn-Cands($p, [bool]$qsa) {
+  $c = [System.Collections.Generic.List[string]]::new()
+  # (returned as its items: the caller collects them with @(); a list returned whole came back as one item)
+  if ($AttnPlans) { foreach ($s in ($AttnPlans -split ';')) { if ($s.Trim()) { $c.Add(($s -replace ' ', '')) } }; return $c.ToArray() }
+  $h = $p.hpg; $v = $p.vals
+  if ($p.route -in 'attn_q8', 'attn_q8x') {
+    foreach ($hs in (Divs $h)) { if ($hs -ne $v.hs -and (Pow2 ($h / $hs)) -and $h / $hs -le 32) { $c.Add("hs=$hs") } }
+    $nsp = $h / $v.hs
+    foreach ($t in 8, 16, 32, 64) { if ($t -ne $v.tpw -and (Pow2 (16 * $nsp * $t)) -and 16 * $nsp * $t -le 1024) { $c.Add("tpw=$t") } }
+  }
+  # (attn_ps: 256-dim heads, not the sparse masks' path; a sub-group's rows PTT x PHG at most 8, a work-group of
+  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 1,024; without -AttnAll only 512 and 4-8 rows)
+  if (-not $qsa -and $p.hd -eq 256 -and $p.route -in 'attn_q8', 'attn_q8x', 'attn_fx') {
+    foreach ($pns in 2, 4) { foreach ($phg in (Divs $h)) { foreach ($ptt in 1, 2, 4) { foreach ($ptpw in 8, 16, 32) {
+      if ($ptpw % $ptt) { continue }
+      $prh = $ptt * $phg; $lsz = 16 * ($h / $phg) * ($ptpw / $ptt) * $pns
+      if ($prh -gt 8 -or -not (Pow2 $lsz) -or $lsz -lt 256 -or $lsz -gt 1024) { continue }
+      if (-not $AttnAll -and ($lsz -ne 512 -or $prh -lt 4)) { continue }
+      $c.Add("ps,pns=$pns,phg=$phg,ptt=$ptt,ptpw=$ptpw")
+    } } } }
+  }
+  if ($p.route -eq 'attn_fx') {
+    foreach ($nh in (Divs $h)) {
+      if ($nh -gt 8) { continue }
+      foreach ($nt in 4, 8, 16, 32) {
+        $n = $nt * $nh
+        if ($n -gt 32 -or ($nt -eq $v.nt -and $nh -eq $v.nh) -or (-not $AttnAll -and $n -lt 16)) { continue }
+        $c.Add("nt=$nt,nh=$nh")
+      }
+    }
+    foreach ($d in 1..4) { if ($d -ne $v.pfd) { $c.Add("pfd=$d") } }
+    $c.Add("pf=" + (1 - $v.pf)); $c.Add("grf=" + $(if ($v.grf -eq 128) { 256 } else { 128 })); $c.Add("qre=" + (1 - $v.qre))
+    $c.Add("q8x"); $c.Add("q8")  # (the numbers change against attn_fx: a KL check before either could be a default)
+  }
+  if ($p.route -eq 'attn_fa') { foreach ($g in 1, 2, 4, 8) { if ($h % $g -eq 0 -and $g -ne $v.gq) { $c.Add("gq=$g") } } }
+  if ($p.dec.Count) {
+    $d = $p.dec
+    foreach ($x in 128, 256, 512) { if ($x -ne $d.sg) { $c.Add("dsg=$x") } }
+    foreach ($x in 64, 128, 512) { if ($x -ne $d.smax) { $c.Add("dsmax=$x") } }
+    $c.Add("dgrf=" + $(if ($d.grf -eq 128) { 256 } else { 128 })); $c.Add("kw8=" + (1 - $d.kw8))
+    $c.Add("ds=0"); $c.Add("ds=1")
+    foreach ($x in 512, 1024) { if ($x -ne $d.len) { $c.Add("dslen=$x") } }
+  }
+  $c.ToArray()
+}
+# --bench-pp's prompt as ids (runz: 1000 + i * 7919 mod 50000), for the logits' run
+$script:attnIds = @{}
+function Attn-Ids([int]$n) {
+  if (-not $script:attnIds.ContainsKey($n)) {
+    $f = Join-Path $tmp "ids$n.txt"; $sb = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt $n; $i++) { if ($i) { [void]$sb.Append(',') }; [void]$sb.Append(1000 + ([long]$i * 7919) % 50000) }
+    [IO.File]::WriteAllText($f, $sb.ToString(), (New-Object Text.UTF8Encoding $false)); $script:attnIds[$n] = $f
+  }
+  $script:attnIds[$n]
+}
+function Attn-Set([string]$base, [string]$x) { (($base, $(if ($x) { "ARC_ATTN_PLAN=$x" } else { "" }), "ARC_BENCH_RUNS=2") | Where-Object { $_ }) -join " " }
+# one candidate at one context: the first prompt pass's tok/s, the profiled second pass's attention kernels (ms), tg256
+function Attn-Run([string]$m, [string]$sset, [int]$c) {
+  $o = Invoke-Runz $m $sset @("--bench-pp", "$c", "--n", "256", "--prof")
+  $pp = 0.0; foreach ($l in $o) { if ($l -match "^pp$c run 0: [\d.]+ ms\s+->\s+([\d.]+) tokens/s") { $pp = [double]::Parse($Matches[1], $inv) } }
+  $rows = Prof-Rows $o; $at = 0.0; foreach ($k in $rows.Keys) { if ($k -like "attn*") { $at += $rows[$k] } }
+  $n = $o | Where-Object { $_ -match 'ARC_ATTN_PLAN=[^:]*: ' } | Select-Object -First 1
+  @{ pp = $pp; attn = $at; tg = (TG $o); note = $(if ($n) { ($n -replace '^.*?ARC_ATTN_PLAN=[^:]*: ', '').Trim() } else { "" }) }
+}
+# the same prompt's last position and 8 tokens at that depth (--dump-logits), SHA-256
+function Attn-Hash([string]$m, [string]$sset, [int]$c) {
+  $hf = Saved-Path "ahash|$m|$sset|$c" ".hash"
+  if (Test-Path $hf) { Show-Progress "(saved) the logits at $c"; return (Get-Content -Encoding UTF8 $hf -Raw).Trim() }
+  $f = Join-Path $tmp "al.bin"; Remove-Item $f -ErrorAction SilentlyContinue
+  $null = Invoke-Runz $m $sset @("--tokens-file", (Attn-Ids $c), "--n", "8", "--dump-logits", $f)
+  $h = if (Test-Path $f) { (Get-FileHash -Algorithm SHA256 $f).Hash.Substring(0, 16) } else { "failed" }
+  if ($h -ne "failed") { [IO.File]::WriteAllText($hf, $h) }
+  $h
+}
+function Attn-Avg($a, $b) { if (-not $b) { return $a }; @{ pp = ($a.pp + $b.pp) / 2; attn = ($a.attn + $b.attn) / 2; tg = ($a.tg + $b.tg) / 2; note = $a.note } }
+function Attn-Sweep([string]$m, [string]$base, [string]$label, [bool]$qsa) {
+  Write-Output ""; Write-Output "=== A. the attention at depth: $label"
+  Start-Phase "A" 1
+  $p = Attn-Probe $m $base
+  if (-not $p.hpg -or -not $p.route) { Write-Output "skipped: no attention plan lines (the model does not read ARC_ATTN_PLAN, or the build is older)"; return }
+  $script:attnFa = $p.route -eq 'attn_fa'
+  $cands = @(Attn-Cands $p $qsa)
+  $vtxt = ($p.vals.Keys | Sort-Object | ForEach-Object { "$_ $($p.vals[$_])" }) -join ", "
+  $dtxt = if ($p.dec.Count) { "decode split sg $($p.dec.sg) smax $($p.dec.smax) grf $($p.dec.grf) kw8 $($p.dec.kw8) len $($p.dec.len)" } else { "decode through $($p.route)" }
+  Write-Output ("the plan: {0} q heads a kv head, {1} dims; prompt chunks {2} ({3}); {4}" -f $p.hpg, $p.hd, $p.route, $vtxt, $dtxt)
+  Write-Output ("{0} candidates at {1} tokens{2}: {3}" -f $cands.Count, ($attnCtx -join ' / '), $(if ($AttnAbba) { ", each as defaults, it, it, defaults" } else { "" }), ($cands -join '  '))
+  $runsPer = if ($AttnAbba) { 4 } else { 1 }
+  Start-Phase "A" ($attnCtx.Count * (3 + $cands.Count * ($runsPer + 1)))
+  # the defaults at every context first, timed for the expected time
+  $d0 = @{}; $dh = @{}; $secs = 0.0; $saved = $false
+  foreach ($c in $attnCtx) {
+    $t0 = [DateTime]::Now
+    $d0[$c] = Attn-Run $m (Attn-Set $base "") ([int]$c); $dh[$c] = Attn-Hash $m (Attn-Set $base "") ([int]$c)
+    $dt = ([DateTime]::Now - $t0).TotalSeconds; $secs += $dt; if ($dt -lt 2) { $saved = $true }
+  }
+  if (-not $saved) {
+    Write-Output ("expected time: ~{0} ({1} runs of the defaults took {2}; each candidate costs about as much{3})" -f
+      (Fmt-T ($secs * ($cands.Count * (1 + $runsPer / 2.0) + 1))), (2 * $attnCtx.Count), (Fmt-T $secs), $(if ($AttnAbba) { ", with its defaults twice" } else { "" }))
+  }
+  $r = @{}; $hh = @{}; $dd = @{}
+  foreach ($c in $attnCtx) {
+    foreach ($x in $cands) {
+      $s = Attn-Set $base $x
+      if ($AttnAbba) {
+        $a1 = Attn-Run $m (Attn-Set $base "") ([int]$c); $b1 = Attn-Run $m $s ([int]$c); $b2 = Attn-Run $m $s ([int]$c); $a2 = Attn-Run $m (Attn-Set $base "") ([int]$c)
+        $r["$x|$c"] = Attn-Avg $b1 $b2; $dd["$x|$c"] = Attn-Avg $a1 $a2
+      } else { $r["$x|$c"] = Attn-Run $m $s ([int]$c); $dd["$x|$c"] = $d0[$c] }
+      $hh["$x|$c"] = if ($r["$x|$c"].note -match 'left out|not known') { "-" } else { Attn-Hash $m $s ([int]$c) }
+    }
+  }
+  $d1 = @{}; foreach ($c in $attnCtx) { $d1[$c] = Attn-Run $m (Attn-Set $base "") ([int]$c) }
+  foreach ($c in $attnCtx) {
+    Write-Output ""
+    Write-Output ("--- A at {0} tokens: the prompt (tok/s, the first pass), its attention kernels (ms, the profiled pass), tg256 at that depth, the logits{1}" -f $c,
+      $(if ($AttnAbba) { "; each change against its own defaults' pair" } else { "" }))
+    Write-Output ("{0,-36} {1,18} {2,18} {3,16}   {4}" -f "plan", "pp$c", "attention ms", "tg256", "logits")
+    Write-Output ("{0,-36} {1,18} {2,18} {3,16}   {4}" -f "defaults", (F $d0[$c].pp), (F $d0[$c].attn), (F $d0[$c].tg 2), $dh[$c])
+    $bp = ""; $bpv = 0; $bt = ""; $btv = 0; $kl = @()
+    foreach ($x in $cands) {
+      $q = $r["$x|$c"]; $b = $dd["$x|$c"]; $h = $hh["$x|$c"]
+      $same = $h -eq $dh[$c]
+      $lg = if ($h -eq "-") { "left out: " + $q.note } elseif ($same) { "same" } elseif ($h -eq "failed") { "failed" } else { "differs: needs a KL check" }
+      Write-Output ("{0,-36} {1,18} {2,18} {3,16}   {4}" -f $x, ((F $q.pp) + " " + (Pct $q.pp $b.pp)), ((F $q.attn) + " " + (Pct $q.attn $b.attn)),
+        ((F $q.tg 2) + " " + (Pct $q.tg $b.tg)), $lg)
+      if ($h -eq "-" -or $h -eq "failed") { continue }
+      $ppBar = $b.pp * 1.02; $tgBar = $b.tg * 1.02
+      if (-not $AttnAbba) { $ppBar = [Math]::Max($d0[$c].pp, $d1[$c].pp) * 1.02; $tgBar = [Math]::Max($d0[$c].tg, $d1[$c].tg) * 1.02 }
+      if ($q.pp -gt $ppBar -or $q.tg -gt $tgBar) { if (-not $same) { $kl += $x; continue } }
+      if ($same -and $q.pp -gt $ppBar -and $q.pp -gt $bpv) { $bpv = $q.pp; $bp = $x }
+      if ($same -and $q.tg -gt $tgBar -and $q.tg -gt $btv) { $btv = $q.tg; $bt = $x }
+    }
+    Write-Output ("{0,-36} {1,18} {2,18} {3,16}" -f "defaults again (drift)", ((F $d1[$c].pp) + " " + (Pct $d1[$c].pp $d0[$c].pp)),
+      ((F $d1[$c].attn) + " " + (Pct $d1[$c].attn $d0[$c].attn)), ((F $d1[$c].tg 2) + " " + (Pct $d1[$c].tg $d0[$c].tg)))
+    Write-Output ("pp{0}: {1}" -f $c, $(if ($bp) { "ARC_ATTN_PLAN=$bp " + (Pct $bpv $d0[$c].pp) } else { "the defaults (no plan 2 % faster with the same logits)" }))
+    Write-Output ("tg256 at {0}: {1}" -f $c, $(if ($bt) { "ARC_ATTN_PLAN=$bt " + (Pct $btv $d0[$c].tg) } else { "the defaults (no plan 2 % faster with the same logits)" }))
+    if ($kl.Count) { Write-Output ("faster with other logits (a KL check first): " + ($kl -join '  ')) }
+  }
+}
+
 # --- X: every gemm_xw8 form (bin\xw_peak --all), then its winners in the model at each context
 function Xw-All([string]$m) {
   Write-Output ""; Write-Output "=== X. every form of the XMX prompt GEMM (gemm_xw8 on 8 lanes, gemm_xw on 16) (bin\xw_peak --all), then the best in the model at each context"
@@ -423,6 +610,14 @@ $genBest = ""; $ppBest = ""
 #  phase K crashed on the array, manoreken2's B60, issue #4, release .21.02; the bash sweep was right)
 if (Has "G") { Sweep "G. generation" $Model "gen" $GEN; Check-And-Combine $Model "gen" $script:sweepWin; $genBest = $script:comboBest }
 if (Has "P") { Sweep "P. the prompt" $Model "pp" $PP; Check-And-Combine $Model "pp" $script:sweepWin; $ppBest = $script:comboBest }
+if (Has "A") {
+  # (each model; Qwen4 / Flash Next, whose precise mode runs attn_fa, then in the fast mode too: attn_q8 on the sparse masks)
+  foreach ($am in @(@($Model) + @($MoeModel | Where-Object { $_ }))) {
+    $script:attnFa = $false
+    Attn-Sweep $am "" ((Split-Path $am -Leaf) + ", the defaults") $false
+    if ($script:attnFa) { Attn-Sweep $am "ARC_FN_PRECISE=0" ((Split-Path $am -Leaf) + ", the fast mode (ARC_FN_PRECISE=0)") $true }
+  }
+}
 if (Has "X") {
   if ($xmx) { Xw-All $Model }  # (8 or 16 lanes: xw_peak takes the GPU's own, gemm_xw8 or gemm_xw)
   else { Write-Output ""; Write-Output "=== X. skipped: this GPU's log shows no XMX prompt GEMMs" }

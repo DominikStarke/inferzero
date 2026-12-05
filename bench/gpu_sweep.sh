@@ -3,8 +3,9 @@
 # (Arc iGPUs, A-series, B-series, Data Center GPU Max). bench/gpu_sweep.ps1 is the same for Windows; the two must stay
 # the same (change both together). Paste the whole output into the GitHub issue.
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
-#        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
-#        [--xw-args "..."] [--fresh]
+#        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPAXDTKM] [--contexts 512,4096,32768,max]
+#        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
+#        [--attn-all]
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench/f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
 # Phases (all by default, in this order; --phases picks some):
@@ -14,6 +15,21 @@
 #   D  drafting on a coding question (256 tokens): plain, the model's MTP block with 2-7 drafts, a DFlash2 drafter
 #      (--dflash), each one's text checked against plain (drafts are verified: it must be the same);
 #   M  the MoE model's settings (with --moe-model), generation and prompt;
+#   A  the attention at depth (the Qwen models; --model, then --moe-model; Qwen4 / Flash Next in both modes, the
+#      precise default and ARC_FN_PRECISE=0): each candidate ARC_ATTN_PLAN (zero/gemm/attn_plan.h) against the
+#      defaults at each --attn-contexts prompt (default 4096,16384,32768; --quick 4096,16384): one runz --bench-pp N
+#      --n 256 --prof run (ARC_BENCH_RUNS=2: the first prompt pass timed, the second profiled for the attention
+#      kernels' ms, then 256 tokens generated at that depth, tg256), and the logits' hash: the same ids as --bench-pp
+#      through --tokens-file, --n 8 --dump-logits (the prompt's last position and 8 tokens at that depth, where the
+#      decode split's keys act). The candidates come from the model's own plan (ARC_GEMM_PLAN=1's attention lines: its
+#      route, q heads a kv head, values): attn_q8's hs / tpw and attn_ps on DP4a GPUs, attn_fx's nt / nh / pf / pfd /
+#      grf / qre and the q8 / q8x routes on 16-lane XMX, attn_fa's gq in the precise mode, the decode split's keys
+#      everywhere; --attn-all the whole grid, --attn-plans "a;b;c" a list of your own (the plans separated by ";",
+#      each passed whole through the environment). "same" logits: the candidate may win on speed alone; "differs": it
+#      needs a KL check before it can become a default (attn_fx against attn_q8 changes the numbers by design).
+#      --attn-abba: each candidate as defaults, it, it, defaults (for noisy GPUs such as iGPUs). It prints the
+#      expected time once the defaults are measured; ~30-60 minutes a model at the default contexts on a B-series
+#      card, hours on an iGPU at 32K;
 #   then for G / P / M:
 #      H  the winners' logits against the defaults (a short prompt, --dump-logits, sha256): "same", or "differs: needs
 #         a KL check" (such a value can't be a default without one);
@@ -45,14 +61,19 @@ RUNZ="$ROOT/bin/runz"
 die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
-MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
+MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPAXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
+ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --model) [ $# -ge 2 ] || die "--model needs a file"; MODEL="$2"; shift 2 ;;
     --moe-model) [ $# -ge 2 ] || die "--moe-model needs a file"; MOE_MODEL="$2"; shift 2 ;;
     --device) [ $# -ge 2 ] || die "--device needs a number"; DEVICE="$2"; shift 2 ;;
-    --phases) [ $# -ge 2 ] || die "--phases needs letters (GPXDTKM)"; PHASES="$2"; shift 2 ;;
+    --phases) [ $# -ge 2 ] || die "--phases needs letters (GPAXDTKM)"; PHASES="$2"; shift 2 ;;
+    --attn-contexts) [ $# -ge 2 ] || die "--attn-contexts needs a list (4096,16384,32768)"; ATTN_CONTEXTS="$2"; shift 2 ;;
+    --attn-plans) [ $# -ge 2 ] || die "--attn-plans needs plans (\"hs=2;tpw=16\")"; ATTN_PLANS="$2"; shift 2 ;;
+    --attn-abba) ATTN_ABBA=1; shift ;;
+    --attn-all) ATTN_ALL=1; shift ;;
     --contexts) [ $# -ge 2 ] || die "--contexts needs a list (512,4096,32768,max)"; CONTEXTS="$2"; shift 2 ;;
     --xw-args) [ $# -ge 2 ] || die "--xw-args needs options"; XW_ARGS="$2"; shift 2 ;;
     --fresh) FRESH=1; shift ;;
@@ -74,6 +95,11 @@ has() { [[ "$PHASES" == *"$1"* ]]; }
 IFS=',' read -r -a CTX_LIST <<< "${CONTEXTS,,}"
 for c in "${CTX_LIST[@]}"; do
   [ "$c" = max ] || { [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 64 ]; } || die "--contexts: numbers of at least 64 or max ($c)"
+done
+[ -n "$ATTN_CONTEXTS" ] || { if [ "$QUICK" = 1 ]; then ATTN_CONTEXTS="4096,16384"; else ATTN_CONTEXTS="4096,16384,32768"; fi; }
+IFS=',' read -r -a ATTN_CTX <<< "${ATTN_CONTEXTS// /}"
+for c in "${ATTN_CTX[@]}"; do
+  { [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 512 ]; } || die "--attn-contexts: numbers of at least 512 ($c)"
 done
 
 # --- the saved runs (going on after an interruption): each finished run's output under a key of the model, its
@@ -179,7 +205,7 @@ UNSET=()
 for item in "${GEN[@]}" "${PP[@]}" "${MOE[@]}"; do n="${item%%|*}"; [[ "$n" == ARC_* ]] && UNSET+=(-u "$n"); done
 UNSET+=(-u ARC_GEMM_XW_TM -u ARC_GEMM_XW_NC -u ARC_BENCH_RUNS -u ARC_GEMM_XW_BIG -u ARC_GEMM_XW_EPI2 -u ARC_GEMM_XW_DB
         -u ARC_GEMM_XW_SLM_TILE -u ARC_GEMM_XW_SLM_WG -u ARC_GEMM_XW_SLM_CPS -u ARC_GEMM_XW_PTR -u ARC_GEMM_XW_WGX -u ARC_GEMM_XW_LOCK -u ARC_GEMM_XW_2D -u ARC_GEMM_XW_C_RND
-        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL)
+        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE)
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
 
 # progress on stderr (the results on stdout stay clean to paste): the phase, its step of the steps planned, the time so
@@ -369,6 +395,191 @@ check_and_combine() {  # model kind
   done
 }
 
+# --- A: the attention at depth, ARC_ATTN_PLAN's candidates against the defaults (the Qwen models)
+# The model's plan from a short run's ARC_GEMM_PLAN=1 attention lines: A_HPG / A_HD (q heads a kv head, dims), A_ROUTE
+# and A_V[key] (the prompt chunk's route and values), A_DEC "sg smax grf kw8 len" (empty where the decode runs through
+# attn_fa: Qwen4 / Flash Next's precise mode)
+declare -A A_V
+gt() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
+pow2() { [ "$1" -gt 0 ] && [ $(($1 & ($1 - 1))) = 0 ]; }
+attn_probe() {  # model base
+  run "$1" "${2:+$2 }ARC_GEMM_PLAN=1" --bench-pp 512 --n 4
+  A_HPG=0; A_HD=0; A_ROUTE=""; A_V=(); A_DEC=""
+  local l t route v
+  local re='gemm-layer plan: attention \| hpg ([0-9]+) hd ([0-9]+) \| T ([^ ]+) -> ([^ ]+)[^|]*\| ([^|]*)'
+  # (key value pairs, not "work-group 512")
+  local rv='(^|[^-a-z])([a-z]+) (-?[0-9]+)(.*)$' rd='split sg ([0-9]+) smax ([0-9]+) grf ([0-9]+) kw8 ([0-9]+)' rl='len ([0-9]+)'
+  while IFS= read -r l; do
+    [[ "$l" =~ $re ]] || continue
+    A_HPG="${BASH_REMATCH[1]}"; A_HD="${BASH_REMATCH[2]}"; t="${BASH_REMATCH[3]}"; route="${BASH_REMATCH[4]}"; v="${BASH_REMATCH[5]}"
+    if [ "$t" = ">=256" ] && [ "$route" != attn_dec ]; then
+      A_ROUTE="$route"
+      while [[ "$v" =~ $rv ]]; do A_V[${BASH_REMATCH[2]}]="${BASH_REMATCH[3]}"; v="${BASH_REMATCH[4]}"; done
+    fi
+    if [ "$t" = 1 ] && [ "$route" = attn_dec ] && [[ "$l" =~ $rd ]]; then
+      A_DEC="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]}"
+      if [[ "$l" =~ $rl ]]; then A_DEC+=" ${BASH_REMATCH[1]}"; else A_DEC+=" 256"; fi
+    fi
+  done < <(grep -a 'gemm-layer plan: attention' "$OUT")
+}
+# the candidates: the values the kernels take (as zero/gemm/attn_plan.h checks them), today's left out -> A_CANDS
+attn_cands() {  # qsa (0 / 1)
+  A_CANDS=()
+  if [ -n "$ATTN_PLANS" ]; then
+    local s; local -a l; IFS=';' read -r -a l <<< "$ATTN_PLANS"
+    for s in "${l[@]}"; do s="${s// /}"; [ -n "$s" ] && A_CANDS+=("$s"); done
+    return
+  fi
+  local h=$A_HPG d x hs t nsp pns phg ptt ptpw prh lsz nh nt n g; local -a divs=()
+  for ((d = 1; d <= h; d++)); do [ $((h % d)) = 0 ] && divs+=("$d"); done
+  if [ "$A_ROUTE" = attn_q8 ] || [ "$A_ROUTE" = attn_q8x ]; then
+    for hs in "${divs[@]}"; do
+      [ "$hs" != "${A_V[hs]:-}" ] && pow2 $((h / hs)) && [ $((h / hs)) -le 32 ] && A_CANDS+=("hs=$hs")
+    done
+    nsp=$((h / ${A_V[hs]:-1}))
+    for t in 8 16 32 64; do
+      [ "$t" != "${A_V[tpw]:-}" ] && pow2 $((16 * nsp * t)) && [ $((16 * nsp * t)) -le 1024 ] && A_CANDS+=("tpw=$t")
+    done
+  fi
+  # (attn_ps: 256-dim heads, not the sparse masks' path; a sub-group's rows PTT x PHG at most 8, a work-group of
+  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 1,024; without --attn-all only 512 and 4-8 rows)
+  if [ "$1" = 0 ] && [ "$A_HD" = 256 ] && [[ " attn_q8 attn_q8x attn_fx " == *" $A_ROUTE "* ]]; then
+    for pns in 2 4; do for phg in "${divs[@]}"; do for ptt in 1 2 4; do for ptpw in 8 16 32; do
+      [ $((ptpw % ptt)) = 0 ] || continue
+      prh=$((ptt * phg)); lsz=$((16 * (h / phg) * (ptpw / ptt) * pns))
+      { [ "$prh" -le 8 ] && pow2 "$lsz" && [ "$lsz" -ge 256 ] && [ "$lsz" -le 1024 ]; } || continue
+      [ "$ATTN_ALL" = 1 ] || { [ "$lsz" = 512 ] && [ "$prh" -ge 4 ]; } || continue
+      A_CANDS+=("ps,pns=$pns,phg=$phg,ptt=$ptt,ptpw=$ptpw")
+    done; done; done; done
+  fi
+  if [ "$A_ROUTE" = attn_fx ]; then
+    for nh in "${divs[@]}"; do
+      [ "$nh" -le 8 ] || continue
+      for nt in 4 8 16 32; do
+        n=$((nt * nh))
+        [ "$n" -le 32 ] || continue
+        [ "$nt" = "${A_V[nt]:-}" ] && [ "$nh" = "${A_V[nh]:-}" ] && continue
+        [ "$ATTN_ALL" = 1 ] || [ "$n" -ge 16 ] || continue
+        A_CANDS+=("nt=$nt,nh=$nh")
+      done
+    done
+    for d in 1 2 3 4; do [ "$d" != "${A_V[pfd]:-}" ] && A_CANDS+=("pfd=$d"); done
+    A_CANDS+=("pf=$((1 - ${A_V[pf]:-0}))" "grf=$([ "${A_V[grf]:-}" = 128 ] && echo 256 || echo 128)" "qre=$((1 - ${A_V[qre]:-0}))")
+    A_CANDS+=(q8x q8)  # (the numbers change against attn_fx: a KL check before either could be a default)
+  fi
+  if [ "$A_ROUTE" = attn_fa ]; then
+    for g in 1 2 4 8; do [ $((h % g)) = 0 ] && [ "$g" != "${A_V[gq]:-}" ] && A_CANDS+=("gq=$g"); done
+  fi
+  if [ -n "$A_DEC" ]; then
+    local sg smax grf kw8 len; read -r sg smax grf kw8 len <<< "$A_DEC"
+    for x in 128 256 512; do [ "$x" != "$sg" ] && A_CANDS+=("dsg=$x"); done
+    for x in 64 128 512; do [ "$x" != "$smax" ] && A_CANDS+=("dsmax=$x"); done
+    A_CANDS+=("dgrf=$([ "$grf" = 128 ] && echo 256 || echo 128)" "kw8=$((1 - kw8))" "ds=0" "ds=1")
+    for x in 512 1024; do [ "$x" != "$len" ] && A_CANDS+=("dslen=$x"); done
+  fi
+  return 0
+}
+# --bench-pp's prompt as ids (runz: 1000 + i * 7919 mod 50000), for the logits' run -> AI (the file)
+attn_ids() {  # n
+  AI="$TMP/ids$1.txt"
+  [ -f "$AI" ] || LC_ALL=C awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%s%d", (i ? "," : ""), 1000 + (i * 7919) % 50000 }' > "$AI"
+}
+attn_set() { AS="${1:+$1 }${2:+ARC_ATTN_PLAN=$2 }ARC_BENCH_RUNS=2"; }  # base plan -> AS
+# one candidate at one context: the first prompt pass's tok/s, the profiled second pass's attention kernels (ms), tg256
+attn_run() {  # model sset context -> AR ("pp attn tg"), AR_NOTE
+  run "$1" "$2" --bench-pp "$3" --n 256 --prof
+  local pp at tg
+  pp="$(grep -aoE "^pp$3 run 0: [0-9.]+ ms[[:space:]]+->[[:space:]]+[0-9.]+ tokens/s" "$OUT" | tail -n 1 | LC_ALL=C awk '{ printf "%.1f", $(NF-1) + 0 }')"
+  at="$(prof_rows | LC_ALL=C awk -F '\t' '$1 ~ /^attn/ { s += $2 } END { printf "%.1f", s + 0 }')"
+  tg="$(tg_of)"
+  AR="${pp:-0} ${at:-0} ${tg:-0}"
+  AR_NOTE="$(grep -aoE 'ARC_ATTN_PLAN=[^:]*: .*' "$OUT" | head -n 1 | sed -E 's/^ARC_ATTN_PLAN=[^:]*: //')"
+}
+# the same prompt's last position and 8 tokens at that depth (--dump-logits), sha256 -> H
+attn_hash() {  # model sset context
+  saved_path "ahash|$1|$2|$3" ".hash"; local hf="$SP"
+  if [ -f "$hf" ]; then progress "(saved) the logits at $3"; progress_done; H="$(cat "$hf")"; return; fi
+  rm -f "$TMP/al.bin"; attn_ids "$3"
+  run "$1" "$2" --tokens-file "$AI" --n 8 --dump-logits "$TMP/al.bin"
+  H="$(sha256sum "$TMP/al.bin" 2> /dev/null | cut -c1-16)"; [ -n "$H" ] || H="failed"
+  [ "$H" != failed ] && printf '%s' "$H" > "$hf"
+}
+attn_avg() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " ")
+  printf "%.1f %.1f %.2f", (x[1] + y[1]) / 2, (x[2] + y[2]) / 2, (x[3] + y[3]) / 2 }'; }
+fld() { local -a f; read -r -a f <<< "$1"; echo "${f[$2]}"; }  # "pp attn tg" index
+attn_sweep() {  # model base label qsa
+  local model="$1" base="$2" c x s i h lg secs=0 t0 dt saved=0 runs_per=1
+  echo; echo "=== A. the attention at depth: $3"
+  phase_start "A" 1
+  attn_probe "$model" "$base"
+  if [ "$A_HPG" = 0 ] || [ -z "$A_ROUTE" ]; then echo "skipped: no attention plan lines (the model does not read ARC_ATTN_PLAN, or the build is older)"; return; fi
+  ATTN_FA=0; [ "$A_ROUTE" = attn_fa ] && ATTN_FA=1
+  attn_cands "$4"
+  local vtxt dtxt k
+  vtxt="$(for k in "${!A_V[@]}"; do echo "$k ${A_V[$k]}"; done | sort | paste -sd, - | sed 's/,/, /g')"
+  if [ -n "$A_DEC" ]; then read -r -a x <<< "$A_DEC"; dtxt="decode split sg ${x[0]} smax ${x[1]} grf ${x[2]} kw8 ${x[3]} len ${x[4]}"
+  else dtxt="decode through $A_ROUTE"; fi
+  echo "the plan: $A_HPG q heads a kv head, $A_HD dims; prompt chunks $A_ROUTE ($vtxt); $dtxt"
+  echo "${#A_CANDS[@]} candidates at $(printf '%s / ' "${ATTN_CTX[@]}" | sed 's| / $||') tokens$([ "$ATTN_ABBA" = 1 ] && echo ", each as defaults, it, it, defaults"): ${A_CANDS[*]}"
+  [ "$ATTN_ABBA" = 1 ] && runs_per=4
+  phase_start "A" $((${#ATTN_CTX[@]} * (3 + ${#A_CANDS[@]} * (runs_per + 1))))
+  # the defaults at every context first, timed for the expected time
+  declare -A D0 DH D1 RR HH DD
+  attn_set "$base" ""; local sdef="$AS"
+  for c in "${ATTN_CTX[@]}"; do
+    t0=$SECONDS
+    attn_run "$model" "$sdef" "$c"; D0[$c]="$AR"; attn_hash "$model" "$sdef" "$c"; DH[$c]="$H"
+    dt=$((SECONDS - t0)); secs=$((secs + dt)); [ "$dt" -lt 2 ] && saved=1
+  done
+  if [ "$saved" = 0 ]; then
+    echo "expected time: ~$(fmt_t "$(LC_ALL=C awk -v s="$secs" -v n="${#A_CANDS[@]}" -v r="$runs_per" 'BEGIN { printf "%d", s * (n * (1 + r / 2) + 1) }')") ($((2 * ${#ATTN_CTX[@]})) runs of the defaults took $(fmt_t "$secs"); each candidate costs about as much$([ "$ATTN_ABBA" = 1 ] && echo ", with its defaults twice"))"
+  fi
+  local a1 a2 b1 b2
+  for c in "${ATTN_CTX[@]}"; do
+    for x in "${A_CANDS[@]}"; do
+      attn_set "$base" "$x"; s="$AS"
+      if [ "$ATTN_ABBA" = 1 ]; then
+        attn_run "$model" "$sdef" "$c"; a1="$AR"; attn_run "$model" "$s" "$c"; b1="$AR"; local note="$AR_NOTE"
+        attn_run "$model" "$s" "$c"; b2="$AR"; attn_run "$model" "$sdef" "$c"; a2="$AR"
+        RR["$x|$c"]="$(attn_avg "$b1" "$b2")"; DD["$x|$c"]="$(attn_avg "$a1" "$a2")"; AR_NOTE="$note"
+      else attn_run "$model" "$s" "$c"; RR["$x|$c"]="$AR"; DD["$x|$c"]="${D0[$c]}"; fi
+      if [[ "$AR_NOTE" =~ left\ out|not\ known ]]; then HH["$x|$c"]="-|$AR_NOTE"; else attn_hash "$model" "$s" "$c"; HH["$x|$c"]="$H"; fi
+    done
+  done
+  for c in "${ATTN_CTX[@]}"; do attn_run "$model" "$sdef" "$c"; D1[$c]="$AR"; done
+  local q b bp bpv btv bt pbar tbar same kl
+  for c in "${ATTN_CTX[@]}"; do
+    echo
+    echo "--- A at $c tokens: the prompt (tok/s, the first pass), its attention kernels (ms, the profiled pass), tg256 at that depth, the logits$([ "$ATTN_ABBA" = 1 ] && echo "; each change against its own defaults' pair")"
+    printf '%-36s %18s %18s %16s   %s\n' plan "pp$c" "attention ms" tg256 logits
+    printf '%-36s %18s %18s %16s   %s\n' defaults "$(fld "${D0[$c]}" 0)" "$(fld "${D0[$c]}" 1)" "$(fld "${D0[$c]}" 2)" "${DH[$c]}"
+    bp=""; bpv=0; bt=""; btv=0; kl=""
+    for x in "${A_CANDS[@]}"; do
+      q="${RR["$x|$c"]}"; b="${DD["$x|$c"]}"; h="${HH["$x|$c"]}"
+      same=0; [ "$h" = "${DH[$c]}" ] && same=1
+      if [[ "$h" == "-|"* ]]; then lg="left out: ${h#-|}"; elif [ "$same" = 1 ]; then lg=same; elif [ "$h" = failed ]; then lg=failed; else lg="differs: needs a KL check"; fi
+      printf '%-36s %18s %18s %16s   %s\n' "$x" "$(fld "$q" 0) $(pct "$(fld "$q" 0)" "$(fld "$b" 0)")" "$(fld "$q" 1) $(pct "$(fld "$q" 1)" "$(fld "$b" 1)")" \
+        "$(fld "$q" 2) $(pct "$(fld "$q" 2)" "$(fld "$b" 2)")" "$lg"
+      [[ "$h" == "-|"* ]] || [ "$h" = failed ] && continue
+      if [ "$ATTN_ABBA" = 1 ]; then pbar="$(fld "$b" 0)"; tbar="$(fld "$b" 2)"
+      else
+        pbar="$(fld "${D0[$c]}" 0)"; gt "$(fld "${D1[$c]}" 0)" "$pbar" && pbar="$(fld "${D1[$c]}" 0)"
+        tbar="$(fld "${D0[$c]}" 2)"; gt "$(fld "${D1[$c]}" 2)" "$tbar" && tbar="$(fld "${D1[$c]}" 2)"
+      fi
+      pbar="$(LC_ALL=C awk -v b="$pbar" 'BEGIN { print b * 1.02 }')"; tbar="$(LC_ALL=C awk -v b="$tbar" 'BEGIN { print b * 1.02 }')"
+      if { gt "$(fld "$q" 0)" "$pbar" || gt "$(fld "$q" 2)" "$tbar"; } && [ "$same" = 0 ]; then kl+="  $x"; continue; fi
+      [ "$same" = 1 ] && gt "$(fld "$q" 0)" "$pbar" && gt "$(fld "$q" 0)" "$bpv" && { bpv="$(fld "$q" 0)"; bp="$x"; }
+      [ "$same" = 1 ] && gt "$(fld "$q" 2)" "$tbar" && gt "$(fld "$q" 2)" "$btv" && { btv="$(fld "$q" 2)"; bt="$x"; }
+    done
+    printf '%-36s %18s %18s %16s\n' "defaults again (drift)" "$(fld "${D1[$c]}" 0) $(pct "$(fld "${D1[$c]}" 0)" "$(fld "${D0[$c]}" 0)")" \
+      "$(fld "${D1[$c]}" 1) $(pct "$(fld "${D1[$c]}" 1)" "$(fld "${D0[$c]}" 1)")" "$(fld "${D1[$c]}" 2) $(pct "$(fld "${D1[$c]}" 2)" "$(fld "${D0[$c]}" 2)")"
+    if [ -n "$bp" ]; then echo "pp$c: ARC_ATTN_PLAN=$bp $(pct "$bpv" "$(fld "${D0[$c]}" 0)")"; else echo "pp$c: the defaults (no plan 2 % faster with the same logits)"; fi
+    if [ -n "$bt" ]; then echo "tg256 at $c: ARC_ATTN_PLAN=$bt $(pct "$btv" "$(fld "${D0[$c]}" 2)")"; else echo "tg256 at $c: the defaults (no plan 2 % faster with the same logits)"; fi
+    [ -n "$kl" ] && echo "faster with other logits (a KL check first):$kl"
+  done
+  return 0
+}
+
 # --- X: every gemm_xw8 form (bin/xw_peak --all), then its winners in the model at each context
 xw_all() {  # model
   local model="$1" xp="$ROOT/bin/xw_peak" envf="$STATE/xw_env.txt" rep="$STATE/xw_report.txt" c s l i
@@ -544,6 +755,14 @@ XMX=1; grep -aqE 'XMX on for the prompt GEMMs|H8 GEMMs on XMX' "$OUT" || XMX=0
 GEN_BEST=""; PP_BEST=""
 if has G; then sweep "G. generation" "$MODEL" gen GEN; check_and_combine "$MODEL" gen; GEN_BEST="$BEST_SET"; fi
 if has P; then sweep "P. the prompt" "$MODEL" pp PP; check_and_combine "$MODEL" pp; PP_BEST="$BEST_SET"; fi
+if has A; then
+  # (each model; Qwen4 / Flash Next, whose precise mode runs attn_fa, then in the fast mode too: attn_q8 on the sparse masks)
+  for am in "$MODEL" ${MOE_MODEL:+"$MOE_MODEL"}; do
+    ATTN_FA=0
+    attn_sweep "$am" "" "$(basename -- "$am"), the defaults" 0
+    [ "$ATTN_FA" = 1 ] && attn_sweep "$am" "ARC_FN_PRECISE=0" "$(basename -- "$am"), the fast mode (ARC_FN_PRECISE=0)" 1
+  done
+fi
 if has X; then
   if [ "$XMX" = 1 ]; then xw_all "$MODEL"  # (8 or 16 lanes: xw_peak takes the GPU's own, gemm_xw8 or gemm_xw)
   else echo; echo "=== X. skipped: this GPU's log shows no XMX prompt GEMMs"; fi
