@@ -420,7 +420,7 @@ function Attn-Sweep([string]$m, [string]$base, [string]$label, [bool]$qsa) {
   }
   if (-not $saved) {
     Write-Output ("expected time: ~{0} ({1} runs of the defaults took {2}; each candidate costs about as much{3})" -f
-      (Fmt-T ($secs * ($cands.Count * (1 + $runsPer / 2.0) + 1))), (2 * $attnCtx.Count), (Fmt-T $secs), $(if ($AttnAbba) { ", with its defaults twice" } else { "" }))
+      (Fmt-T ($secs * ($cands.Count * (1 + $runsPer / 2.0) + 1))), (2 * $attnCtx.Count), ("{0} s" -f [int]$secs), $(if ($AttnAbba) { ", with its defaults twice" } else { "" }))
   }
   $r = @{}; $hh = @{}; $dd = @{}
   foreach ($c in $attnCtx) {

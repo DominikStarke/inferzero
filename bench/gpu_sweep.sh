@@ -532,7 +532,7 @@ attn_sweep() {  # model base label qsa
     dt=$((SECONDS - t0)); secs=$((secs + dt)); [ "$dt" -lt 2 ] && saved=1
   done
   if [ "$saved" = 0 ]; then
-    echo "expected time: ~$(fmt_t "$(LC_ALL=C awk -v s="$secs" -v n="${#A_CANDS[@]}" -v r="$runs_per" 'BEGIN { printf "%d", s * (n * (1 + r / 2) + 1) }')") ($((2 * ${#ATTN_CTX[@]})) runs of the defaults took $(fmt_t "$secs"); each candidate costs about as much$([ "$ATTN_ABBA" = 1 ] && echo ", with its defaults twice"))"
+    echo "expected time: ~$(fmt_t "$(LC_ALL=C awk -v s="$secs" -v n="${#A_CANDS[@]}" -v r="$runs_per" 'BEGIN { printf "%d", s * (n * (1 + r / 2) + 1) }')") ($((2 * ${#ATTN_CTX[@]})) runs of the defaults took $secs s; each candidate costs about as much$([ "$ATTN_ABBA" = 1 ] && echo ", with its defaults twice"))"
   fi
   local a1 a2 b1 b2
   for c in "${ATTN_CTX[@]}"; do
