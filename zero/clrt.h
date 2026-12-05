@@ -138,6 +138,9 @@ struct Dev {
   std::atomic<uint64_t> device_bytes{0};
   char* stage = nullptr;      // host USM bounce buffer for reads / writes
   size_t stage_n = 0;
+  // (held from staging() until the bounce buffer's copy is over: the Dev is the GPU's, not a thread's, and another
+  //  thread on it (the server's speech model, the expert prefetch) could grow or fill the buffer meanwhile)
+  std::mutex stage_mu;
   ze_command_list_handle_t cl_copy = nullptr;  // (see copy_list)
   const char* cl_copy_kind = "";
   ze_event_handle_t copy_ev[4] = {};  // (see copy_event)
@@ -920,6 +923,7 @@ inline bool host_usm(const void* p, size_t bytes) {
   if (zeMemGetAddressRange(C(), p, &base, &size) != ZE_RESULT_SUCCESS || !base) return false;
   return (const uint8_t*)p >= (const uint8_t*)base && (const uint8_t*)p + bytes <= (const uint8_t*)base + size;
 }
+// (the caller holds D().stage_mu until its copy through the buffer is over)
 inline char* staging(size_t n) {
   if (n > D().stage_n) {
     // (the new one first, through host_alloc: a split model's shard short of memory throws (oom_throws) and leaves
@@ -1268,6 +1272,7 @@ inline cl_int clEnqueueReadBuffer(cl_command_queue, cl_mem b, cl_bool, size_t of
   if (ev) *ev = nullptr;
   if (out_of_bounds("read", b, off, n)) return -30;
   const zrt::WhyDefault why("read");
+  const std::lock_guard<std::mutex> lk(zrt::D().stage_mu);
   char* s = zrt::staging(n);
   ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), s, b->ptr + off, n, nullptr, 0, nullptr));
   zrt::sync();
@@ -1280,6 +1285,7 @@ inline cl_int clEnqueueWriteBuffer(cl_command_queue, cl_mem b, cl_bool, size_t o
   if (ev) *ev = nullptr;
   if (out_of_bounds("write", b, off, n)) return -30;
   const zrt::WhyDefault why("write");
+  const std::lock_guard<std::mutex> lk(zrt::D().stage_mu);
   char* s = zrt::staging(n);
   zrt::sync();  // (the bounce buffer may still be read by an earlier copy)
   memcpy(s, host, n);

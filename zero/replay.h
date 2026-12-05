@@ -437,7 +437,11 @@ inline void rp_step_signal(Dev& d, Replay& r) {
     r.done_step = std::max(r.done_step, r.sev_step[i]);
   }
   ZE_CHECK(zeEventHostReset(r.sev[i]));
-  ZE_CHECK(zeCommandListAppendBarrier(d.cl, r.sev[i], 0, nullptr));  // (on the in-order list: the signal after the step)
+  // (on the in-order list: the signal after the step; out of device memory retried as rp_append_list does)
+  ze_result_t e = zeCommandListAppendBarrier(d.cl, r.sev[i], 0, nullptr);
+  for (int k = 0; e == (ze_result_t)0x70000003 && k < 8 && &d == &D() && oom_hook && oom_hook(); ++k)
+    e = zeCommandListAppendBarrier(d.cl, r.sev[i], 0, nullptr);
+  ZE_CHECK(e);
   r.sev_step[i] = r.step_no;
 }
 // a list destroyed, its event back to the pool (its last run waited for first)
@@ -814,11 +818,11 @@ inline void rp_end() {
   if (!rp || !rp->mine()) return;
   Replay& r = *rp;
   flush(d);
-  rp_step_signal(d, r);  // (ARC_REPLAY_EV=step: the step's event after its last segment, before any drop below)
-  // (-2 before anything that could throw: no step, so no launch is noted (mine() wants >= 0), but still claimed, so
-  //  no other thread begins one while this drops lists; -1 on every way out)
+  // (-2 before anything that could throw, the step's event included: no step, so no launch is noted (mine() wants
+  //  >= 0), but still claimed, so no other thread begins one while this signals and drops lists; -1 on every way out)
   r.key.store(-2, std::memory_order_release);
   struct Release { std::atomic<int>& k; ~Release() { k.store(-1, std::memory_order_release); } } release{r.key};
+  rp_step_signal(d, r);  // (ARC_REPLAY_EV=step: the step's event after its last segment, before any drop below)
   if (r.step_rec) {
     ++rp_n_rec;
     ++r.recs_in_row;

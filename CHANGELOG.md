@@ -17,6 +17,9 @@
     - `ARC_REPLAY_WHY=1` names the caller of a GPU free after the first step. `ARC_REPLAY_WHY=2` lists the updated
       arguments by kernel.
   - `tests/test_launch_budget.ps1 -Models` takes a bare file name and finds it in the Hugging Face cache.
+  - **Fix: the bounce buffer shared by two threads.** The buffer belongs to the GPU, not to a thread. A second thread
+    on the same GPU, such as the server's speech model, could grow it (freeing the old one) or fill it while the first
+    thread still copied through it. Reads and writes through it now hold a lock until their copy is over.
 
 - **Replay is off by default for Qwen4 and Flash Next on B-series cards.** On release 2026.12.05.01, Qwen4's
   generation replayed with nothing falling back but ran slower than `ARC_REPLAY=0`: -3.5 % and -0.6 % on two Pro B60s,
