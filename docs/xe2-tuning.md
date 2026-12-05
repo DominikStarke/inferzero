@@ -1266,7 +1266,8 @@ inside a step, gained nothing either. Replay works, bit for bit and with no fall
 the B-series. The host waits left inside a step (`fill()` in the MoE combine, Inkling's buffer copies) are measured
 and removed next ([plan](plan-2026-11-30.md) item 7, point 6).
 
-**On by default on the B-series since 2026-12-03** (`zero/xe2/engine_xe2.h`, `xe2_replay_default`): every Xe2-HPG card
+**On by default on the B-series from 2026-12-03 to 2026-12-05** (off on every GPU since, below; `zero/xe2/engine_xe2.h`,
+`xe2_replay_default`): every Xe2-HPG card
 by PCI id (B580 / B570, Pro B50 / B60 / B65 / B70) replays its generation steps unless `ARC_REPLAY=0`. Alchemist,
 the iGPUs and Xe-LP stay off (`ARC_REPLAY=1` turns it on where the driver allows). The default is per GPU, so in a
 process with engines on two kinds only the B-series card's replays. Its lines say `replay (the default here)` where
@@ -1311,6 +1312,14 @@ The B50 made about 150 argument updates a step (39,177 in a run), each a host ca
 default only where it is not slower, so the qwen4exp family (Qwen4-35B-A3B, Flash Next) no longer replays by default
 on the B-series; `ARC_REPLAY=1` still turns it on. The other models keep the default. A replayed step that needs no
 argument updates is the next work (Phase 2 item 4).
+
+**Off by default on every GPU since 2026-12-05 (the user); `ARC_REPLAY=1` to try it.** Replay was neutral or slower
+than the immediate list wherever it was measured: within the noise on a Pro B60 (release 2026.12.02.03, above), -0.6
+to -5 % with Qwen4 on two Pro B60s and a Pro B50 (the table above), -12 % with a 35B on an older release. The user's
+rule: "just use immediate list if it faster". `xe2_replay_default` (`zero/xe2/engine_xe2.h`) is false for every GPU
+kind, so a step goes to the immediate list unless `ARC_REPLAY=1`, which is still not used where experts are streamed.
+The next work is the routing on the GPU, which helps the immediate list too. Replay comes back as a default only on a
+card that measures it faster than the immediate list.
 
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 

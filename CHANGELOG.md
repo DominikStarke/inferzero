@@ -2,6 +2,12 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Replay is off by default on every GPU.** Generation steps go to the immediate list again on the B-series, as on
+  the other GPUs. Replay was neutral or slower wherever users measured it: within the noise on a Pro B60, 0.6 to 5 %
+  slower with Qwen4 on two Pro B60s and a Pro B50, and 12 % slower with a 35B on an older release. `ARC_REPLAY=1`
+  still turns it on, except where experts are streamed (the fix below). Replay comes back as a default only on a card
+  where it measures faster than the immediate list.
+
 - **Fix: wrong output with replay on MoE models whose experts are streamed.** With replay on, a generated token whose
   experts were not all in the GPU's expert cache could give wrong logits, and so wrong text.
   - **Who was affected:** B-series cards (Pro B50, Pro B60, B580, B570) running a MoE model that does not fit in VRAM,
@@ -16,7 +22,7 @@
   - **Not affected:** dense models, MoE models with every expert on the GPU, other GPUs (replay is off by default there).
   - **The fix:** replay is not used for a step that can miss an expert: a model with an expert cache, unless every
     expert is in it. That holds even with `ARC_REPLAY=1`. The log says once:
-    `replay (the default here) not used: streamed experts (replay with cache misses gave wrong output, 2026-12-05;
+    `ARC_REPLAY=1 set but not used: streamed experts (replay with cache misses gave wrong output, 2026-12-05;
     ARC_REPLAY_FORCE=1 for tests only)`. Those steps run as with `ARC_REPLAY=0`. Models with every expert on the GPU
     replay as before. The check runs at every step. If the cache gives memory back during a step (a launch ran out
     of memory), replay stops at that step's next MoE layer.

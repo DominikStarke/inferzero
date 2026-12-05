@@ -53,20 +53,16 @@
   // (the four switches above on: either discrete kind)
   bool ink_disc4() const { return ink_alch() || ink_bseries(); }
   const char* ink_kind() const { return ink_alch() ? "Alchemist" : ink_bseries() ? "B-series" : "an integrated GPU"; }
-  // ---- the generation steps replayed from mutable command lists (ARC_REPLAY, zero/replay.h) on by default on the
-  // B-series (Xe2-HPG by PCI id, gemm::kind_of: B580 / B570, Pro B50 / B60 / B65 / B70), 2026-12-03 (the user: "replay
-  // works, we implement and optimize what's the waiting"). A Pro B60 on release 2026.12.02.03 (a Reddit user,
-  // docs/xe2-tuning.md section 20): 127 steps replayed, 2 recorded, 0 fell back on Inkling 2 Mini, the 35B-A3B and the
-  // 27B, speed within the noise (35.37 -> 35.32, 95.71 -> 94.16, 23.65 -> 23.44 tok/s); bit for bit against
-  // ARC_REPLAY=0 (the laptop, every model, ARC_REPLAY_FORCE=1). Off on Alchemist and the iGPUs, whose probes measured
-  // it slower (their launches are cheap), and on Xe-LP, until a form measures faster there. ARC_REPLAY=0 turns it off,
-  // ARC_REPLAY=1 on anywhere the driver allows. Per GPU: an engine's own card, zrt::rp_default_on
-  //  (not by default for the qwen4exp family, Qwen4-35B-A3B and Flash Next (hp.hc), 2026-12-05: release 2026.12.05.01,
-  //  Qwen4 --bench-pp 4096 --n 256, 250-254 of 256 steps replayed whole and 0 fallbacks, but slower than ARC_REPLAY=0
-  //  on three cards: a Pro B60 Q4_K_M -3.5 % (#121), a Pro B60 IQ4_XS -0.6 % (#131), a Pro B50 -5 % (#124, about 150
-  //  argument updates a step). The user's rule: replay is the default only where it is not slower. ARC_REPLAY=1 still
-  //  turns it on; Phase 2 item 4 is to make the replayed step faster)
-  bool xe2_replay_default() const { return gemm_kind() == gemm::Kind::Xe2HPG && !hp.hc; }
+  // ---- the generation steps replayed from mutable command lists (ARC_REPLAY, zero/replay.h): off by default on every
+  // GPU since 2026-12-05 (the user: "just use immediate list if it faster"). Replay measured neutral or slower than
+  // the immediate list wherever it was measured: a Pro B60 on release 2026.12.02.03 within the noise (Inkling 2 Mini,
+  // the 35B-A3B, the 27B: 35.37 -> 35.32, 95.71 -> 94.16, 23.65 -> 23.44 tok/s); Qwen4 on 2026.12.05.01 -0.6 to -5 %
+  // (a Pro B60 Q4_K_M -3.5 %, #121; a Pro B60 IQ4_XS -0.6 %, #131; a Pro B50 -5 %, #124); a 35B on an older release
+  // -12 %. (On by default on the B-series 2026-12-03 to 2026-12-05, but Qwen4 / Flash Next from 2026.12.05.02.)
+  // ARC_REPLAY=1 turns it on where the driver allows, still not for streamed experts (engine.h replay_family). It
+  // comes back as a GPU kind's default only where that card measures it faster than the immediate list; the
+  // per-GPU default stays for that, zrt::rp_default_on
+  bool xe2_replay_default() const { return false; }
   // ---- H8 + 4 column groups by default on discrete cards with 16-lane XMX, for the Qwen dense models (issue #4,
   // 2026-11-08, a Pro B60, 27B, package d980970: 512 tokens 615 -> 677 tok/s, 4K 766 -> 1,024, 16K 706 -> 937; KL
   // against the default path 0.00154, max 0.064). Not for MoE models (the 35B: H8 -1 %), Gemma or Flash Next (never

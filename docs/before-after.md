@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, replay off by default on every GPU** (`zero/xe2/engine_xe2.h` `xe2_replay_default`: false; the user:
+  "just use immediate list if it faster"). A default change on the B-series only; `ARC_REPLAY=1` turns replay on.
+  - Speed: the B-series' generation as with `ARC_REPLAY=0`, measured by users against replay on:
+
+    | Card, model, release (issue) | replay on | the immediate list |
+    |---|---|---|
+    | Pro B60, Inkling 2 Mini / 35B-A3B / 27B, 2026.12.02.03 | 35.32 / 94.16 / 23.44 tok/s | 35.37 / 95.71 / 23.65 |
+    | Pro B60, Qwen4 Q4_K_M, 2026.12.05.01 (#121) | 44.66 / 45.18 | 46.97 / 46.40 (+3.5 %) |
+    | Pro B60, Qwen4 IQ4_XS, 2026.12.05.01 (#131) | 44.83 / 44.80 | 45.11 / 45.09 (+0.6 %) |
+    | Pro B50, Qwen4, 2026.12.05.01 (#124) | 28.12 / 28.58 | 30.14 / 29.86 (+5 %) |
+
+  - Accuracy: unchanged. Replay was bit for bit against `ARC_REPLAY=0` where experts are not streamed, and the iGPUs
+    and Alchemist were off already (the laptop's golden equals as before: no run needed).
+
 - **2026-12-05, fix: replay not used where experts are streamed** (`zero/engine.h` replay_family). An accuracy fix:
   replayed steps with expert-cache misses gave wrong logits. The laptop (125H), golden base and short, a small cold
   cache (`ARC_XWARM=0`), against the baselines (replay off):
