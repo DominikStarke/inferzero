@@ -296,3 +296,4 @@ std::set<std::string> gemm_outside_;
 #include "strategies/tile.h"  // (the W8 tile strategy of prompt chunks)
 #include "strategies/f32.h"  // (the f32 / BF16 strategy: f32_small)
 #include "strategies/expert.h"  // (the expert strategy: a MoE layer's routes, tiles and kernels; ExpertTiles)
+#include "strategies/attn.h"  // (the attention strategy: the Qwen models' attention plan, ARC_ATTN_PLAN)

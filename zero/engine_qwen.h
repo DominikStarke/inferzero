@@ -288,8 +288,8 @@
       cl_kernel k = kernel("ops", att, "attn_q8");
       int p0 = pos0, cx = ctx, nn = nh, TT = T, win = 0, nlo = -1, nhi = -1;
       set_args(k, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, win, nlo, nhi, qsa_mask_, qmw);
-      const int tpw = attn_tpw();
-      size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * 512, (size_t)nkv}, lws[2] = {512, 1};
+      const int tpw = attn_tpw(), lsz = attn_lsz();  // (the attention plan's: zero/gemm/attn_plan.h)
+      size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
       run("attention", k, 2, gws, lws);
       return;
     }
@@ -458,31 +458,39 @@
       run("attn_prep", k_attn_prep_, 2, gws, lws);
     }
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
+    // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
+    //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
+    const gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
+    const gemm::AttnPlan& ap = attn_plan();
     if (!batch_.empty()) {
       // (done above, per sequence)
-    } else if (!opt.attn_int8 && L.qr > 0) {
+    } else if (ar == gemm::AttnRoute::Fa && L.qr > 0) {
+      attn_note(ar, T, qsa ? "float, sparse masks" : "float");
       qsa_float_attention(L, T, pos, qsa);
     } else if (qsa) {
+      attn_note(ar, T, "sparse masks");
       qsa_attention(L, T, pos);
-    } else if (opt.attn_int8 && T <= 8) {
+    } else if (ar == gemm::AttnRoute::Dec) {
       // flash-decoding, token by token (single tokens and speculative verification): split the keys over many
       // sub-groups, then merge
+      attn_note(ar, T, "up to 8 rows");
       attn_decode_rows("attention", L, ctx, nkv, nh / nkv, hd, pos, T, 0);
-    } else if (opt.attn_int8 && qwen_ps(hd, nh / nkv).pns && pos + T > qwen_ps(hd, nh / nkv).from) {
+    } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
-      const PsCfg c = qwen_ps(hd, nh / nkv);
-      const int hpg = nh / nkv, lsz = 16 * (hpg / c.phg) * (c.tpw / c.ptt) * c.pns;
+      attn_note(ar, T, "past its start");
+      const int hpg = nh / nkv, lsz = 16 * (hpg / ap.ps_phg) * (ap.ps_tpw / ap.ps_ptt) * ap.ps_pns;
       cl_kernel kp = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-                                       " -DHS=" + std::to_string(attn_hs()) + " -DTPW=" + std::to_string(c.tpw) +
-                                       " -DPNS=" + std::to_string(c.pns) + " -DPHG=" + std::to_string(c.phg) +
-                                       " -DPTT=" + std::to_string(c.ptt) + sb_opt(hd), "attn_ps");
+                                       " -DHS=" + std::to_string(attn_hs()) + " -DTPW=" + std::to_string(ap.ps_tpw) +
+                                       " -DPNS=" + std::to_string(ap.ps_pns) + " -DPHG=" + std::to_string(ap.ps_phg) +
+                                       " -DPTT=" + std::to_string(ap.ps_ptt) + sb_opt(hd), "attn_ps");
       int p0 = pos, cx = ctx, nn = nh, TT = T, w = 0;
       set_args(kp, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, w);
-      size_t gws[2] = {(size_t)(T + c.tpw - 1) / c.tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
+      size_t gws[2] = {(size_t)(T + ap.ps_tpw - 1) / ap.ps_tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
       launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));  // (--prof's bytes: every position to the chunk's end)
       run("attention", kp, 2, gws, lws);
-    } else if (opt.attn_int8 && k_attn_fx_) {
-      // (plain causal prompts as flash attention on XMX, ARC_ATTN_FX=1: zero/xe2/engine_xe2.h)
+    } else if (ar == gemm::AttnRoute::Fx) {
+      // (plain causal prompts as flash attention on XMX: zero/xe2/engine_xe2.h)
+      attn_note(ar, T, "built and checked");
       int p0 = pos, cx = ctx;
       int win = 0, nlo = -1, nhi = -1;
       set_args(k_attn_fx_, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nh, p0, T, o_, win, nlo, nhi);
@@ -490,18 +498,20 @@
       attnfx_grid(T, nkv, gws, lws);
       launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));
       run("attention", k_attn_fx_, 2, gws, lws);
-    } else if (opt.attn_int8) {
+    } else if (ar == gemm::AttnRoute::Q8 || ar == gemm::AttnRoute::Q8x) {
+      attn_note(ar, T, ar == gemm::AttnRoute::Q8x ? "on XMX, checked" : "DP4a");
       int p0 = pos, cx = ctx;
       int win = 0, nlo = -1, nhi = -1;
       set_args(k_attn_q8_, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nh, p0, T, o_, win, nlo, nhi);
-      const int tpw = attn_tpw();
-      size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * 512, (size_t)nkv}, lws[2] = {512, 1};
+      const int tpw = attn_tpw(), lsz = attn_lsz();
+      size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
       launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));
       run("attention", k_attn_q8_, 2, gws, lws);
     } else {
+      attn_note(ar, T, "float");
       int p0 = pos, cx = ctx;
       set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
-      size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)Mp}, lws[3] = {16, 1, 16};
+      size_t gws[3] = {16, (size_t)(nh / ap.fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
       run("attention", k_attn_, 3, gws, lws);
     }
     const int a_out = act32_for(true);

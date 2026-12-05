@@ -70,7 +70,8 @@
   // 4, 3 and 2. Laptop, A B B A: the 4K prompt's attention 4,714 / 5,448 ms at 4, 4,875 / 4,874 at 2; generation 8.76
   // -> 8.80 / 8.91 tok/s. Other kinds keep 4 (64-byte registers on Xe2 hold it; Alchemist and the 140T spill 2.6 KB under
   // Linux too: their owners' scans and timings first). ARC_ATTN_FA_GQ=n sets the cap on any GPU.
-  int xe2_fa_gq_cap() const { return zrt::integrated() && zrt::xe_lpg() && !cl_.xmx ? 2 : 4; }
+  // (the kind's entry since 2026-12-05: zero/gemm/kind_defaults.h KindAttn fa_gq_nodpas, 2 on Xe-LPG (Meteor Lake, Arrow
+  //  Lake: 0x7Dxx) without DPAS, else 4; read by the attention plan, zero/gemm/attn_plan.h)
   // ---- the fused H8 norms' rotation in form 2 (ops.cl h8n_rotate, -DH8N_FORM=2) for blocks of 1,024 on the kinds with
   // 8-lane sub-groups: Alchemist, the Arc 140T and Xe-LPG (Xe-LPG with H8 since 2026-12-02, the others since
   // 2026-12-04). There form 0 spills: Alchemist and the 140T reported 1.3-1.5 KB a thread for rmsnorm_h8r,
@@ -89,7 +90,7 @@
   // The same bytes into the same DPAS, so the same output; the start-up check against attn_q8 runs on the form. Its
   // cost: q's slices read from L1 each span instead of held (a B70 measured an earlier re-read form slower, 4K
   // attention 64 -> 96 ms, before the spill was known). ARC_ATTN_FX_QRE=1 / 0 sets it on any GPU
-  bool xe2_fx_qre() const { return false; }
+  // (the kind's entry since 2026-12-05: zero/gemm/kind_defaults.h KindAttn fx_qre, false on every kind)
   // ---- H8 on iGPUs without XMX (DP4a: the Core Ultra 5 125H's Xe-LPG, Arrow Lake-S), every prompt chunk, for the
   // Qwen dense models (2026-11-26, the user: "keep the H8 only rather than this two way path": one path, so a prompt
   // gives the same logits fed whole or resumed from the prompt cache). Measured on the 125H (tok/s, three passes,
@@ -344,15 +345,18 @@
     return e;
   }
   bool attnx_wanted() const {
-    static const int e = getenv("ARC_ATTN_XMX") ? (atoi(getenv("ARC_ATTN_XMX")) != 0 ? 1 : 0) : -1;
+    // (the attention plan's q8x since 2026-12-05, zero/gemm/attn_plan.h: ARC_ATTN_XMX, ARC_ATTN_PLAN=q8x / q8 / fx, or
+    //  the kind's default (16-lane XMX))
+    const gemm::AttnPlan& ap = attn_plan();
     // (an iGPU only where XMX passed its start-time checks, speed included (xmx_): one whose check kept DP4a runs the
     //  GPU's own defaults; audit 2026-11-17)
-    const bool on = e < 0 ? (!zrt::integrated() || (cl_.xmx && !cl_.sg8 && xmx_)) : e == 1;
+    const bool on = ap.q8x < 0 ? ap.q8x_kind && (!zrt::integrated() || xmx_) : ap.q8x == 1;
     return on && ((cl_.xmx && !cl_.sg8) || attn_xemu()) && !hp.gemma && !hp.swa_rings && attn_hs() <= 4 &&
            !attn_q8_defs_.empty();
   }
   std::string attnx_defs() const { return attn_q8_defs_ + " -DATTN_XMX" + (attn_xemu() ? " -DATTN_XMX_EMU" : ""); }
   void attnx_init() {
+    attn_q8x_on_ = false;
     if (!attnx_wanted()) return;
     static std::mutex mu;
     static std::map<std::string, bool> known;
@@ -367,12 +371,13 @@
                 attn_xemu() ? " (DPAS emulated: tests)" : "");
     }
     if (it->second) k_attn_q8_ = kernel("attnx", attnx_defs(), "attn_q8");
+    attn_q8x_on_ = it->second;  // (the route's name in ARC_GEMM_PLAN's line: zero/gemm/strategies/attn.h)
   }
   bool attnx_check() {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     // one kv head, its q heads, 40 tokens at position 0 over a 48-slot cache: three tiles, the last one partial
     const int hpg = hp.n_head / hp.n_head_kv, hd = hp.qwen3 ? hp.head_dim : 256, nh = hpg, M = 40, cap = 48;
-    const int nbc = cap / 16, blk_u = 4 * hd, tpw = attn_tpw();
+    const int nbc = cap / 16, blk_u = 4 * hd, tpw = attn_tpw(), lsz = attn_lsz();
     uint32_t seed = 4243;
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };
     std::vector<uint32_t> qi((size_t)M * nh * hd / 4), kq((size_t)nbc * blk_u), vq((size_t)nbc * blk_u);
@@ -399,7 +404,7 @@
         cl_kernel k = x == 0 ? kernel("ops", attn_q8_defs_, "attn_q8") : kernel("attnx", attnx_defs(), "attn_q8");
         int cx = cap, nn = nh, p0 = 0, mm = M, win = 0, nlo = -1, nhi = -1;
         set_args(k, 0, bq, bqs, bk, bks, bv, bvs, cx, nn, p0, mm, bo, win, nlo, nhi);
-        size_t gws[2] = {(size_t)(M + tpw - 1) / tpw * 512, 1}, lws[2] = {512, 1};
+        size_t gws[2] = {(size_t)(M + tpw - 1) / tpw * lsz, 1}, lws[2] = {(size_t)lsz, 1};
         run("attnx_check", k, 2, gws, lws);
         res[x].resize(out.size());
         CL_CHECK(clEnqueueReadBuffer(cl_.queue, bo, CL_TRUE, 0, res[x].size() * 4, res[x].data(), 0, nullptr, nullptr));
@@ -438,12 +443,14 @@
   cl_kernel k_attn_fx_ = nullptr;
   int fx_nt_ = 0, fx_nh_ = 0;
   bool attnfx_wanted() const {
-    static const int e = getenv("ARC_ATTN_FX") ? (atoi(getenv("ARC_ATTN_FX")) != 0 ? 1 : 0) : -1;
+    // (the attention plan's fx since 2026-12-05, zero/gemm/attn_plan.h: ARC_ATTN_FX, ARC_ATTN_PLAN=fx / q8 / q8x, or
+    //  the kind's default (16-lane XMX))
+    const gemm::AttnPlan& ap = attn_plan();
     // (on by default on discrete cards, and on iGPUs with 16-lane XMX since 2026-11-17: a B390's 27B 4K prompt attention
     //  377 -> 160 ms, issue #1; not on GPUs with 8-lane DPAS)
     // (an iGPU only where XMX passed its start-time checks, speed included (xmx_): one whose check kept DP4a runs the
     //  GPU's own defaults; audit 2026-11-17)
-    const bool on = e < 0 ? (!zrt::integrated() || (cl_.xmx && !cl_.sg8 && xmx_)) : e == 1;
+    const bool on = ap.fx < 0 ? ap.fx_kind && (!zrt::integrated() || xmx_) : ap.fx == 1;
     const int hd = hp.qwen3 ? hp.head_dim : 256;
     const bool model = !hp.gemma && !hp.swa_rings && hd % 32 == 0 && hd <= 256 && !attn_q8_defs_.empty();
     if (cl_.sg8) return false;
@@ -451,7 +458,10 @@
   }
   std::string attnfx_defs() const {
     const int hd = hp.qwen3 ? hp.head_dim : 256, hpg = hp.n_head / hp.n_head_kv;
-    static const bool pf = !getenv("ARC_ATTN_FX_PF") || atoi(getenv("ARC_ATTN_FX_PF")) != 0;
+    // (the prefetch, its distance, the register file and the query's reads: the attention plan's since 2026-12-05,
+    //  zero/gemm/attn_plan.h; the kind's entry or ARC_ATTN_PLAN's keys pf / pfd / grf / qre, or the switches below)
+    const gemm::AttnPlan& ap = attn_plan();
+    const bool pf = ap.fx_pf;  // (ARC_ATTN_FX_PF=0: no L1 prefetch)
     // (ARC_ATTN_FX_DEFS: further -D options for the kernel's variants, tests. Read each call: as a function-local
     //  static it came out empty, so the options never reached the build; found 2026-11-22)
     const char* xd = getenv("ARC_ATTN_FX_DEFS");
@@ -460,17 +470,17 @@
     //  hibagus, #89): ARC_ATTN_FX_PFD=N the L1 prefetch N spans ahead (1-4, default 1), ARC_ATTN_FX_GRF=128 the default
     //  register file (twice the threads an EU; the output alone holds 128 registers at 256 dims, so it may spill). The
     //  same results: the start-up check runs on each form, as for ARC_ATTN_FX_WG)
-    static const int pfd_n = getenv("ARC_ATTN_FX_PFD") ? std::clamp(atoi(getenv("ARC_ATTN_FX_PFD")), 1, 4) : 1;
+    const int pfd_n = ap.fx_pfd;
     // (the Max 1550's default since 2026-11-24, hibagus #48: attention at 32K 8,050 -> 6,232 ms, the 262K prompt 428 ->
     //  529 tok/s with the 128-register file alone, the deeper prefetch adding 0.3 %; every form passed the start
-    //  check. ARC_ATTN_FX_GRF=256 the former form there, =128 on any GPU. The B-series keep 256 until they measure it)
-    const char* grf_e = getenv("ARC_ATTN_FX_GRF");
-    const bool grf128 = grf_e ? std::string(grf_e) == "128" : xehpc_on();
+    //  check. ARC_ATTN_FX_GRF=256 the former form there, =128 on any GPU. The B-series keep 256 until they measure it.
+    //  The kind's entry since 2026-12-05: zero/gemm/kind_defaults.h KindAttn fx_grf128)
+    const bool grf128 = ap.fx_grf128;
     const std::string pfd = (pf ? " -DFX_PF" : "") + (pfd_n != 1 ? " -DFX_PFD=" + std::to_string(pfd_n) : std::string());
-    // (ARC_ATTN_FX_QRE=0 / 1, 2026-12-04: the query read again each span, -DFX_QRE; the default per GPU kind,
-    //  xe2_fx_qre below. Not added twice when ARC_ATTN_FX_DEFS already names it)
-    static const int qre_e = getenv("ARC_ATTN_FX_QRE") ? (atoi(getenv("ARC_ATTN_FX_QRE")) != 0 ? 1 : 0) : -1;
-    const bool qre = (qre_e < 0 ? xe2_fx_qre() : qre_e == 1) && extra.find("FX_QRE") == std::string::npos;
+    // (ARC_ATTN_FX_QRE=0 / 1, 2026-12-04: the query read again each span, -DFX_QRE; the default per GPU kind, the
+    //  kind's entry (fx_qre: its measurements in the note on attn_fx's re-read query above). Not added twice when
+    //  ARC_ATTN_FX_DEFS already names it)
+    const bool qre = ap.fx_qre && extra.find("FX_QRE") == std::string::npos;
     return std::string(grf128 ? "" : "-cl-intel-256-GRF-per-thread ") + "-DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
            " -DNT=" + std::to_string(fx_nt_) + " -DNH=" + std::to_string(fx_nh_) + pfd + (qre ? " -DFX_QRE" : "") + extra;
   }
@@ -478,19 +488,11 @@
   const char* attnfx_name() const { return "attn_fx"; }
   void attnfx_init() {
     if (!attnfx_wanted()) return;
-    const int hpg = hp.n_head / hp.n_head_kv;
     // (32 sub-groups, every thread slot of an Xe-core with 256 registers; two q heads where the GQA ratio is even: a
-    //  B70's 27B 16K prompt, attention 965 ms at 4 x 6, 772 at 5 x 6, 707 at 16 x 2, 710 at 32 x 1)
-    const int cap = 32;
-    int nh = hpg % 2 == 0 ? 2 : 1, nt = 32 / nh;
-    if (const char* e = getenv("ARC_ATTN_FX_WG")) sscanf(e, "%d,%d", &nt, &nh);
-    if (nh < 1 || hpg % nh) nh = hpg;
-    while (nh > 1 && nt * nh > cap) {  // (at most 32 sub-groups: the largest divisor of the GQA ratio that fits)
-      int d = nh - 1;
-      while (hpg % d) --d;
-      nh = d;
-    }
-    if (nt < 1 || nt * nh > cap) nt = std::max(1, cap / nh);
+    //  B70's 27B 16K prompt, attention 965 ms at 4 x 6, 772 at 5 x 6, 707 at 16 x 2, 710 at 32 x 1. The attention
+    //  plan's nt / nh since 2026-12-05 (zero/gemm/attn_plan.h: the kind's entry, ARC_ATTN_PLAN's nt= / nh=, or their
+    //  alias ARC_ATTN_FX_WG="NT,NH"; at most 32 sub-groups, nh the largest divisor of the GQA ratio that fits))
+    const int nt = attn_plan().fx_nt, nh = attn_plan().fx_nh;
     fx_nt_ = nt, fx_nh_ = nh;
     static std::mutex mu;
     static std::map<std::string, double> known;  // (-1: failed)
@@ -518,7 +520,7 @@
   // head and its q heads, two cases (40 tokens at 0 over a 48-slot cache; 45 tokens at 27 over 80 slots: a partial span,
   // the causal edge inside a span, earlier keys). Returns the largest difference over the largest output value, or -1
   double attnfx_check() {
-    const int hpg = hp.n_head / hp.n_head_kv, hd = hp.qwen3 ? hp.head_dim : 256, nh = hpg, tpw = attn_tpw();
+    const int hpg = hp.n_head / hp.n_head_kv, hd = hp.qwen3 ? hp.head_dim : 256, nh = hpg, tpw = attn_tpw(), lsz = attn_lsz();
     const double tol = 2e-2;
     uint32_t seed = 4247;
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };
@@ -548,7 +550,7 @@
           cl_kernel k = x == 0 ? k_attn_q8_ : kernel(attnfx_which(), attnfx_defs(), attnfx_name());
           int cx = c.cap, nn = nh, p0 = c.p0, mm = c.M, win = 0, nlo = -1, nhi = -1;
           set_args(k, 0, bq, bqs, bk, bks, bv, bvs, cx, nn, p0, mm, bo, win, nlo, nhi);
-          size_t gws[2] = {(size_t)(c.M + tpw - 1) / tpw * 512, 1}, lws[2] = {512, 1};
+          size_t gws[2] = {(size_t)(c.M + tpw - 1) / tpw * lsz, 1}, lws[2] = {(size_t)lsz, 1};
           if (x == 1) attnfx_grid(c.M, 1, gws, lws);
           run("attnfx_check", k, 2, gws, lws);
           res[x].resize(out.size());

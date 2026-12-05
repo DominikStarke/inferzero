@@ -1,0 +1,329 @@
+// The attention strategy's plan (zero/gemm/attn_plan.h, the prompt-attention tuning plan's step A) against the
+// expressions it replaced (engine_setup.h attn_hs / attn_tpw / qwen_ps / fa_gq, zero/xe2/engine_xe2.h attnx_wanted /
+// attnfx_wanted / attnfx_defs / attnfx_init / xe2_fa_gq_cap / xe2_fx_qre, engine.h attn_decode_rows' switches; main
+// 88b8557d, copied below as they were): every GPU kind with its real hardware's traits; DPAS offered or not; an iGPU's
+// XMX checks passed or not; GQA ratios 1-16; the switches that override a default, each alone and a few together. Then
+// ARC_ATTN_PLAN: each key against the older switch it aliases, the routes, and the values the kernels cannot take
+// (left out with a note). No GPU needed.
+//   .\build.ps1 tests\test_attn_plan.cpp; .\bin\test_attn_plan.exe   (ALL OK)
+#include "../zero/gemm/attn_plan.h"
+#include <cstdio>
+#include <string>
+#include <vector>
+
+static int fails = 0, cases = 0;
+
+struct Hw {
+  const char* what;
+  uint32_t id;
+  bool igpu, sg8, xehpc;
+};
+
+// What a GPU ends up with: the values the kernels are built and launched with, after the engine's own filters (the
+// kind of XMX the GPU has; the model's filters, which did not change, left out)
+struct Got {
+  int hs, tpw;
+  int pns, phg, ptt, ptpw, pfrom;
+  bool fx, q8x;
+  int nt, nh, pfd;
+  bool pf, grf128, qre;
+  int fa_gq;
+  int dec_sg, dec_smax;
+  bool dec_grf128, kw8;
+  int ds, ds_len, alch_from;  // (alch_from: the position attn_dsplit starts at below 8 q heads, -1 never)
+  bool operator==(const Got& o) const {
+    return hs == o.hs && tpw == o.tpw && pns == o.pns && (pns == 0 || (phg == o.phg && ptt == o.ptt && ptpw == o.ptpw && pfrom == o.pfrom)) &&
+           fx == o.fx && q8x == o.q8x && (!fx || (nt == o.nt && nh == o.nh && pfd == o.pfd && pf == o.pf && grf128 == o.grf128 && qre == o.qre)) &&
+           fa_gq == o.fa_gq && dec_sg == o.dec_sg && dec_smax == o.dec_smax && dec_grf128 == o.dec_grf128 && kw8 == o.kw8 &&
+           ds == o.ds && ds_len == o.ds_len && alch_from == o.alch_from;
+  }
+};
+static std::string show(const Got& g) {
+  char b[400];
+  snprintf(b, sizeof b, "hs %d tpw %d ps %d/%d/%d/%d/%d fx %d q8x %d nt %d nh %d pfd %d pf %d grf128 %d qre %d gq %d dec %d/%d/%d/%d ds %d/%d/%d",
+           g.hs, g.tpw, g.pns, g.phg, g.ptt, g.ptpw, g.pfrom, g.fx, g.q8x, g.nt, g.nh, g.pfd, g.pf, g.grf128, g.qre, g.fa_gq,
+           g.dec_sg, g.dec_smax, g.dec_grf128, g.kw8, g.ds, g.ds_len, g.alch_from);
+  return b;
+}
+
+// the switches as strings, as a user sets them (nullptr: unset)
+struct Sw {
+  const char* what = "none";
+  const char *plan = nullptr, *qwen_ps = nullptr, *fx_wg = nullptr, *fa_gq = nullptr, *fx = nullptr, *xmx = nullptr;
+  const char *fx_pf = nullptr, *fx_pfd = nullptr, *fx_grf = nullptr, *fx_qre = nullptr, *dec_grf = nullptr;
+  const char *dec_sg = nullptr, *dec_smax = nullptr, *dec_kw8 = nullptr, *ds = nullptr, *ds_from = nullptr, *ds_s = nullptr;
+};
+// (attn_env_read's reading, from the strings instead of the environment)
+static gemm::AttnEnv env_of(const Sw& s) {
+  gemm::AttnEnv e;
+  if (s.plan) e.plan = s.plan;
+  if (s.qwen_ps) e.qwen_ps_set = true, e.qwen_ps = s.qwen_ps;
+  if (s.fx_wg) e.fx_wg_set = true, e.fx_wg = s.fx_wg;
+  if (s.fa_gq) e.fa_gq_set = true, e.fa_gq = atoi(s.fa_gq);
+  if (s.fx) e.fx = atoi(s.fx);
+  if (s.xmx) e.xmx = atoi(s.xmx) != 0 ? 1 : 0;
+  if (s.fx_pf) e.fx_pf = atoi(s.fx_pf) != 0;
+  if (s.fx_pfd) e.fx_pfd = std::clamp(atoi(s.fx_pfd), 1, 4);
+  if (s.fx_grf) e.fx_grf_set = true, e.fx_grf = s.fx_grf;
+  if (s.fx_qre) e.fx_qre = atoi(s.fx_qre) != 0 ? 1 : 0;
+  if (s.dec_grf) e.dec_grf128 = std::string(s.dec_grf) == "128";
+  if (s.dec_sg) e.dec_sg_set = true, e.dec_sg = atoi(s.dec_sg);
+  if (s.dec_smax) e.dec_smax_set = true, e.dec_smax = atoi(s.dec_smax);
+  if (s.dec_kw8) e.dec_kw8 = atoi(s.dec_kw8) != 0;
+  if (s.ds) e.ds = atoi(s.ds);
+  if (s.ds_from) e.ds_from_set = true, e.ds_from = atoi(s.ds_from);
+  if (s.ds_s) e.ds_len_set = true, e.ds_len = atoi(s.ds_s);
+  return e;
+}
+
+// ---- Before: main 88b8557d's expressions (a Qwen model, 256-dim heads)
+static int hs_for(int hpg) {
+  for (int h : {3, 2, 1})
+    if (hpg % h == 0 && ((hpg / h) & (hpg / h - 1)) == 0 && hpg / h <= 32) return h;
+  return 1;
+}
+static int gq_div(int hpg, int cap) {
+  for (int g = std::min(hpg, cap); g > 1; --g)
+    if (hpg % g == 0) return g;
+  return 1;
+}
+static Got before(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s) {
+  Got g{};
+  // attn_hs, attn_tpw
+  g.hs = hpg % 4 == 0 && hpg / 4 <= 32 && ((hpg / 4) & (hpg / 4 - 1)) == 0 ? 4 : hs_for(hpg);
+  g.tpw = 32 / (hpg / g.hs);
+  // qwen_ps (hd 256, not Gemma)
+  {
+    int pns = 0, phg = 0, ptt = 0, tpw = 0, from = 0;
+    if (s.qwen_ps) {
+      if (sscanf(s.qwen_ps, "%d,%d,%d,%d,%d", &pns, &phg, &ptt, &tpw, &from) < 4 || phg <= 0 || ptt <= 0 || tpw <= 0 ||
+          (pns && (hpg % phg || tpw % ptt)))
+        pns = 0;
+    }
+    g.pns = pns, g.phg = phg, g.ptt = ptt, g.ptpw = tpw, g.pfrom = from;
+  }
+  // attnfx_wanted (the model's filters left out)
+  const bool igpu = h.igpu;
+  {
+    const int e = s.fx ? (atoi(s.fx) != 0 ? 1 : 0) : -1;
+    const bool on = e < 0 ? (!igpu || (xmx && !h.sg8 && xmx_ok)) : e == 1;
+    g.fx = !h.sg8 && on && xmx;
+  }
+  // attnx_wanted (without ARC_ATTN_XEMU)
+  {
+    const int e = s.xmx ? (atoi(s.xmx) != 0 ? 1 : 0) : -1;
+    const bool on = e < 0 ? (!igpu || (xmx && !h.sg8 && xmx_ok)) : e == 1;
+    g.q8x = on && (xmx && !h.sg8) && g.hs <= 4;
+  }
+  // attnfx_init's nt / nh, attnfx_defs
+  {
+    const int cap = 32;
+    int nh = hpg % 2 == 0 ? 2 : 1, nt = 32 / nh;
+    if (s.fx_wg) sscanf(s.fx_wg, "%d,%d", &nt, &nh);
+    if (nh < 1 || hpg % nh) nh = hpg;
+    while (nh > 1 && nt * nh > cap) {
+      int d = nh - 1;
+      while (hpg % d) --d;
+      nh = d;
+    }
+    if (nt < 1 || nt * nh > cap) nt = std::max(1, cap / nh);
+    g.nt = nt, g.nh = nh;
+    g.pf = !s.fx_pf || atoi(s.fx_pf) != 0;
+    g.pfd = s.fx_pfd ? std::clamp(atoi(s.fx_pfd), 1, 4) : 1;
+    const bool xehpc_on = !igpu && !h.sg8 && h.xehpc;
+    g.grf128 = s.fx_grf ? std::string(s.fx_grf) == "128" : xehpc_on;
+    const int qre_e = s.fx_qre ? (atoi(s.fx_qre) != 0 ? 1 : 0) : -1;
+    g.qre = qre_e < 0 ? false : qre_e == 1;
+  }
+  // fa_gq, xe2_fa_gq_cap
+  {
+    const bool xe_lpg = h.id >= 0x7D00 && h.id <= 0x7DFF;
+    const int cap = igpu && xe_lpg && !xmx ? 2 : 4;
+    g.fa_gq = gq_div(hpg, s.fa_gq && atoi(s.fa_gq) > 0 ? atoi(s.fa_gq) : cap);
+  }
+  // attn_decode_rows
+  g.dec_grf128 = s.dec_grf && std::string(s.dec_grf) == "128";
+  g.dec_sg = s.dec_sg ? std::clamp(atoi(s.dec_sg), 1, 512) : 512;
+  g.dec_smax = s.dec_smax ? (std::max(1, atoi(s.dec_smax)) + 15) / 16 * 16 : 256;
+  g.kw8 = s.dec_kw8 && atoi(s.dec_kw8) != 0;
+  g.ds = s.ds ? atoi(s.ds) : -1;
+  g.ds_len = s.ds_s ? (std::max(256, atoi(s.ds_s)) + 15) / 16 * 16 : 256;
+  {
+    const int from = s.ds_from ? atoi(s.ds_from) : 16384;
+    const bool alch = g.ds < 0 && hpg < 8 && from >= 0 && h.sg8 && !igpu;
+    g.alch_from = alch ? from : -1;
+  }
+  return g;
+}
+
+// ---- After: the plan, read the way the engine reads it now
+static Got after(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s, std::string* notes = nullptr) {
+  gemm::AttnIn in;
+  in.kind = gemm::kind_of(h.id, h.igpu, h.xehpc, h.sg8), in.dpas = xmx, in.integrated = h.igpu;
+  in.hpg = hpg, in.hd = 256, in.fx_hd = 256;
+  const gemm::AttnPlan p = gemm::plan_attention(in, env_of(s), notes);
+  Got g{};
+  g.hs = p.hs, g.tpw = p.tpw;
+  g.pns = p.ps_pns, g.phg = p.ps_phg, g.ptt = p.ps_ptt, g.ptpw = p.ps_tpw, g.pfrom = p.ps_from;
+  {
+    const bool on = p.fx < 0 ? p.fx_kind && (!h.igpu || xmx_ok) : p.fx == 1;
+    g.fx = !h.sg8 && on && xmx;
+  }
+  {
+    const bool on = p.q8x < 0 ? p.q8x_kind && (!h.igpu || xmx_ok) : p.q8x == 1;
+    g.q8x = on && (xmx && !h.sg8) && p.hs <= 4;
+  }
+  g.nt = p.fx_nt, g.nh = p.fx_nh, g.pfd = p.fx_pfd, g.pf = p.fx_pf, g.grf128 = p.fx_grf128, g.qre = p.fx_qre;
+  g.fa_gq = p.fa_gq;
+  g.dec_sg = p.dec_sg, g.dec_smax = p.dec_smax, g.dec_grf128 = p.dec_grf128, g.kw8 = p.dec_kw8;
+  g.ds = p.ds, g.ds_len = p.ds_len;
+  g.alch_from = p.ds < 0 && hpg < p.ds_hpg && p.ds_from >= 0 ? p.ds_from : -1;
+  return g;
+}
+
+static void check(bool ok, const std::string& what) {
+  ++cases;
+  if (!ok) {
+    ++fails;
+    if (fails <= 40) printf("FAIL %s\n", what.c_str());
+  }
+}
+
+int main() {
+  const Hw hws[] = {
+      {"Iris Xe (Tiger Lake)", 0x9A49, true, true, false},  {"DG1 (discrete Xe-LP)", 0x4905, false, true, false},
+      {"Meteor Lake 125H", 0x7D55, true, true, false},      {"Arrow Lake-H 140T", 0x7D51, true, true, false},
+      {"Lunar Lake 140V", 0x64A0, true, false, false},      {"Panther Lake B390", 0xB080, true, false, false},
+      {"A770", 0x56A0, false, true, false},                 {"B580", 0xE20B, false, false, false},
+      {"Pro B60", 0xE211, false, false, false},             {"Pro B70", 0xE223, false, false, false},
+      {"Data Center GPU Max", 0x0BD5, false, false, true},  {"unknown discrete, 16 lanes", 0x1234, false, false, false},
+      {"unknown discrete, 8 lanes", 0x1234, false, true, false},
+  };
+  std::vector<Sw> sws;
+  auto add = [&](Sw s) { sws.push_back(s); };
+  add(Sw{});
+  { Sw s; s.what = "ARC_QWEN_PS=2,3,2,16"; s.qwen_ps = "2,3,2,16"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_PS=2,2,2,8,4096"; s.qwen_ps = "2,2,2,8,4096"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_PS=2,3,2 (3 fields)"; s.qwen_ps = "2,3,2"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_PS=2,0,2,16 (phg 0)"; s.qwen_ps = "2,0,2,16"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_PS=2,5,2,16 (phg not dividing)"; s.qwen_ps = "2,5,2,16"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_WG=4,2"; s.fx_wg = "4,2"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_WG=32,1"; s.fx_wg = "32,1"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_WG=8"; s.fx_wg = "8"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_WG=40,8"; s.fx_wg = "40,8"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_WG=5,3"; s.fx_wg = "5,3"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FA_GQ=2"; s.fa_gq = "2"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FA_GQ=3"; s.fa_gq = "3"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FA_GQ=0"; s.fa_gq = "0"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX=0"; s.fx = "0"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX=1"; s.fx = "1"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX=2"; s.fx = "2"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_XMX=0"; s.xmx = "0"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_XMX=1"; s.xmx = "1"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_PF=0"; s.fx_pf = "0"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_PFD=3"; s.fx_pfd = "3"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_PFD=9"; s.fx_pfd = "9"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_GRF=128"; s.fx_grf = "128"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_GRF=256"; s.fx_grf = "256"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_QRE=1"; s.fx_qre = "1"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX_QRE=0"; s.fx_qre = "0"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_DEC_GRF=128"; s.dec_grf = "128"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_DEC_SG=256"; s.dec_sg = "256"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_DEC_SG=4096"; s.dec_sg = "4096"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_DEC_SMAX=100"; s.dec_smax = "100"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_DEC_KW8=1"; s.dec_kw8 = "1"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DSPLIT=0"; s.ds = "0"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DSPLIT=1"; s.ds = "1"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DSPLIT_FROM=8192"; s.ds_from = "8192"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DSPLIT_FROM=-1"; s.ds_from = "-1"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DS_S=500"; s.ds_s = "500"; add(s); }
+  { Sw s; s.what = "ARC_QWEN_DS_S=64"; s.ds_s = "64"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_FX=1 ARC_ATTN_FX_WG=8,4 ARC_ATTN_FX_GRF=128 ARC_ATTN_FA_GQ=2"; s.fx = "1", s.fx_wg = "8,4", s.fx_grf = "128", s.fa_gq = "2"; add(s); }
+  { Sw s; s.what = "ARC_ATTN_XMX=1 ARC_ATTN_FX=0 ARC_QWEN_PS=2,2,2,8 ARC_QWEN_DSPLIT=1"; s.xmx = "1", s.fx = "0", s.qwen_ps = "2,2,2,8", s.ds = "1"; add(s); }
+
+  // 1. every kind, DPAS or not, the iGPU's XMX checks passed or not, GQA ratios 1-16, each switch: the same values
+  for (const Hw& h : hws) {
+    int bad = 0, n = 0;
+    for (int xmx = 0; xmx < 2; ++xmx)
+      for (int ok = 0; ok < 2; ++ok)
+        for (int hpg : {1, 2, 3, 4, 6, 8, 12, 16})
+          for (const Sw& s : sws) {
+            const Got a = before(h, xmx, ok, hpg, s), b = after(h, xmx, ok, hpg, s);
+            ++n;
+            check(a == b, std::string(h.what) + " xmx " + std::to_string(xmx) + " checks " + std::to_string(ok) + " hpg " +
+                              std::to_string(hpg) + " " + s.what + ":\n  before " + show(a) + "\n  after  " + show(b));
+            bad += !(a == b);
+          }
+    printf("%-28s %4d cases, %d different\n", h.what, n, bad);
+  }
+
+  // 2. ARC_ATTN_PLAN's keys against the switches they alias (each GPU, each ratio): the same values
+  struct Pair { const char* plan; Sw old; };
+  std::vector<Pair> pairs;
+  { Sw s; s.qwen_ps = "2,3,2,16"; pairs.push_back({"ps,pns=2,phg=3,ptt=2,ptpw=16", s}); }
+  { Sw s; s.qwen_ps = "2,2,2,8,4096"; pairs.push_back({"pns=2,phg=2,ptt=2,ptpw=8,from=4096", s}); }
+  { Sw s; s.fx_wg = "4,2"; pairs.push_back({"nt=4,nh=2", s}); }
+  { Sw s; s.fx_wg = "40,8"; pairs.push_back({"nt=40,nh=8", s}); }
+  { Sw s; s.fa_gq = "2"; pairs.push_back({"gq=2", s}); }
+  { Sw s; s.fx = "0"; s.xmx = "0"; pairs.push_back({"q8", s}); }
+  { Sw s; s.fx = "0"; s.xmx = "1"; pairs.push_back({"q8x", s}); }
+  { Sw s; s.fx = "1"; pairs.push_back({"fx", s}); }
+  { Sw s; s.fx_pf = "0"; s.fx_pfd = "3"; s.fx_grf = "128"; s.fx_qre = "1"; pairs.push_back({"pf=0,pfd=3,grf=128,qre=1", s}); }
+  { Sw s; s.dec_sg = "256"; s.dec_smax = "100"; s.dec_grf = "128"; s.dec_kw8 = "1"; pairs.push_back({"dsg=256,dsmax=100,dgrf=128,kw8=1", s}); }
+  { Sw s; s.ds = "1"; s.ds_s = "500"; pairs.push_back({" ds=1 , dslen=500 ", s}); }
+  { Sw s; pairs.push_back({"auto", s}); }
+  { Sw s; pairs.push_back({"", s}); }
+  for (const Pair& pr : pairs)
+    for (const Hw& h : hws)
+      for (int xmx = 0; xmx < 2; ++xmx)
+        for (int hpg : {2, 4, 6, 8}) {
+          Sw np;
+          np.plan = pr.plan;
+          const Got a = after(h, xmx, true, hpg, pr.old), b = after(h, xmx, true, hpg, np);
+          check(a == b, std::string("ARC_ATTN_PLAN=") + pr.plan + " on " + h.what + " hpg " + std::to_string(hpg) +
+                            ":\n  alias " + show(a) + "\n  plan  " + show(b));
+        }
+  // (a key wins over its alias)
+  {
+    Sw s;
+    s.fa_gq = "2", s.plan = "gq=4";
+    const Got g = after(hws[9], true, true, 8, s);
+    check(g.fa_gq == 4, "gq=4 over ARC_ATTN_FA_GQ=2");
+    Sw t;
+    t.fx = "1", t.plan = "q8";
+    check(!after(hws[9], true, true, 8, t).fx, "route q8 over ARC_ATTN_FX=1");
+    Sw u;
+    u.plan = "dsfrom=8192";
+    check(after(hws[9], true, true, 4, u).alch_from == 8192, "dsfrom=8192 on a B70 (any GPU)");
+    check(after(hws[9], true, true, 4, Sw{}).alch_from == -1, "no attn_dsplit start on a B70 by default");
+    check(after(hws[6], true, true, 4, Sw{}).alch_from == 16384, "the A770's attn_dsplit from 16,384");
+  }
+  // 3. values the kernels cannot take: left out with a note, the defaults kept
+  struct Bad { const char* plan; const char* says; };
+  const Bad bads[] = {{"hs=5", "hs=5 left out"}, {"hs=3", "hs=3 left out"}, {"tpw=3", "tpw=3 left out"},
+                      {"tpw=64", "tpw=64 left out"}, {"ps", "route ps left out"}, {"pns=2,phg=0,ptt=2,ptpw=8", "attn_ps left out"},
+                      {"gq=0", "gq=0 left out"}, {"fa", "route fa left out"}, {"xx", "route 'xx' not known"},
+                      {"foo=1", "key 'foo' not known"}, {"hs=two", "not a number"}};
+  for (const Bad& b : bads) {
+    Sw s;
+    s.plan = b.plan;
+    std::string notes;
+    const Got g = after(hws[9], true, true, 8, s, &notes), d = after(hws[9], true, true, 8, Sw{});
+    check(g == d && notes.find(b.says) != std::string::npos,
+          std::string("ARC_ATTN_PLAN=") + b.plan + ": defaults kept and '" + b.says + "' said (notes: " + notes + ")");
+  }
+  // (values it can take: hs 2 and tpw 8 for 8 q heads a kv head: 4 sub-groups a token, 16 x 4 x 8 = 512 work-items)
+  {
+    Sw s;
+    s.plan = "hs=2,tpw=8";
+    std::string notes;
+    const Got g = after(hws[9], true, true, 8, s, &notes);
+    check(g.hs == 2 && g.tpw == 8 && notes.empty(), "hs=2,tpw=8 on 8 q heads a kv head (notes: " + notes + ")");
+    s.plan = "tpw=32";
+    const Got h = after(hws[9], true, true, 8, s, &notes);
+    check(h.hs == 4 && h.tpw == 32, "tpw=32 with hs 4: 16 x 2 x 32 = 1,024 work-items");
+  }
+  printf("%d cases, %d failed\n", cases, fails);
+  if (fails == 0) printf("ALL OK\n");
+  return fails ? 1 : 0;
+}
