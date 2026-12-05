@@ -289,6 +289,13 @@ The tile sizes come from the same `GpuTraits` and planner (a `fused` shape class
 
 It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in front of `attn_x.cl`, `attn_fx.cl` and `gdn_x.cl` (`zero/engine_setup.h` `kernel()`), with an include guard. Every form these kernels build compiles to the same GPU assembly as before (ocloc, mtl, bmg-g21 and arl-h; the two lines of the source's hash aside), so their results are bit for bit. Still to come: the tile loads (2D block loads), the register-tile accumulation shared with the GEMMs, and the tile sizes from the planner. Those change the kernels' code, so each is measured per family. `gdn_chunk` (f32, `ops_gdn.cl`) shares nothing with these yet.
 
+**The attention's plan (2026-12-05, the prompt-attention tuning plan's step A).** The Qwen models' attention choices moved into the layer, as the GEMMs' did, with today's values:
+- `zero/gemm/attn_plan.h`: `gemm::AttnPlan` and `plan_attention` (a plain header: `tests/test_attn_plan.cpp` checks it against the expressions it replaced on every kind, 17,594 cases). The plan holds the prompt chunk's route (`attn_q8`, `attn_q8` on XMX, `attn_ps`, `attn_fx`; `attn_fa` for the float attention) and each route's values: `attn_q8`'s q heads a sub-group and tokens a work-group, `attn_ps`'s groups, `attn_fx`'s token groups, q heads, prefetch, register file and query reads, `attn_fa`'s q heads, and up to 8 rows' key split and `attn_dsplit`'s rule.
+- Each kind's defaults are its entry's `KindAttn` (`zero/gemm/kind_defaults.h`); each kind's catalog lists the attention routes it can build (`AttnQ8`, `AttnPs`, `AttnFa`, `AttnDec` everywhere; `AttnQ8x`, `AttnFx` on 16-lane XMX).
+- `zero/gemm/strategies/attn.h` builds the plan once an engine; `layer_attn`, `qsa_attention`, `qsa_float_attention`, `attn_decode_rows` and the XMX forms' set-up read it. `ARC_GEMM_PLAN=1` prints a `gemm-layer plan: attention` line per route taken.
+- `ARC_ATTN_PLAN="route,key=value,..."` sets it by hand (the sweep tool's knob); `ARC_QWEN_PS`, `ARC_ATTN_FX_WG` and `ARC_ATTN_FA_GQ` are its aliases for a release.
+- Gemma 4's attention (`engine_gemma.h`) and Inkling's (`ink_attn`) do not read it yet: their families come onto the layer later.
+
 **DeltaNet in detail** (zero/engine_qwen.h `layer_gdn`). It has three parts that can go further.
 
 *1. Decode: 6-7 launches a layer today, against a floor of 3 (3.7).* Today, with `ARC_GDN_FUSE` on, a DeltaNet layer runs:

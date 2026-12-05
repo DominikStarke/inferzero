@@ -344,35 +344,19 @@
   // Qwen prompt attention (attn_q8, 256-dim heads): 4 q heads per sub-group where the GQA ratio allows, despite a few
   // spilled registers: 16384-token prompt (bench/attn_bench), 8 q heads per kv head (Qwen3.6 35B) 544 -> 479 ms per
   // layer, 4 per kv head (Qwen3.5 9B) 531 -> 468 ms; 6 per kv head (27B) stays at 3 (6 per sub-group spills: slower)
+  // (the Qwen models' values are the attention plan's since 2026-12-05: zero/gemm/attn_plan.h, ARC_ATTN_PLAN's hs /
+  //  tpw keys; Gemma 4 keeps the rule of 3, 2, 1 here. The plan's default for Qwen is the 4 above)
   int attn_hs() const {
     const int hpg = hp.n_head / hp.n_head_kv;
-    if (!hp.gemma && hpg % 4 == 0 && hpg / 4 <= 32 && ((hpg / 4) & (hpg / 4 - 1)) == 0) return 4;
-    return attn_hs_for(hpg);
+    return hp.gemma ? attn_hs_for(hpg) : attn_plan().hs;
   }
-  static int attn_hs_for(int hpg) {
-    for (int h : {3, 2, 1})
-      if (hpg % h == 0 && ((hpg / h) & (hpg / h - 1)) == 0 && hpg / h <= 32) return h;
-    return 1;
-  }
+  static int attn_hs_for(int hpg) { return gemm::attn_hs_for(hpg); }
   int attn_nsp() const { return hp.n_head / hp.n_head_kv / attn_hs(); }
-  // Qwen prompt attention with the head dims split over sub-groups (attn_ps) for chunks ending past `from`: dim
-  // groups, q heads and tokens per sub-group, tokens per work-group. pns = 0: attn_q8 everywhere. ARC_QWEN_PS =
-  // "pns,phg,ptt,tpw[,from]" overrides (bench/attn_bench ATT_PS / ATT_TPW for the search).
-  struct PsCfg { int pns = 0, phg = 0, ptt = 0, tpw = 0, from = 0; };
-  PsCfg qwen_ps(int hd, int hpg) const {
-    PsCfg c;
-    if (hp.gemma || hd != 256) return c;
-    if (const char* e = getenv("ARC_QWEN_PS")) {
-      // (all four fields given and positive, else off: a missing or 0 phg / ptt divided by zero, BUGS.md 8)
-      if (sscanf(e, "%d,%d,%d,%d,%d", &c.pns, &c.phg, &c.ptt, &c.tpw, &c.from) < 4 || c.phg <= 0 || c.ptt <= 0 || c.tpw <= 0 ||
-          (c.pns && (hpg % c.phg || c.tpw % c.ptt)))
-        c.pns = 0;
-      return c;
-    }
-    (void)hpg;
-    return c;  // (defaults per GQA ratio: set from the measurements)
-  }
-  int attn_tpw() const { return 32 / attn_nsp(); }
+  // (Qwen prompt attention with the head dims split over sub-groups, attn_ps, for chunks ending past `from`: the plan's
+  //  ps_* values since 2026-12-05, off by default (pns 0); ARC_ATTN_PLAN=ps,pns=,phg=,ptt=,ptpw=[,from=], or its alias
+  //  ARC_QWEN_PS="pns,phg,ptt,tpw[,from]" (bench/attn_bench ATT_PS / ATT_TPW for the search))
+  // (tokens a work-group: 32 / nsp by default, 512 work-items; the plan's tpw key for Qwen)
+  int attn_tpw() const { return hp.gemma ? 32 / attn_nsp() : attn_plan().tpw; }
   // int8 attention scale blocks per row: Gemma 4 one per 64 dims (its V rows have a few large dims, which a single
   // row scale lets swamp the others: measured against an f32 reference), Qwen one per row (as accurate there, faster)
   std::string sb_opt(int hd) const { return " -DSB=" + std::to_string(hp.swa_rings ? hd / 64 : 1); }
@@ -385,12 +369,10 @@
     return e ? std::string(" ") + e : std::string();
   }
   // (attn_fa's q heads per sub-group: the largest that divides the kv head's, up to a cap per GPU kind (4; 2 on Xe-LPG
-  //  iGPUs: zero/xe2/engine_xe2.h xe2_fa_gq_cap) or ARC_ATTN_FA_GQ=n; each head's arithmetic unchanged, so the same
-  //  results bit for bit)
-  int fa_gq() const {
-    const char* e = getenv("ARC_ATTN_FA_GQ");
-    return gq_div(hp.n_head / hp.n_head_kv, e && atoi(e) > 0 ? atoi(e) : xe2_fa_gq_cap());
-  }
+  //  iGPUs without DPAS: the kind's entry, zero/gemm/kind_defaults.h KindAttn) or ARC_ATTN_PLAN's gq= (its alias
+  //  ARC_ATTN_FA_GQ=n); each head's arithmetic unchanged, so the same results bit for bit. The attention plan's since
+  //  2026-12-05, zero/gemm/attn_plan.h)
+  int fa_gq() const { return attn_plan().fa_gq; }
   // the largest number of q heads <= cap that divides hpg: a sub-group of the attention kernels holds GQ consecutive
   // q heads and reads the kv head of the first (hpg 5 with GQ 4 gave heads 5-7 kv head 0)
   static int gq_div(int hpg, int cap) {

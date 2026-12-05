@@ -16,6 +16,40 @@
 
 namespace gemm {
 
+// A kind's attention defaults (the attention strategy, zero/gemm/attn_plan.h; moved from zero/xe2/engine_xe2.h,
+// engine_setup.h and engine.h attn_decode_rows, 2026-12-05, today's values):
+//  - fx, q8x: attn_fx and attn_q8 on XMX by default, on the kinds with 16-lane XMX (Lunar Lake, Panther Lake, the
+//    B-series, a Max; an iGPU only where XMX passed its start-up checks). Before, the default was "a discrete card, or
+//    an iGPU with 16-lane XMX"; the 8-lane kinds never took either (ARC_NO_SG8=1, a test switch, no longer gives an
+//    Alchemist card these defaults: ARC_ATTN_PLAN=fx / q8x still does);
+//  - fa_gq / fa_gq_nodpas: attn_fa's q heads a sub-group at most, with and without DPAS offered: 2 on Xe-LPG without
+//    DPAS (Meteor Lake, Arrow Lake: at 4 the driver spilled Flash Next's precise forms 3.3-3.5 KB, 2026-12-02), else 4;
+//  - fx_sgs / fx_nh: attn_fx's sub-groups a work-group at most and its q heads a sub-group where they divide the GQA
+//    ratio (32 x 2 heads: a B70's 27B 16K prompt, attention 707 ms against 965 at 4 x 6); fx_grf128: its default
+//    register file (a Max since 2026-11-24, hibagus #48: the 262K prompt 428 -> 529 tok/s); fx_pfd: the L1 prefetch's
+//    distance in spans; fx_qre: the query read again each span (off everywhere until a Windows B60 / B70 A B B A);
+//  - ps_*: attn_ps's dim groups, q heads and tokens a sub-group, tokens a work-group, its start; pns 0: never;
+//  - dec_sg / dec_smax: up to 8 rows' key split: the sub-groups it aims for and the longest split;
+//  - ds_hpg / ds_len / ds_from: attn_dsplit from this many q heads a kv head (the 35B's 8: 64K 1.16 -> 0.94 ms a
+//    layer), its keys a split, and below that from position ds_from on discrete cards of the kind (Alchemist 16,384:
+//    skipzx-lab's A770 27B at 92K, attention 369.8 / 373.6 -> 307.9 ms, #45; DG1 kept it too, as before), -1 never
+struct KindAttn {
+  bool fx, q8x;
+  int fa_gq, fa_gq_nodpas;
+  int fx_sgs, fx_nh;
+  bool fx_grf128;
+  int fx_pfd;
+  bool fx_qre;
+  int ps_pns, ps_phg, ps_ptt, ps_tpw, ps_from;
+  int dec_sg, dec_smax;
+  int ds_hpg, ds_len, ds_from;
+};
+// (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
+inline constexpr KindAttn kAttnDp4a{false, false, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384};
+inline constexpr KindAttn kAttnXeLPG{false, false, 4, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
+inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
+inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
+
 struct KindEntry {
   Kind kind;
   bool discrete;  // a card (its own memory): the GEMV rules were measured on cards only
@@ -38,19 +72,20 @@ struct KindEntry {
   //    build spilled there), Alchemist and the 140T too (32-byte registers), a Max 256 as measured above
   int moe_gr_gu, moe_gr_dn, moe_cg;
   bool moe_grf128;
+  KindAttn attn;  // the attention's defaults (KindAttn above)
 };
 
 // (one row a kind, in Kind's order)
 inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
-      {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false},
-      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true},
-      {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false},
+      {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a},
+      {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG},
+      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG},
+      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
+      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
+      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a},
+      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXmx16},
+      {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
   };
   const int i = (int)k;
   return e[i < 0 || i >= (int)Kind::Count ? 0 : i];

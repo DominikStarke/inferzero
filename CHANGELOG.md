@@ -2,6 +2,22 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The Qwen models' attention choices moved into the shared GEMM layer.** Which attention kernel a step runs
+  (`attn_q8`, `attn_q8` on XMX, the flash attention `attn_fx`, the split prompt attention, `attn_fa`, the decode
+  kernels) and its settings were picked in several places. A plan now holds them: `plan_attention` in
+  `zero/gemm/attn_plan.h`, with each GPU kind's defaults in its entry in `zero/gemm/kind_defaults.h`. Nothing changes
+  in what runs: the plan gives today's values on every GPU kind (a unit test compares them over 17,594 cases), and the
+  launches are the same as before.
+  - New switch `ARC_ATTN_PLAN="route,key=value,..."` sets the plan by hand: the route (`q8`, `q8x`, `fx`, `ps` or
+    `auto`) and its keys (the list is in `zero/gemm/attn_plan.h` and `docs/xe2-tuning.md`). A value the kernels cannot
+    take is left out, with a note in the log.
+  - `ARC_QWEN_PS`, `ARC_ATTN_FX_WG` and `ARC_ATTN_FA_GQ` keep working as aliases of its keys; when one is set, the log
+    says once which keys it stands for.
+  - `ARC_GEMM_PLAN=1` prints a `gemm-layer plan: attention | ...` line for each route a model uses.
+  - Gemma and Inkling do not read the plan yet; their attention is unchanged.
+  - One test switch acts differently: with `ARC_NO_SG8=1` on Alchemist, the prompt attention no longer runs on XMX by
+    default (set `ARC_ATTN_PLAN=q8x` or `fx` for it).
+
 - **The attention and chunked DeltaNet kernels share their tile functions.** The online softmax's step, P's 8-bit
   packing, the 8-row reductions and the XMX products with their emulation were written several times over in
   `ops_attn.cl`, `attn_x.cl`, `attn_fx.cl` and `gdn_x.cl`. They now live once, in a new kernel file,

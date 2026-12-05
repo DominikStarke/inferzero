@@ -2079,18 +2079,18 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     // heads per sub-group: one at HD 512 (registers); else as the prompt kernels. (Gemma 4's own layers run their
     // float attention in layer_gemma_attn; only its assistant drafter comes here)
     const int hs = hd >= 512 ? 1 : attn_hs_for(hpg), nsp = hpg / hs;
+    // (the split's values are the attention plan's since 2026-12-05, zero/gemm/attn_plan.h: the GPU kind's entry, or
+    //  ARC_ATTN_PLAN's keys dsg / dsmax / dgrf / kw8 / ds / dslen / dsfrom, or the switches below; the Gemma 4 assistant
+    //  drafter's layers read the same values, as they read the switches before)
     // (experiments: ARC_ATTN_DEC_GRF=128 builds the decode attention kernels with the default register file, twice
-    //  the threads per EU; ARC_ATTN_DEC_SG sets the sub-groups the key split aims for, default 512)
-    static const bool dec_small = [] {
-      const char* e = getenv("ARC_ATTN_DEC_GRF");
-      return e != nullptr && std::string(e) == "128";
-    }();
-    const std::string dec_grf = dec_small ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
-    static const int dec_sg = getenv("ARC_ATTN_DEC_SG") ? std::clamp(atoi(getenv("ARC_ATTN_DEC_SG")), 1, 512) : 512;  // (at most 512: apart_ holds that many splits a row, audit 2026-11-18)
-    static const int dec_smax = getenv("ARC_ATTN_DEC_SMAX") ? (std::max(1, atoi(getenv("ARC_ATTN_DEC_SMAX"))) + 15) / 16 * 16 : 256;  // (keys per split, most)
+    //  the threads per EU; ARC_ATTN_DEC_SG sets the sub-groups the key split aims for, default 512, at most 512: apart_
+    //  holds that many splits a row, audit 2026-11-18; ARC_ATTN_DEC_SMAX the keys a split at most, default 256)
+    const gemm::AttnPlan& ap = attn_plan();
+    const std::string dec_grf = ap.dec_grf128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
+    const int dec_sg = ap.dec_sg, dec_smax = ap.dec_smax;
     // (ARC_ATTN_DEC_KW8=1, 2026-11-23, opt-in: attn_decode's K tile in 8-word block reads, ops_attn.cl -DDEC_KW8, bit
     //  for bit; the Qwen shapes with one scale a row and up to 3 q heads a sub-group)
-    static const bool dec_kw8 = getenv("ARC_ATTN_DEC_KW8") && atoi(getenv("ARC_ATTN_DEC_KW8")) != 0;
+    const bool dec_kw8 = ap.dec_kw8;
     auto opts = [&](int tpw) {
       return dec_grf + (dec_kw8 ? "-DDEC_KW8 " : "") + "-DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
              " -DHS=" + std::to_string(hs) + " -DTPW=" + std::to_string(tpw) + sb_opt(hd);
@@ -2111,22 +2111,20 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       // only its own keys (-DROWVMT), so a verification row gets exactly the values of decoding its token alone.
       // 4B / 9B (4 per kv head, +7 %) and 27B (6, +4 %) keep attn_decode / attn_split, which read the K/V of up to 4
       // verification rows once. ARC_QWEN_DSPLIT=0: never, =1: every Qwen model (2 heads per sub-group, 2 rows).
-      static const int qwen_ds = [] {
-        const char* e = getenv("ARC_QWEN_DSPLIT");
-        return e ? atoi(e) : -1;
-      }();
+      const int qwen_ds = ap.ds;  // (ARC_QWEN_DSPLIT, the plan's ds: -1 the rules)
       // (2026-11-23: on discrete Alchemist cards also the 4B / 9B / 27B from ARC_QWEN_DSPLIT_FROM positions on, 16,384
       //  by default (-1: never), in the =1 form. skipzx-lab's A770, the 27B at 92K: attention 369.8 / 373.6 -> 307.9 ms,
       //  generation 14.64-14.88 -> 15.12 tok/s; KL against the default path at 16K / 32K / 64K, 256 positions each: max
-      //  0.0045, top token 98.8 %, #45. A row decides by its own position, and a group of rows never straddles it)
-      static const int ds_from_env = getenv("ARC_QWEN_DSPLIT_FROM") ? atoi(getenv("ARC_QWEN_DSPLIT_FROM")) : 16384;
-      const bool alch_ds = qwen_ds < 0 && hpg < 8 && ds_from_env >= 0 && cl_.sg8 && !zrt::integrated();
+      //  0.0045, top token 98.8 %, #45. A row decides by its own position, and a group of rows never straddles it.
+      //  The kind's entry since 2026-12-05 (ds_from: Alchemist's, and DG1's as before; -1 elsewhere)
+      const int ds_from_env = ap.ds_from;
+      const bool alch_ds = qwen_ds < 0 && hpg < ap.ds_hpg && ds_from_env >= 0;
       if (!drafter && !hp.gemma && hd == 256 && hpg % 2 == 0 &&
-          (qwen_ds == 1 || (qwen_ds < 0 && hpg >= 8) || (alch_ds && pos0 + r0 >= ds_from_env))) {
+          (qwen_ds == 1 || (qwen_ds < 0 && hpg >= ap.ds_hpg) || (alch_ds && pos0 + r0 >= ds_from_env))) {
         const int hg = hpg % 4 == 0 && qwen_ds != 1 ? 4 : 2, n = hg == 4 ? 1 : std::min(left, 2), tr = n, nsub = 4;
         const int sgs = hpg / hg * nsub, lsz = 16 * sgs;
         const int lo = win ? std::max(0, pos0 + r0 - win + 1) : 0, plast = pos0 + r0 + n - 1;
-        static const int qs_len = getenv("ARC_QWEN_DS_S") ? (std::max(256, atoi(getenv("ARC_QWEN_DS_S"))) + 15) / 16 * 16 : 256;  // (at least 256: apart_ holds ctx / 256 + 1 splits)  // (experiment)
+        const int qs_len = ap.ds_len;  // (ARC_QWEN_DS_S, at least 256: apart_ holds ctx / 256 + 1 splits)  // (experiment)
         const int S = qs_len, kstart = lo / S * S, ns = (plast - kstart) / S + 1;
         int p0 = pos0 + r0, nv = n, q0 = r0, SS = S, ks = kstart, nss = ns;
         cl_kernel k = kernel("ops", opts(1) + " -DHG=" + std::to_string(hg) + " -DNSUB=" + std::to_string(nsub) +

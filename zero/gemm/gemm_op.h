@@ -9,6 +9,7 @@
 #include "../clrt.h"  // (cl_mem)
 #include "kind.h"     // (Kind, kind_name, kind_of)
 #include "kind_defaults.h"  // (the per-kind entries: GpuDefaults, defaults_for)
+#include "attn_plan.h"      // (the attention strategy's plan: AttnPlan, plan_attention)
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,8 +20,8 @@ struct GpuWeight;
 namespace gemm {
 
 // What a product is (design 3.1's helpers): a dense layer's matrix, a stacked or fused gate and up, one MoE part, or
-// one of the f32 / bf16 products, or an encoder's f16 GEMM
-enum class OpKind : int { Dense, GateUp, Experts, F32, F16 };
+// one of the f32 / bf16 products, or an encoder's f16 GEMM; an attention (the attention strategy, zero/gemm/attn_plan.h)
+enum class OpKind : int { Dense, GateUp, Experts, F32, F16, Attn };
 
 // Today's routes, each a branch of today's code (design 3.3's strategies before they are merged; docs/routes.md has
 // every kernel's row). Recorded per launch while the layer runs a product, so the catalog's spill record (branch 5)
@@ -42,6 +43,13 @@ enum class Route : int {
   ExpertCpu,    // xcpu_run: expert-cache misses computed by the CPU (ARC_XCPU)
   F32,          // gemv_bf16 / gemv_f32 / hc_gemm_f32 / ink_mm_f32
   VitF16,       // the vision / audio encoders: ops_vit.cl vit_gemm_f16 on f16 rows
+  // (the attention routes, gemm::AttnRoute's: zero/gemm/attn_plan.h, the Qwen models' attention)
+  AttnQ8,       // attn_q8 (ops_attn.cl, DP4a; with Flash Next / Qwen4's sparse masks -DQSA)
+  AttnQ8x,      // attn_q8 with attn_x.cl in front: its int8 dot products as DPAS (16-lane XMX)
+  AttnPs,       // attn_ps: the head dims split over sub-groups
+  AttnFx,       // attn_fx (attn_fx.cl): flash attention on XMX (16-lane XMX)
+  AttnFa,       // attn_fa: the float attention (Qwen4 / Flash Next precise, -DFA_QSA)
+  AttnDec,      // up to 8 rows: attn_decode / attn_split / attn_dsplit + attn_combine
   Count
 };
 inline const char* route_name(Route r) {
@@ -62,6 +70,12 @@ inline const char* route_name(Route r) {
     case Route::ExpertCpu: return "expert_cpu";
     case Route::F32: return "f32";
     case Route::VitF16: return "vit_f16";
+    case Route::AttnQ8: return "attn_q8";
+    case Route::AttnQ8x: return "attn_q8x";
+    case Route::AttnPs: return "attn_ps";
+    case Route::AttnFx: return "attn_fx";
+    case Route::AttnFa: return "attn_fa";
+    case Route::AttnDec: return "attn_dec";
     default: return "?";
   }
 }

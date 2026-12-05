@@ -14,14 +14,15 @@ ARC_ATTN_DEC_KW8	attention	yes	kind	catalog + tuner
 ARC_ATTN_DEC_SG	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_DEC_SMAX	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_FA_DEFS	attention	yes	docs	decide in Phase 1
-ARC_ATTN_FA_GQ	attention	yes	docs	decide in Phase 1
+ARC_ATTN_FA_GQ	attention	yes	kind	alias of ARC_ATTN_PLAN's gq= (a one-line note); retire after a release
 ARC_ATTN_FX	attention	yes	sweep,kind	catalog + tuner
 ARC_ATTN_FX_DEFS	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_GRF	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_PF	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_PFD	attention	yes	kind	catalog + tuner
 ARC_ATTN_FX_QRE	attention	yes	kind	catalog + tuner
-ARC_ATTN_FX_WG	attention	yes	kind	catalog + tuner
+ARC_ATTN_FX_WG	attention	yes	kind	alias of ARC_ATTN_PLAN's nt= / nh= (a one-line note); retire after a release
+ARC_ATTN_PLAN	attention	yes	kind	catalog + tuner: the attention plan by hand (route,key=value; zero/gemm/attn_plan.h)
 ARC_ATTN_XEMU	tests	no	kind,test	stays hidden: test / log / profile
 ARC_ATTN_XMX	attention	yes	sweep,kind,test	catalog + tuner
 ARC_AUDIO_EMB	tests	no	userdoc	stays: a documented diagnostic
@@ -104,7 +105,7 @@ ARC_GEMM_2D_PF	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_CG	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_DEFS	the prompt GEMMs	yes	docs	stays hidden: test / log / profile
 ARC_GEMM_GRF	the prompt GEMMs	yes	sweep,kind	catalog + tuner
-ARC_GEMM_PLAN	logs, profiles and the KL tools	no	test	stays hidden: test / log / profile
+ARC_GEMM_PLAN	logs, profiles and the KL tools	no	kind,test	stays hidden: test / log / profile
 ARC_GEMM_RG	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_SHARED	the prompt GEMMs	yes	test	retire at Phase 4 (the shared layer's gate, design 6.0a point 2)
 ARC_GEMM_SPLIT	the prompt GEMMs	yes	sweep,kind,userdoc	catalog + tuner
@@ -297,7 +298,7 @@ ARC_QSA_TOPK	a model's own path: Flash Next	yes	test	stays hidden: test / log / 
 ARC_QWEN_DS_S	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT_FROM	attention	yes	kind	catalog + tuner
-ARC_QWEN_PS	attention	yes	docs	retire
+ARC_QWEN_PS	attention	yes	kind	alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release
 ARC_REPLAY	command submission	no	kind	stays hidden: test / log / profile
 ARC_REPLAY_PROBE	command submission	no	kind	stays hidden: test / log / profile
 ARC_RG_IMUL	the prompt GEMMs	yes	docs	retire
