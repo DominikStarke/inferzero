@@ -457,14 +457,20 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 // The HS divisions run once (lane r for head r; the bounds are equal in every lane), and the dot products
 // accumulate inside the DP4a with the heads interleaved (|sum| <= 16*255*128: never saturates). Same values;
 // 4B prompt attention at 64K 936 -> 777 ms per layer, spill 576 -> 0 bytes (16 Oct).
+// (the scale is read in every lane, then selected: its slot is always inside the cache, and a read under `valid` was
+//  a branch around the load; the same values)
+// (255 / the bound by native_divide: the reciprocal and product the division compiles to for a normal bound, without
+//  its cases for huge, denormal or equal operands (~17 instructions a tile); a bound under 2^-100 packs a zero P,
+//  whose keys added below 2^-80 of the row's sum before. 35B and the 12 golden hashes bit for bit)
 #define PV_PACK(c, valid, sob)                                                          \
-  const float vs = (valid) ? vsc[(sob) + (c) * 16] : 0.0f, vmt = sub_group_reduce_max(vs); \
+  const float vs_ = vsc[(sob) + (c) * 16];                                              \
+  const float vs = (valid) ? vs_ : 0.0f, vmt = sub_group_reduce_max(vs);                \
   uint4 pw[HS];                                                                         \
   float ps[HS];                                                                         \
   {                                                                                     \
     float pmv = 0.0f;                                                                   \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) pmv = lane == r ? pb[r] * vmt : pmv; \
-    const float invv = pmv > 0.0f ? TILE_PQMAX / pmv : 0.0f;                            \
+    const float invv = pmv > 0x1p-100f ? native_divide(TILE_PQMAX, pmv) : 0.0f;         \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) {                                    \
       pw[r] = tile_pack_p(convert_int_rte(pk[r] * vs * sub_group_broadcast(invv, r)));  \
       ps[r] = sub_group_broadcast(pmv, r) * (1.0f / TILE_PQMAX);                        \
@@ -566,14 +572,21 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
   const size_t blk0 = (size_t)g * nbc;
   const int last_hi = (nc_hi >= 0 && first <= nc_hi && last >= nc_lo) ? max(last, nc_hi) : last;
   const int b_first = win > 0 ? max(0, first - win + 1) / 16 : 0, b_last = last_hi / 16;
-  __global const uint* vqu = (__global const uint*)vq;
+  // (the K / V words and the scales from this kv head's first block, this item's word and this lane's key: a tile's
+  //  reads then add a 32-bit offset, bc * BLK_U or bc * SB * 16, to a pointer set once; the same addresses)
+  __global const uint* kqg = kq + blk0 * BLK_U + lid;
+  __global const uint* vqg = (__global const uint*)vq + blk0 * BLK_U + lid;
+  ksc += blk0 * SB * 16 + lane;
+  vsc += blk0 * SB * 16 + lane;
   uint rk[NL];
+  // (bc = b % nbc, carried by the loop: two integer divisions a tile less, ~70 instructions on Xe-LPG; the same blocks)
+  int bc = b_first % nbc;
   {
-    const size_t nb = (blk0 + b_first % nbc) * BLK_U;
+    const int nb = bc * BLK_U;
 #pragma unroll
-    for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kq[nb + lid + j * lsz] : vqu[nb + lid + (j - NL / 2) * lsz];
+    for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kqg[nb + j * lsz] : vqg[nb + (j - NL / 2) * lsz];
   }
-  for (int b = b_first; b <= b_last; ++b) {
+  for (int b = b_first; b <= b_last; ++b, bc = bc + 1 == nbc ? 0 : bc + 1) {
     const int t0 = b * 16;
     __local uint* tb = tile[b % TILE_BUFS];
     if (TILE_BUFS == 1 && b > b_first) barrier(CLK_LOCAL_MEM_FENCE);  // everyone is done with the previous tile
@@ -590,15 +603,15 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
 #endif
     barrier(CLK_LOCAL_MEM_FENCE);
     if (b < b_last) {
-      const int bs = (b + 1) % nbc;
-      const size_t nb = (blk0 + bs) * BLK_U;
+      const int bs = bc + 1 == nbc ? 0 : bc + 1;
+      const int nb = bs * BLK_U;
 #pragma unroll
-      for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kq[nb + lid + j * lsz] : vqu[nb + lid + (j - NL / 2) * lsz];
+      for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kqg[nb + j * lsz] : vqg[nb + (j - NL / 2) * lsz];
     }
     if (!active || t0 > hi || t0 + 15 < lo) continue;
     __local const uint* Kt = tb;
     __local const uint4* Vt = (__local const uint4*)(tb + BLK_U);
-    const size_t sob = ((size_t)g * nbc + (size_t)(b % nbc)) * SB * 16 + lane;  // this tile's scales
+    const int sob = bc * SB * 16;  // this tile's scales (ksc / vsc start at the kv head's first block and this lane)
     const int key = t0 + lane;
 #ifdef QSA
     const bool valid = key <= hi && key >= lo && QSA_KEEP(m, pos, key);
