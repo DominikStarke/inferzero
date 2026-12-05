@@ -4,10 +4,15 @@
 
 - **Fix: wrong output with replay on MoE models whose experts are streamed.** With replay on, a generated token whose
   experts were not all in the GPU's expert cache could give wrong logits, and so wrong text.
-  - **Who was affected:** B-series cards (Pro B50, Pro B60, B580, B570) running a MoE model that does not fit in VRAM.
-    Such a model streams its experts (from the SSD, the RAM tier or the CPU's share), so some tokens miss the cache.
-    Replay is on by default on the B-series since 2026-12-03 (not for Qwen4 or Flash Next since 2026-12-05), so these
-    users got wrong output without setting anything. `ARC_REPLAY=1` did the same on any card.
+  - **Who was affected:** B-series cards (Pro B50, Pro B60, B580, B570) running a MoE model that does not fit in VRAM,
+    on releases 2026.12.05.01 and 2026.12.05.02. Such a model streams its experts (from the SSD, the RAM tier or the
+    CPU's share), so some tokens miss the cache. Replay is on by default on the B-series, so these users got wrong
+    output without setting anything: on 2026.12.05.01 with every MoE model, on 2026.12.05.02 with every one but Qwen4
+    and Flash Next (replay off by default for them there). `ARC_REPLAY=1` did the same on any card with those releases.
+  - **2026.12.04.04 was not affected:** on it, the last release before replay recorded per segment shape
+    (2026.12.05.01), the same check with replay forced equals replay off on the 35B-A3B, Qwen4 and Inkling 2 Mini.
+    Replay did not run there for such models: every step with misses differed from its recording and fell back, and
+    replay turned itself off after 8 in a row.
   - **Not affected:** dense models, MoE models with every expert on the GPU, other GPUs (replay is off by default there).
   - **The fix:** replay is not used for a step that can miss an expert: a model with an expert cache, unless every
     expert is in it. That holds even with `ARC_REPLAY=1`. The log says once:
