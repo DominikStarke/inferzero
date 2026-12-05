@@ -209,6 +209,7 @@
       skip_x = xc_->all_in_ok;
       if (skip_x) xc_->skip_layer(L.il, NU);
     }
+    if (!skip_x) rp_miss_stop();  // (a step that can miss an expert is not replayed, engine.h replay_family)
     std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
     if (skip_x) {
     } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && xsplit && !q2g && (!tp_moe() || xsplit_tp())) {
