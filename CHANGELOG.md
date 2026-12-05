@@ -6,8 +6,10 @@
   packing, the 8-row reductions and the XMX products with their emulation were written several times over in
   `ops_attn.cl`, `attn_x.cl`, `attn_fx.cl` and `gdn_x.cl`. They now live once, in a new kernel file,
   `zero/kernels/gemm/tile.h.cl`. Nothing changes in what runs: every kernel compiles to the same GPU instructions as
-  before. Tools that build `ops_attn.cl` themselves put `gemm/tile.h.cl` in front of it (the repository's benchmarks
-  and tests do).
+  before (39 kernel forms compared with Intel's offline compiler for the 125H's iGPU, a B60 and the Arc 140T, the
+  XMX kernels included). Since their source text changes, the attention and DeltaNet kernels are compiled once more
+  after the update, so the first prompt after it takes a little longer. Tools that build `ops_attn.cl` themselves
+  put `gemm/tile.h.cl` in front of it (the repository's benchmarks and tests do).
 
 - **New opt-in switch `ARC_GDN_CONV_EPI=1`: the DeltaNet conv in the qkv GEMV.** For each generated token, the GEMV
   that writes a DeltaNet layer's qkv rows also runs the layer's short conv, so one launch a layer goes away (the 27B:
