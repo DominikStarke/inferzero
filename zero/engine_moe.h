@@ -211,16 +211,24 @@
     }
     if (!skip_x) rp_miss_stop();  // (a step that can miss an expert is not replayed, engine.h replay_family)
     std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
+    gap_on_ = false;  // (set by the split path's read below; not left over from a layer that threw)
     if (skip_x) {
     } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && xsplit && !q2g && (!tp_moe() || xsplit_tp())) {
       tl1.resize(1 + 3 * (size_t)NU);
       const bool xcpu = xcpu_layer_ok(L);
+      const auto tr = hclk::now();
       if (xcpu)  // (with the CPU's inputs, one wait: zero/cpu/engine_xcpu.h)
         xcpu_read_tiles(Mp, tl1, q2f && xcpu_q2());  // (two-pass mode: the residual's too, audit 2026-11-20 A2)
       else {
         const zrt::Why why("MoE routing read");  // (ARC_LAUNCH_STATS: its wait by cause)
         CL_CHECK(clEnqueueReadBuffer(cl_.queue, mtiles_, CL_TRUE, 0, tl1.size() * 4, tl1.data(), 0, nullptr, nullptr));
       }
+      // (the read waited for the queue: from here the GPU has no kernel queued until this layer's first expert kernel,
+      //  gap_end below; the split path's reads and gaps in expert_stats, engine_stream.h)
+      gap_t0_ = hclk::now();
+      gap_on_ = true;
+      split_read_ms_ += std::chrono::duration<double, std::milli>(gap_t0_ - tr).count();
+      ++split_reads_;
       xt_hit_h_.assign(1, 0);
       xt_miss_h_.assign(1, 0);
       if (xcpu) {  // (the background fills of this layer from earlier tokens: cached from here on, xcache.h fill_commit_at)
@@ -282,6 +290,7 @@
       };
       if (nh > 0 && ng > 0) {
         write_lists();
+        gap_end(0);  // (the hits' kernels before the misses' reads)
         experts("moe_gateup", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_gu(L, ex, T, Mp, xt_hit_, xtab_l); });
         quant_h();
         experts("moe_down", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_dn(L, ex, T, xt_hit_, xtab_l); });
@@ -364,6 +373,8 @@
                                    " before its kernels");
       }
     }
+    // (a split layer's first expert kernel: all hits (1), or misses read first, on the GPU or the CPU (2))
+    if (gap_on_) gap_end(xt_miss_h_[0] == 0 && xmiss.empty() ? 1 : 2);
     // (the experts' gate / up and down through the shared layer, on the plan's routes: zero/gemm/strategies/expert.h)
     experts("moe_gateup", ep, ex.gu, [&] {
       if (ex.gu == gemm::Route::ExpertRg) {

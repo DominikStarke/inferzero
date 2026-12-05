@@ -2,6 +2,12 @@
 
 ## 2026-12-04 (unreleased)
 
+- **The expert stats time the host's gap after each routing read.** For a MoE model whose experts are streamed, every
+  layer of a generated token waits for its routing, then the host splits the experts into cached and missing ones
+  before the GPU gets its next kernel. A new line in the expert stats gives that read and that gap, by the layer's
+  experts: hits and misses, all hits, misses read first. It measures how much moving the split to the GPU could save.
+  Nothing else changes.
+
 - **Replay is off by default on every GPU.** Generation steps go to the immediate list again on the B-series, as on
   the other GPUs. Replay was neutral or slower wherever users measured it: within the noise on a Pro B60, 0.6 to 5 %
   slower with Qwen4 on two Pro B60s and a Pro B50, and 12 % slower with a 35B on an older release. `ARC_REPLAY=1`
