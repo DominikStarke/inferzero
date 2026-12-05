@@ -69,10 +69,6 @@ struct ZKernel {
   //  address: after a free, a new buffer at the same address must be set again, see zrt::mem_free)
   struct Arg { uint8_t sz = 0; bool set = false; uint32_t gen = 0; unsigned char v[16]; };
   std::vector<Arg> args;
-  // (ARC_REPLAY, zero/replay.h: an argument once set without its value kept (local memory, or one past 16 bytes), so
-  //  its launches are never compared; the kernel's argument count, -1 until asked)
-  bool rp_untracked = false;
-  int rp_nargs = -1;
 };
 // indirect: built with -DXCACHE (see kernel()); bin_bytes: the native binary's size (bench/xw_peak --all: the code a
 // variant compiles to, a measure of its instructions)
@@ -126,7 +122,6 @@ struct cl_buffer_region { size_t origin, size; };
 // server's threads, Whisper / Qwen3-ASR, the expert prefetch); a multi-GPU shard's thread sets its own (engine_tp.h).
 namespace zrt {
 struct Mapping;
-struct Replay;  // (ARC_REPLAY, zero/replay.h)
 struct Dev {
   ze_device_handle_t dev = nullptr;
   ze_command_list_handle_t cl = nullptr;
@@ -188,7 +183,6 @@ struct Dev {
   // (batch_append_for's answer for this GPU, looked up once: batching() asks it at every launch)
   mutable std::atomic<void*> batch_app{nullptr};
   mutable std::atomic<int> batch_app_known{0};
-  std::atomic<Replay*> rp{nullptr};  // (ARC_REPLAY's recorded steps on this GPU, zero/replay.h; made at the first step)
 };
 // a wait that gave up (Dev::sync_timeout_ns / abort): the split model's shards are out of step afterwards
 struct GpuWaitError : std::runtime_error {
@@ -280,26 +274,20 @@ inline ze_context_handle_t C() { return ctx_of(D()); }
 // and the process ended, 0xC0000005 in ze_intel_gpu64.dll (2026-11-04, and three times on 2026-11-10 at the start of a
 // meeting's transcription: Qwen3-ASR's encoder grows its buffers after the server's 1-s warm-up clip)
 inline std::atomic<uint32_t> mem_gen{1};
-// (ARC_REPLAY_WHY=1: a free after the first replayed step is named by its caller's file and line, since it makes every
-//  list recorded before it record again ("memory freed since its recording"); rp_steps: steps begun, zero/replay.h)
-inline std::atomic<uint64_t> rp_steps{0};
-// (ARC_REPLAY_PROBE=1, Phase 2 item 4: the host's time from a wait's end (the GPU idle) to the next work it gives the
-//  GPU, a kernel on the immediate list or a replayed list; with or without replay, so the two compare. The GPU is idle
-//  for that long after each of a step's waits (Qwen4's MoE routing reads: about 40 a step on a streamed model))
-inline bool probe_env() {
-  static const bool on = getenv("ARC_REPLAY_PROBE") && atoi(getenv("ARC_REPLAY_PROBE")) != 0;
-  return on;
-}
+// (ARC_LAUNCH_STATS=1, since 2026-12-05 (ARC_REPLAY_PROBE's before replay was removed): the host's time from a wait's
+//  end (the GPU idle) to the next kernel it gives the GPU, printed at exit. The GPU is idle for that long after each of
+//  a step's waits (the MoE routing reads of a streamed model: about 40 a step))
+inline bool launch_stats_on();
 inline thread_local bool idle_pending = false;
 inline thread_local std::chrono::steady_clock::time_point idle_t0{};
 inline std::atomic<uint64_t> idle_ns{0}, idle_n{0};
 inline void idle_from_wait() {
-  if (!probe_env()) return;
-  static std::once_flag f;  // (the line at exit, with replay on or off)
+  if (!launch_stats_on()) return;
+  static std::once_flag f;
   std::call_once(f, [] {
     std::atexit([] {
       const uint64_t n = idle_n.load(), ns = idle_ns.load();
-      zlog::eprintf("inferzero: ARC_REPLAY_PROBE: %llu host waits followed by work (the prompt's too); from a wait's end "
+      zlog::eprintf("inferzero: ARC_LAUNCH_STATS: %llu host waits followed by work (the prompt's too); from a wait's end "
                     "to the GPU's next work %.1f us a wait, %.1f ms in all\n", (unsigned long long)n,
                     n ? (double)ns / 1000.0 / (double)n : 0.0, (double)ns / 1e6);
     });
@@ -313,21 +301,12 @@ inline void idle_to_work() {
   idle_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_t0).count();
   ++idle_n;
 }
-inline void mem_free_say(const std::source_location& at, size_t n) {
-  static const bool on = getenv("ARC_REPLAY_WHY") && atoi(getenv("ARC_REPLAY_WHY")) != 0;
-  const uint64_t s = rp_steps.load(std::memory_order_relaxed);
-  if (on && s) {
-    const char* f = at.file_name();
-    for (const char* q = f; *q; ++q) if (*q == '/' || *q == '\\') f = q + 1;
-    zlog::eprintf("inferzero: ARC_REPLAY_WHY: memory freed after step %llu: %s:%u (%zu bytes)\n", (unsigned long long)s, f,
-                  (unsigned)at.line(), n);
-  }
-}
-inline ze_result_t mem_free_n(ze_context_handle_t c, void* p, const std::source_location& at, size_t n) {
+// (the caller's file and line and the size: named in ARC_REPLAY_WHY's lines until replay was removed, 2026-12-05;
+//  kept in the signature so clReleaseMemObject's callers stay as they are)
+inline ze_result_t mem_free_n(ze_context_handle_t c, void* p, const std::source_location&, size_t) {
   // (counted before the free: after it, another thread could get the same address and set it on a kernel before the
   //  count moved; a review, 2026-11-17. Counting early is harmless: at worst an argument is set again)
   mem_gen.fetch_add(1, std::memory_order_relaxed);
-  mem_free_say(at, n);
   return zeMemFree(c, p);
 }
 inline ze_result_t mem_free(ze_context_handle_t c, void* p, const std::source_location at = std::source_location::current()) {
@@ -386,8 +365,8 @@ struct BatchFns {
   bool ok = false;
   bool loader_append = false;  // (append is the loader's export, for every driver)
 };
-// (say: the first ARC_BATCH caller prints the line; ARC_REPLAY's calls (say false) print none, so with ARC_BATCH off
-//  no "lists of up to 0" line appears: the Researcher's review of ede9772, 6)
+// (say: the first ARC_BATCH caller prints the line; batch_append_for's calls (say false) print none, so with ARC_BATCH
+//  off no "lists of up to 0" line appears: the Researcher's review of ede9772, 6)
 inline BatchFns& batch_fns(bool say = true) {
   static std::once_flag said;
   static BatchFns f = [] {
@@ -423,7 +402,7 @@ inline int batch_max() { return batch_max(D()); }
 // unlike cards) that driver's own, looked up once per driver; null when it has none
 using BatchAppend = decltype(BatchFns::append);
 inline BatchAppend batch_append_for(const Dev& d) {
-  BatchFns& b = batch_fns(false);  // (the line: batching() says it, ARC_REPLAY's callers do not)
+  BatchFns& b = batch_fns(false);  // (the line: batching() says it)
   if (!b.ok) return nullptr;
   if (b.loader_append || !d.zdrv || d.zdrv == driver) return b.append;
   if (d.batch_app_known.load(std::memory_order_acquire)) return (BatchAppend)d.batch_app.load(std::memory_order_relaxed);
@@ -450,11 +429,7 @@ inline BatchAppend batch_append_for(const Dev& d) {
 inline bool batching(const Dev& d) { return batch_max(d) > 0 && (batch_fns(), batch_append_for(d) != nullptr); }
 inline bool batching() { return batching(D()); }
 // the list being recorded appended to d's immediate list (no-op when none)
-inline void rp_flush(Dev& d);  // (zero/replay.h)
-inline void rp_drop_all(Dev& d);
-inline bool rp_launch(Dev& d, ZKernel* k, const ze_group_count_t& gc, const uint32_t* ls);
 inline void flush(Dev& d) {
-  if (d.rp.load(std::memory_order_acquire)) rp_flush(d);  // (ARC_REPLAY: a step's segment ends here, as ARC_BATCH's list does)
   if (!d.rec) return;
   ze_command_list_handle_t l = d.rec;
   d.rec = nullptr;  // (before anything that could wait: an oom_hook that synchronizes comes back here)
@@ -473,7 +448,7 @@ inline void flush(Dev& d) {
 }
 // ARC_LAUNCH_STATS=1: the host's waits and the immediate list's cuts, by cause (docs/design-step-waits.md, step 0).
 // A cut: a command that is not a kernel (imm()) or a host wait after at least one kernel; the kernels between two cuts
-// are one segment, what ARC_REPLAY records and replays as one list. The cause: the Why in scope on this thread (the
+// are one segment (what replay, removed 2026-12-05, recorded as one list). The cause: the Why in scope on this thread (the
 // cl* calls below name theirs: read, write, fill, copy, map, finish; the engine names its own around them), "other"
 // when none. Counted only with ARC_LAUNCH_STATS: nothing changes otherwise, not even a clock read
 inline bool launch_stats_on();
@@ -528,7 +503,7 @@ inline void cut_note(Dev& d) {
 struct WaitNote {
   bool on;
   std::chrono::steady_clock::time_point t0;
-  // (its cut noted by the caller first, before a replayed segment's own wait inside rp_flush, a wait of its own)
+  // (its cut noted by the caller first)
   WaitNote() : on(launch_stats_on()) {
     if (on) t0 = std::chrono::steady_clock::now();
   }
@@ -652,7 +627,7 @@ inline void wait_plain(const Dev& d, W w, const char* what) {
     gpufail::gpu_fatal(gpufail::Hang, "GPU " + std::to_string(d.index) + ": " + what + " did not finish within " +
                                           std::to_string(lim / 1000000000ull) + " s (ARC_GPU_WAIT_S)");
   if (r != ZE_RESULT_SUCCESS) ze_fail(r, __FILE__, __LINE__, what);
-  idle_from_wait();  // (ARC_REPLAY_PROBE: the GPU idle from here to the next work)
+  idle_from_wait();  // (ARC_LAUNCH_STATS: the GPU idle from here to the next work)
   if (st) {
     const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     uint64_t m = wait_max_ns.load();
@@ -663,9 +638,6 @@ inline void sync() {
   Dev& d = D();
   if (launch_stats_on()) ++sync_n;
   cut_note(d);
-  // (ARC_REPLAY: the step's taken commands are not on d.cl until their segment ends: it ends here, so the wait covers
-  //  them and "after sync() the GPU is idle" holds; the Researcher's review of ede9772, 2)
-  if (d.rp.load(std::memory_order_acquire)) rp_flush(d);
   if (d.rec) {
     flush(d);
     d.rec_cap = 0;  // (the GPU will be idle: the next lists start small again)
@@ -702,7 +674,6 @@ template <class W>
 inline void wait_guarded(W w) {
   Dev& d = D();
   cut_note(d);
-  if (d.rp.load(std::memory_order_acquire)) rp_flush(d);  // (ARC_REPLAY: as sync(), the step's taken commands first)
   const WaitNote wn;
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
@@ -931,9 +902,8 @@ inline char* staging(size_t n) {
     const size_t sz = std::max(n, (size_t)1 << 22);
     char* p = (char*)host_alloc(sz);
     // (not through mem_free: the bounce buffer of reads and writes is never a kernel argument, so its free leaves no
-    //  cached argument naming it and need not move mem_gen. Through mem_free it made every replayed list recorded in
-    //  the first generation step record again in the second, Qwen4's "memory freed since its recording" on a Pro B50,
-    //  #124, 2026-12-05: the step's first read past 4 MiB grew it)
+    //  cached argument naming it and need not move mem_gen; 2026-12-05, #124: its free through mem_free, when the
+    //  step's first read past 4 MiB grew it, set every cached argument again)
     if (D().stage) { sync(); zeMemFree(C(), D().stage); }
     D().stage = p;
     D().stage_n = sz;
@@ -1522,7 +1492,6 @@ inline cl_int clSetKernelArg(cl_kernel k, cl_uint i, size_t sz, const void* v) {
     a = &k->args[i];
     if (cache && a->set && a->sz == sz && a->gen == gen && memcmp(a->v, v, sz) == 0) return CL_SUCCESS;
   }
-  if (!a) k->rp_untracked = true;  // (ARC_REPLAY: this argument's value is not kept, so the kernel's launches are not compared)
   if (zeKernelSetArgumentValue(k->k, i, sz, v) != ZE_RESULT_SUCCESS) {
     if (a) a->set = false;
     return -51;
@@ -1609,8 +1578,6 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
   // (ARC_BATCH: recorded, see zrt::batch_max; a kernel with an event, ARC_ZE_SYNC_EACH or ARC_FAKE_OOM: as before)
   // (the switches once; whether this GPU batches, per GPU: tiered placement P0)
   static const bool batch_ok = !(getenv("ARC_ZE_SYNC_EACH") && atoi(getenv("ARC_ZE_SYNC_EACH")) != 0) && !getenv("ARC_FAKE_OOM");
-  // (ARC_REPLAY, zero/replay.h: during a marked step, recorded or compared with the recording instead of appended)
-  if (batch_ok && !sig && zrt::D().rp.load(std::memory_order_acquire) && zrt::rp_launch(zrt::D(), k, gc, ls)) return CL_SUCCESS;
   if (batch_ok && !sig && zrt::batching(zrt::D())) {
     zrt::Dev& d = zrt::D();
     if (zeCommandListAppendLaunchKernel(zrt::rec_list(d), k->k, &gc, nullptr, 0, nullptr) == ZE_RESULT_SUCCESS) {
@@ -1620,7 +1587,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     // (a recording that failed: what the list holds goes now, and this kernel through the immediate list below)
   }
   ze_result_t r = zeCommandListAppendLaunchKernel(zrt::imm_k(zrt::D()), k->k, &gc, sig, 0, nullptr);
-  zrt::idle_to_work();  // (ARC_REPLAY_PROBE: the first kernel after a wait)
+  zrt::idle_to_work();  // (ARC_LAUNCH_STATS: the first kernel after a wait)
   static const long fake_oom = getenv("ARC_FAKE_OOM") ? atol(getenv("ARC_FAKE_OOM")) : 0;  // (test: launch N "fails")
   static std::atomic<long> launches{0};  // (several threads launch: a split shard's main list and its sum thread)
   const long nth = fake_oom ? ++launches : 0;
@@ -1672,13 +1639,6 @@ inline cl_int clReleaseEvent(cl_event e) {  // (only kernel events are real: bac
 }
 inline cl_int clReleaseKernel(cl_kernel k) {
   if (!k) return CL_SUCCESS;
-  // (ARC_REPLAY: recorded lists may hold commands of this kernel, and a later kernel at its address would pass the
-  //  replay's comparison: every recording of this GPU dropped first; a model unload releases its kernels before its
-  //  modules, so this also runs before any module goes. The Researcher's review of ede9772, 5)
-  // (every GPU with recordings, not only this thread's: an engine on GPU 1 torn down from a thread of GPU 0. Another GPU's
-  //  are marked stale and dropped by their owner; the Researcher's review of 9184768, 4)
-  for (zrt::Dev* dv : zrt::devs)
-    if (dv && dv->rp.load(std::memory_order_acquire)) zrt::rp_drop_all(*dv);
   if (zrt::last_k == k) zrt::last_k = nullptr;  // (the crash log must not read a kernel that is gone)
   {
     const char* nm = k->name.c_str();
@@ -2437,5 +2397,3 @@ template <typename T> inline void set_last_arg(cl_kernel k, const T& v) {
   if (kp.numKernelArgs == 0) throw std::runtime_error("set_last_arg: a kernel without arguments");
   set_args(k, kp.numKernelArgs - 1, v);
 }
-
-#include "replay.h"  // (ARC_REPLAY: the recorded generation steps, after everything they use)

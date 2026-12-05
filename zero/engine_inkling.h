@@ -799,7 +799,7 @@
   }
   void ink_copy(cl_mem src, size_t src_off, cl_mem dst, size_t dst_off, size_t bytes) {
     // (a copy kernel, not clEnqueueCopyBuffer: no cut of the immediate list at every block's first layer and loop pass,
-    //  so replay keeps the step's kernels in fewer segments; the same words, bit for bit; design-step-waits.md step 1)
+    //  so the step's kernels stay in fewer segments; the same words, bit for bit; design-step-waits.md step 1)
     const zrt::WhyDefault why_("Inkling: ink_copy");  // (ARC_LAUNCH_STATS: its cut by cause, if one falls back)
     copy_k(src, src_off, dst, dst_off, bytes);
   }

@@ -209,7 +209,6 @@
       skip_x = xc_->all_in_ok;
       if (skip_x) xc_->skip_layer(L.il, NU);
     }
-    if (!skip_x) rp_miss_stop();  // (a step that can miss an expert is not replayed, engine.h replay_family)
     std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
     gap_on_ = false;  // (set by the split path's read below; not left over from a layer that threw)
     if (skip_x) {

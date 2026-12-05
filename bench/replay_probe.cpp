@@ -6,6 +6,9 @@
 // (2026-11-24) Also a mutable command list: recorded once, the changing arguments updated each step and replayed, its
 // results checked bit for bit against the appended sequence: does the driver support it, and what does it save.
 // 700 kernels ~ one token of the 35B-A3B, 930 of the 27B (ARC_LAUNCH_STATS=1 with runz counts them).
+// (2026-12-05: the engine no longer has replay (ARC_REPLAY, zero/replay.h, removed: neutral or slower than the
+//  immediate list on every card users measured). This probe stays on its own, so a card can still be measured; a
+//  replay would come back to the engine only where a card measures it faster. Alchemist's ARC_BATCH lists stay)
 #include "../zero/clrt.h"
 #include <algorithm>
 #include <chrono>

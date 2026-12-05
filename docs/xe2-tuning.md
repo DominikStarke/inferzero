@@ -1251,77 +1251,38 @@ generation speed is only 1.1 times as high, and both cards stay far below their 
 is not bound by memory. A launch costs ~2.5 us of host time, overlapped with the GPU, so the step's time is mostly
 in slow kernels (the decode attention, `ink_mix`, the small GEMVs), the work of [plan](plan-2026-11-30.md) item 7.
 
-**`ARC_REPLAY=1`:** it replays cleanly on every model (`127 steps replayed, 2 recorded, 0 fell back`), and the speed
-change is within noise:
+**Replay, removed on 2026-12-05 (the user: "can you do housekeeping by deleting these slow replay").** Replay
+(`ARC_REPLAY`, `zero/replay.h`) recorded a generated token's step into mutable command lists once and ran them again
+each token, updating the kernels' changed arguments, instead of appending every kernel to the immediate list. It was
+bit for bit against the immediate list and, from 2026-12-05, kept a list per segment shape so that nothing fell back.
+`bench/replay_probe.cpp` had measured a 49 % launch saving in isolation. In the engine it never showed as speed:
 
-| Model, 4K prompt | Generation, off -> on |
-|---|---|
-| Inkling 2 Mini UD-IQ4_XS | 35.37 -> 35.32 |
-| Qwen3.6-35B-A3B Q4_K_M | 95.71 -> 94.16 |
-| Qwen3.8-27B Q4_0 | 23.65 -> 23.44 |
+| Card, model, release (issue) | Replay on, tok/s | The immediate list, tok/s |
+|---|---|---|
+| Pro B60, Inkling 2 Mini UD-IQ4_XS, 2026.12.02.03 | 35.32 | 35.37 |
+| Pro B60, Qwen3.6-35B-A3B Q4_K_M, 2026.12.02.03 | 94.16 | 95.71 |
+| Pro B60, Qwen3.8-27B Q4_0, 2026.12.02.03 | 23.44 | 23.65 |
+| Pro B60, Qwen4 Q4_K_M, 2026.12.05.01 (#121) | 44.66 / 45.18 | 46.97 / 46.40 (+3.5 %) |
+| Pro B60, Qwen4 IQ4_XS, 2026.12.05.01 (#131) | 44.83 / 44.80 | 45.11 / 45.09 (+0.6 %) |
+| Pro B50, Qwen4, 2026.12.05.01 (#124) | 28.12 / 28.58 | 30.14 / 29.86 (+5 %) |
 
-The launch saving that `replay_probe` measured (49 %) doesn't show as speed on this card, as on a B70 under Linux
-(#122). The launches it saves were overlapped with the GPU's work already, and the dense 27B, which has no host wait
-inside a step, gained nothing either. Replay works, bit for bit and with no fallback, so it becomes the default on
-the B-series. The host waits left inside a step (`fill()` in the MoE combine, Inkling's buffer copies) are measured
-and removed next ([plan](plan-2026-11-30.md) item 7, point 6).
+A 35B on an older release was 12 % slower with it. The launches replay saved were already overlapped with the GPU's
+work, while each replayed step paid for its argument updates (about 150 host calls a step on the B50's Qwen4).
 
-**On by default on the B-series from 2026-12-03 to 2026-12-05** (off on every GPU since, below; `zero/xe2/engine_xe2.h`,
-`xe2_replay_default`): every Xe2-HPG card
-by PCI id (B580 / B570, Pro B50 / B60 / B65 / B70) replays its generation steps unless `ARC_REPLAY=0`. Alchemist,
-the iGPUs and Xe-LP stay off (`ARC_REPLAY=1` turns it on where the driver allows). The default is per GPU, so in a
-process with engines on two kinds only the B-series card's replays. Its lines say `replay (the default here)` where
-the switch was not set. The host waits left inside a step are next
-([design-step-waits.md](design-step-waits.md)).
+Its history in short:
+- It was on by default on the B-series from 2026-12-03, and off for Qwen4 / Flash Next from 2026.12.05.02.
+- On every GPU it was off by default from 2026.12.05.03 ("just use immediate list if it faster").
+- With expert-cache misses (a MoE model whose experts are streamed) replayed steps gave wrong output on
+  2026.12.05.01 and .05.02. 2026.12.05.03 kept replay off for such steps; the cause was never found.
+- It was then removed.
 
-**QSA models replay too since 2026-12-04.** Qwen4 and Flash Next fell back on every recording: one step in four (a
-QSA block of 4 positions complete) launches `qsa_pool` before `qsa_tail`, and the others don't. On menaechus' B580 that
-was 15 replayed, 9 recorded, 9 fell back (#123). `ARC_REPLAY_WHY=1` named the kernel. Such steps now have a replay key
-of their own (`Engine::replay_key`), and so do steps past the dense range (`qsa_q`). On the laptop, 64 tokens of
-Qwen4 fell back once instead of 9 times, with the logits bit-identical to `ARC_REPLAY=0`.
-
-**Lists by segment shape since 2026-12-05** (`zero/replay.h`). The step keys did not cover every change: Inkling on a
-B580 (#123) and Qwen4's first 4K run on a Pro B60 (#121, a kernel built during the first generation step) still fell
-back until replay turned off. Now a step's launches are only noted, and each segment (the kernels between two cuts)
-finds its list by its kernels and by how many segments of that shape came before in the step. A shape that recurs
-keeps its list whatever the step around it; a new one records only itself. So `replay_key` is gone. A list is updated
-without a wait when its last run is over (an event query); one still running gets a second list of its shape, and the
-two take turns. On the laptop (`ARC_REPLAY_FORCE=1`), 128 generated tokens on Qwen4 (also with `ARC_QSA_TOPK=64`),
-both Inkling 2 Mini files, the 4B, the 27B and the 35B-A3B were bit-identical to `ARC_REPLAY=0`, with nothing falling
-back. At a 4K prompt, Qwen4's host waits went from 81.7 to 41.0 a token (the 40.7 waits before each update gone) and
-its appending from 0.77 to 0.09 ms a token. No second list was needed there: the token's read had waited for the GPU.
-
-**Not used where experts are streamed, since 2026-12-05.** A step that can miss an expert (a model with an expert
-cache, unless every expert is in it) runs without replay, even with `ARC_REPLAY=1`: replayed steps with cache misses
-gave wrong logits (the laptop, Qwen4 / the 35B-A3B / Inkling 2 Mini with `ARC_XCACHE_GB=3`-`4 ARC_XWARM=0`, golden base
-and short changed against replay off; right with `ARC_XSPLIT=0`). The cause is not found yet. `ARC_REPLAY_FORCE=1`
-replays those steps too, for tests only. The check runs at every step (`replay_family`, `zero/engine.h`). A cache that
-gives memory back during a step ends that step's replay at its next MoE layer (`rp_miss_stop`).
-
-**Off by default for Qwen4 and Flash Next since 2026-12-05.** On release 2026.12.05.01, Qwen4 at `--bench-pp 4096
---n 256` replayed 250-254 of 256 steps whole with nothing falling back, but the replayed steps were slower than
-`ARC_REPLAY=0` on three cards:
-
-| Card, file (issue) | `ARC_REPLAY` on, tok/s | off, tok/s | |
-|---|---|---|---|
-| Pro B60, Q4_K_M (#121) | 44.66 / 45.18 (21.6 ms) | 46.97 / 46.40 (21.0 ms) | -3.5 % |
-| Pro B60, IQ4_XS (#131) | 44.83 / 44.80 (22.1 ms) | 45.11 / 45.09 (22.0 ms) | -0.6 % |
-| Pro B50 (#124) | 28.12 / 28.58 (33.4 ms) | 30.14 / 29.86 (31.55 ms) | -5 % |
-
-The B50 made about 150 argument updates a step (39,177 in a run), each a host call into the driver. Replay is the
-default only where it is not slower, so the qwen4exp family (Qwen4-35B-A3B, Flash Next) no longer replays by default
-on the B-series; `ARC_REPLAY=1` still turns it on. The other models keep the default. A replayed step that needs no
-argument updates is the next work (Phase 2 item 4).
-
-**Off by default on every GPU since 2026-12-05 (the user); `ARC_REPLAY=1` to try it.** Replay was neutral or slower
-than the immediate list wherever it was measured: within the noise on a Pro B60 (release 2026.12.02.03, above), -0.6
-to -5 % with Qwen4 on two Pro B60s and a Pro B50 (the table above), -12 % with a 35B on an older release. The user's
-rule: "just use immediate list if it faster". `xe2_replay_default` (`zero/xe2/engine_xe2.h`) is false for every GPU
-kind, so a step goes to the immediate list unless `ARC_REPLAY=1`, which is still not used where experts are streamed.
-The next work is the routing on the GPU, which helps the immediate list too. Replay comes back as a default only on a
-card that measures it faster than the immediate list. This changes only replay (mutable command lists, `ARC_REPLAY`).
-Alchemist's batched lists (`ARC_BATCH`) stay on by default there: +70 % generation (an A770's 27B 12.67 -> 21.58
-tok/s, #45; an A750's 4B 46.0 -> 66.3, #72).
+`ARC_REPLAY` now prints one line that it is ignored. `bench/replay_probe.cpp` stays as a standalone probe, so a card
+can still be measured; replay would come back only where a card measures it faster than the immediate list. Two fixes
+made for it stay, since they apply to every run: the bounce buffer of reads and writes is freed without counting as
+a kernel argument's free, and a lock guards it when two threads use one GPU. `ARC_LAUNCH_STATS` now prints the host's
+time from a wait's end to the GPU's next kernel (`ARC_REPLAY_PROBE`'s measurement before). Alchemist's batched lists
+(`ARC_BATCH`, a separate mechanism) stay on by default there: +70 % generation (an A770's 27B 12.67 -> 21.58 tok/s,
+#45; an A750's 4B 46.0 -> 66.3, #72).
 
 **This release against 2026.11.25.01 (4K prompt, the same card):**
 
@@ -1345,10 +1306,7 @@ user's log could not show whether it ran).
 | `ARC_COPY_DRAFT=1` | copy drafting without `--copy-draft`: drafts copied from an earlier place in the context where the last tokens appear (`zero/engine_drafters.h`) |
 | `ARC_COPY_NGRAM=n` / `ARC_COPY_MIN=m` | copy drafting's match length: the last n tokens (default 8) down to m (default 4) |
 | `ARC_QSA_ALWAYS=1` | QSA's sparse attention even where every row sees all its blocks (a test of the sparse path) |
-| `ARC_REPLAY_WHY=1` | replay: a line for each step that does not match its recording, naming the step, the segment, the launch and what differed (the kernel launched against the one recorded, more or fewer launches or segments), and the caller (file and line) of any GPU memory freed after the first step (`zero/replay.h`) |
-| `ARC_REPLAY_WHY=2` | as `=1`, and at exit the arguments the updates changed, by kernel and argument index, the most updated first |
-| `ARC_REPLAY_EV=seg` | replay: every segment's list signals an event of its own, as before 2026-12-05, instead of one event a step after its last segment (the default, `step`); for measuring the two against each other |
-| `ARC_REPLAY_PROBE=1` | replay: at exit, the host's time a step in replay's own calls: the update calls, the lists' appends, noting the launches, and the waits for a list's or a step's run; with replay on or off, the time from a host wait's end to the GPU's next work (the GPU idle) || `ARC_DBG_PLE=file` | Flash Next: the last row's key, value, streams and gated values written to a file, to compare with `tools/ref_forward REF_DBG_PLE` |
+| `ARC_DBG_PLE=file` | Flash Next: the last row's key, value, streams and gated values written to a file, to compare with `tools/ref_forward REF_DBG_PLE` |
 | `ARC_TEST_DRIVER=x.y.z.w` | the driver-version warning checked as if the driver were that one (a test of the warning) |
 | `ARC_DS_LM=n` | DeepSeek-V4.1: the layer-major segment's length (0: the default) |
 | `ARC_HCF_NB=1/2/4` | Flash Next's f32 HC GEMM: output columns a work-item; bit-identical at any value |
