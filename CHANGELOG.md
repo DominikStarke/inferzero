@@ -1,6 +1,18 @@
 # Changelog
 
-## 2026-12-04 (unreleased)
+## 2026-12-06 (unreleased)
+
+- **Meteor Lake: the prompt attention reads K four words at a time (`ARC_ATTN_PLAN` key `k4`).** `attn_q8`, the prompt
+  attention on DP4a, keeps each 16-key tile of K and V in shared local memory. Each lane read its key's K words one at
+  a time: 64 reads a tile. With `k4` the tile's K half is stored so that a lane reads 4 words as one 16-byte read: 16
+  reads a tile. The sums are the same, in the same order, so the logits do not change.
+  - On by default for Meteor Lake (Xe-LPG). On the laptop, the 35B-A3B at a 32K prompt: attention 15.6 -> 14.9 s,
+    the prompt +1.5 %.
+  - Off on every other GPU until an owner measures it: the shared memory's banks differ by family. `gpu_sweep`'s
+    attention kit tries `k4=1` on Alchemist, the Arc 140T, and the B-series' Qwen4 fast mode.
+  - Only with 4 or more q heads a sub-group (the 35B-A3B, Qwen4, the 4B and 9B). With 3 (the 27B) the form spilled
+    416 bytes a thread, so the plan leaves `k4` out there, with a note when it was set by hand.
+  - Only the Qwen models' attention, the sparse (QSA) form included. Gemma's `attn_q8` builds as before.
 
 - **`gpu_sweep` has an attention kit for owners' cards: `-Phases A -AttnKit`.** Phase A's full grid takes hours. The kit
   tries a short list of `ARC_ATTN_PLAN` values chosen for the GPU's kind, read from runz's start line:

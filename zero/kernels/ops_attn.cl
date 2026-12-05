@@ -415,6 +415,35 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
     _Pragma("unroll") for (int r = 0; r < HS; ++r) sacc[r] = fma((float)acc[r], qs[r][c] * ks, sacc[r]); \
   }
 #endif
+// (-DQ8_K4, SB 1: the same sums from K's tile laid out [word / 4][key][word % 4], one uint4 read a lane for 4 words;
+//  K4 points at the tile's uint4s plus the lane. One integer sum a head from 4 heads (as QK_TILE), the odd words in a
+//  second below 4 (as QK_TILE): exact, so the same scores)
+#if SB == 1
+#if HS >= 4
+#define QK_K4_ODD acc
+#else
+#define QK_K4_ODD acc1
+#endif
+#define QK_TILE_K4(K4, sob)                                                             \
+  {                                                                                     \
+    int acc[HS], acc1[HS];                                                              \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) acc[r] = acc1[r] = 0;                \
+    _Pragma("unroll") for (int c = 0; c < KC; ++c)                                      \
+      _Pragma("unroll") for (int wq = 0; wq < 4; ++wq) {                                \
+        const uint4 kv = (K4)[(c * 4 + wq) * 16];                                       \
+        _Pragma("unroll") for (int r = 0; r < HS; ++r)                                  \
+          acc[r] += dot_4x8packed_ss_int(intel_sub_group_shuffle(qw[r][c], 4 * wq), kv.x); \
+        _Pragma("unroll") for (int r = 0; r < HS; ++r)                                  \
+          QK_K4_ODD[r] += dot_4x8packed_ss_int(intel_sub_group_shuffle(qw[r][c], 4 * wq + 1), kv.y); \
+        _Pragma("unroll") for (int r = 0; r < HS; ++r)                                  \
+          acc[r] += dot_4x8packed_ss_int(intel_sub_group_shuffle(qw[r][c], 4 * wq + 2), kv.z); \
+        _Pragma("unroll") for (int r = 0; r < HS; ++r)                                  \
+          QK_K4_ODD[r] += dot_4x8packed_ss_int(intel_sub_group_shuffle(qw[r][c], 4 * wq + 3), kv.w); \
+      }                                                                                 \
+    const float ks = ksc[sob];                                                          \
+    _Pragma("unroll") for (int r = 0; r < HS; ++r) sacc[r] = (float)(acc[r] + acc1[r]) * qs[r][0] * ks; \
+  }
+#endif
 
 // Online-softmax step for q head r over a 16-key tile (lane = key): tile.h.cl's TILE_SM_STEP on head r's state.
 #define SOFTMAX_TILE(r, sv, valid) TILE_SM_STEP(mx[r], lp[r], o[r], DPL, pk[r], pb[r], sv, valid)
@@ -480,6 +509,13 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 #define QSA_ARGS
 #endif
 #define NL (2 * BLK_U / (16 * NSP * TPW))  // (tile words a work-item fetches: whole where ATTN_Q8_FITS)
+// -DQ8_K4 (the attention plan's k4, Qwen routes only): K's half of the SLM tile stored as [word / 4][key][word % 4],
+// so a lane reads its key's 4 words as one uint4 (16 SLM reads a tile instead of 64); the same sums in the same order,
+// bit for bit. Meteor Lake, the 35B at 32K: attention 15.6 -> 14.9 s (2026-12-06). Not on XMX (its QK reads the
+// tile as it lands)
+#if defined(Q8_K4) && !defined(ATTN_XMX) && SB == 1
+#define Q8_K4_ON 1
+#endif
 #if (2 * BLK_U) % (16 * NSP * TPW) == 0
 #define ATTN_Q8_FITS 1
 #endif
@@ -541,8 +577,17 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
     const int t0 = b * 16;
     __local uint* tb = tile[b % TILE_BUFS];
     if (TILE_BUFS == 1 && b > b_first) barrier(CLK_LOCAL_MEM_FENCE);  // everyone is done with the previous tile
+#ifdef Q8_K4_ON  // (K's half stored [word / 4][key][word % 4]: the QK loop reads its key's 4 words as one uint4)
+#pragma unroll
+    for (int j = 0; j < NL; ++j) {
+      const int ix = lid + j * lsz;
+      if (j < NL / 2) tb[(((ix >> 4) >> 2) * 16 + (ix & 15)) * 4 + ((ix >> 4) & 3)] = rk[j];
+      else tb[ix] = rk[j];
+    }
+#else
 #pragma unroll
     for (int j = 0; j < NL; ++j) tb[lid + j * lsz] = rk[j];
+#endif
     barrier(CLK_LOCAL_MEM_FENCE);
     if (b < b_last) {
       const int bs = (b + 1) % nbc;
@@ -564,6 +609,9 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
 #ifndef ABL_NOQK  // ablations (timing experiments only: wrong results)
 #if defined(ATTN_XMX)
     QK_TILE_X(Kt[(c * 16 + w) * 16 + lane], sob)
+#elif defined(Q8_K4_ON)
+    __local const uint4* K4 = (__local const uint4*)Kt + lane;
+    QK_TILE_K4(K4, sob)
 #elif HS == 4  // one address op per K load instead of two: 4 heads per sub-group spill 608 -> 0 bytes (3 heads: slower)
     __local const uint* KL = Kt + lane;
     QK_TILE(KL[(c * 16 + w) * 16], sob)

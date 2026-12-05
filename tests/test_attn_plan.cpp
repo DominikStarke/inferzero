@@ -344,6 +344,26 @@ int main() {
     const Got r = after(hws[9], true, true, 6, s, &notes);
     check(r.pns == 2 && notes.empty(), "ps,pns=2,phg=3,ptt=2,ptpw=16 on the 27B (512 work-items) taken (notes: " + notes + ")");
   }
+  // k4 (2026-12-06): on by default for Xe-LPG only (Meteor Lake; not the 140T), k4=0 / k4=1 over the default anywhere;
+  // never below 4 q heads a sub-group (the 27B's 6 q heads: hs 3; k4=1 there is left out with a note)
+  for (const Hw& hw : hws) {
+    for (int hpg : {8, 4, 6}) {
+      gemm::AttnIn in;
+      in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.hpg = hpg, in.hd = 256, in.fx_hd = 256, in.integrated = hw.igpu;
+      for (int v = -1; v <= 1; ++v) {
+        Sw s;
+        if (v >= 0) s.plan = v ? "k4=1" : "k4=0";
+        std::string notes;
+        const gemm::AttnPlan p = gemm::plan_attention(in, env_of(s), &notes);
+        const bool fits = p.hs >= 4, k4 = fits && (v < 0 ? hw.id == 0x7D55 : v == 1);
+        const bool noted = notes.find("k4=1 left out") != std::string::npos;
+        check(p.k4 == k4 && (v == 1 && !fits ? noted : notes.empty()) &&
+                  gemm::attn_plan_text(p, gemm::AttnRoute::Q8).find(k4 ? "k4 1" : "k4 0") != std::string::npos,
+              std::string("k4 on ") + hw.what + ", " + std::to_string(hpg) + " q heads a kv head (hs " + std::to_string(p.hs) + ")" +
+                  (v < 0 ? " by default" : v ? " with k4=1" : " with k4=0") + ": " + (k4 ? "on" : "off") + " (notes: " + notes + ")");
+      }
+    }
+  }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");
   return fails ? 1 : 0;

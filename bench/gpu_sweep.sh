@@ -538,11 +538,14 @@ kind_of() {
   elif [[ "$l" == *integrated* ]]; then KIND=XeLP; fi
   return 0
 }
-# the kind's candidates for the model's route (decode keys left out) -> A_CANDS: XeLPG / XeLPGPlus (Meteor Lake, the
-# 140T) none, their shares and the GDN epi only
+# the kind's candidates for the model's route (decode keys left out) -> A_CANDS: XeLPG (Meteor Lake) none, its shares
+# and the GDN epi only; XeLPGPlus (the 140T) k4 only. k4 (attn_q8 on DP4a with K's tile read as uint4, bit-identical)
+# on every attn_q8 route with 4 q heads a sub-group or more, the QSA form included (Qwen4 fast's on the B-series)
 kit_cands() {  # kind qsa
   A_CANDS=()
-  case "$1" in Xe2HPG|Xe2LPG|Xe3LPG|XeHPG|XeHPC) ;; *) return 0 ;; esac
+  case "$1" in Xe2HPG|Xe2LPG|Xe3LPG|XeHPG|XeHPC|XeLPGPlus) ;; *) return 0 ;; esac
+  if [ "$A_ROUTE" = attn_q8 ] && [ -n "${A_V[k4]:-}" ] && [ "${A_V[hs]:-0}" -ge 4 ]; then A_CANDS+=("k4=$((1 - A_V[k4]))"); fi
+  [ "$1" = XeLPGPlus ] && return 0
   local h=$A_HPG d g gs hs t ts nsp pns phg ptt ptpw prh lsz r x n=0; local -a divs=() ps=()
   for ((d = 1; d <= h; d++)); do [ $((h % d)) = 0 ] && divs+=("$d"); done
   if [ "$A_ROUTE" = attn_fa ]; then
