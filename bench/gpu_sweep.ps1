@@ -331,15 +331,16 @@ function Attn-Cands($p, [bool]$qsa) {
   if ($p.route -in 'attn_q8', 'attn_q8x') {
     foreach ($hs in (Divs $h)) { if ($hs -ne $v.hs -and (Pow2 ($h / $hs)) -and $h / $hs -le 32) { $c.Add("hs=$hs") } }
     $nsp = $h / $v.hs
-    foreach ($t in 8, 16, 32, 64) { if ($t -ne $v.tpw -and (Pow2 (16 * $nsp * $t)) -and 16 * $nsp * $t -le 1024) { $c.Add("tpw=$t") } }
+    # (a work-group of at most 512: the 256-register file's limit, zero/gemm/attn_plan.h kAttnWg256)
+    foreach ($t in 8, 16, 32, 64) { if ($t -ne $v.tpw -and (Pow2 (16 * $nsp * $t)) -and 16 * $nsp * $t -le 512) { $c.Add("tpw=$t") } }
   }
   # (attn_ps: 256-dim heads, not the sparse masks' path; a sub-group's rows PTT x PHG at most 8, a work-group of
-  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 1,024; without -AttnAll only 512 and 4-8 rows)
+  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 512; without -AttnAll only 512 and 4-8 rows)
   if (-not $qsa -and $p.hd -eq 256 -and $p.route -in 'attn_q8', 'attn_q8x', 'attn_fx') {
     foreach ($pns in 2, 4) { foreach ($phg in (Divs $h)) { foreach ($ptt in 1, 2, 4) { foreach ($ptpw in 8, 16, 32) {
       if ($ptpw % $ptt) { continue }
       $prh = $ptt * $phg; $lsz = 16 * ($h / $phg) * ($ptpw / $ptt) * $pns
-      if ($prh -gt 8 -or -not (Pow2 $lsz) -or $lsz -lt 256 -or $lsz -gt 1024) { continue }
+      if ($prh -gt 8 -or -not (Pow2 $lsz) -or $lsz -lt 256 -or $lsz -gt 512) { continue }
       if (-not $AttnAll -and ($lsz -ne 512 -or $prh -lt 4)) { continue }
       $c.Add("ps,pns=$pns,phg=$phg,ptt=$ptt,ptpw=$ptpw")
     } } } }
@@ -383,7 +384,9 @@ function Attn-Set([string]$base, [string]$x) { (($base, $(if ($x) { "ARC_ATTN_PL
 function Attn-Run([string]$m, [string]$sset, [int]$c) {
   $o = Invoke-Runz $m $sset @("--bench-pp", "$c", "--n", "256", "--prof")
   $pp = 0.0; foreach ($l in $o) { if ($l -match "^pp$c run 0: [\d.]+ ms\s+->\s+([\d.]+) tokens/s") { $pp = [double]::Parse($Matches[1], $inv) } }
-  $rows = Prof-Rows $o; $at = 0.0; foreach ($k in $rows.Keys) { if ($k -like "attn*") { $at += $rows[$k] } }
+  # (the attention kernel's profile row is "attention" (every route launches it so), with attn_combine where a split
+  #  merges; attn_prep / attn_gate_quant are the rows before it, not the attention: they were summed until 2026-12-05)
+  $rows = Prof-Rows $o; $at = 0.0; foreach ($k in $rows.Keys) { if ($k -in "attention", "attn_combine") { $at += $rows[$k] } }
   $n = $o | Where-Object { $_ -match 'ARC_ATTN_PLAN=[^:]*: ' } | Select-Object -First 1
   @{ pp = $pp; attn = $at; tg = (TG $o); note = $(if ($n) { ($n -replace '^.*?ARC_ATTN_PLAN=[^:]*: ', '').Trim() } else { "" }) }
 }

@@ -99,6 +99,8 @@ static Got before(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s) {
       if (sscanf(s.qwen_ps, "%d,%d,%d,%d,%d", &pns, &phg, &ptt, &tpw, &from) < 4 || phg <= 0 || ptt <= 0 || tpw <= 0 ||
           (pns && (hpg % phg || tpw % ptt)))
         pns = 0;
+      // (since 2026-12-05 a work-group past the 256-register file's 512 is left out too: the driver refused 1,024)
+      if (pns && 16L * (hpg / phg) * (tpw / ptt) * pns > 512) pns = 0;
     }
     g.pns = pns, g.phg = phg, g.ptt = ptt, g.ptpw = tpw, g.pfrom = from;
   }
@@ -319,9 +321,28 @@ int main() {
     std::string notes;
     const Got g = after(hws[9], true, true, 8, s, &notes);
     check(g.hs == 2 && g.tpw == 8 && notes.empty(), "hs=2,tpw=8 on 8 q heads a kv head (notes: " + notes + ")");
+    // (past the 256-register file's 512 work-items: left out, the defaults kept; the 27B's attn_q8 with tpw=32 was
+    //  refused by the driver at its launch on Xe-LPG, 2026-12-05)
     s.plan = "tpw=32";
-    const Got h = after(hws[9], true, true, 8, s, &notes);
-    check(h.hs == 4 && h.tpw == 32, "tpw=32 with hs 4: 16 x 2 x 32 = 1,024 work-items");
+    notes.clear();
+    const Got h = after(hws[9], true, true, 8, s, &notes), hd = after(hws[9], true, true, 8, Sw{});
+    check(h == hd && notes.find("tpw=32 left out") != std::string::npos,
+          "tpw=32 with hs 4 (16 x 2 x 32 = 1,024 work-items) left out (notes: " + notes + ")");
+    for (const Hw& hw : hws) {
+      notes.clear();
+      const Got a = after(hw, false, true, 6, s, &notes), d = after(hw, false, true, 6, Sw{});
+      check(a == d && a.hs == 3 && a.tpw == 16 && notes.find("tpw=32 left out") != std::string::npos,
+            std::string("the 27B (6 q heads a kv head, nsp 2) with tpw=32 on ") + hw.what + ": left out (notes: " + notes + ")");
+    }
+    s.plan = "ps,pns=4,phg=2,ptt=1,ptpw=16";
+    notes.clear();
+    const Got q = after(hws[9], true, true, 8, s, &notes);
+    check(q == hd && notes.find("attn_ps left out: its work-group 4096") != std::string::npos,
+          "ps,pns=4,phg=2,ptt=1,ptpw=16 on 8 q heads a kv head (4,096 work-items) left out (notes: " + notes + ")");
+    s.plan = "ps,pns=2,phg=3,ptt=2,ptpw=16";
+    notes.clear();
+    const Got r = after(hws[9], true, true, 6, s, &notes);
+    check(r.pns == 2 && notes.empty(), "ps,pns=2,phg=3,ptt=2,ptpw=16 on the 27B (512 work-items) taken (notes: " + notes + ")");
   }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");

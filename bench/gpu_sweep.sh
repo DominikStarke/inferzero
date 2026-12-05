@@ -437,17 +437,18 @@ attn_cands() {  # qsa (0 / 1)
       [ "$hs" != "${A_V[hs]:-}" ] && pow2 $((h / hs)) && [ $((h / hs)) -le 32 ] && A_CANDS+=("hs=$hs")
     done
     nsp=$((h / ${A_V[hs]:-1}))
+    # (a work-group of at most 512: the 256-register file's limit, zero/gemm/attn_plan.h kAttnWg256)
     for t in 8 16 32 64; do
-      [ "$t" != "${A_V[tpw]:-}" ] && pow2 $((16 * nsp * t)) && [ $((16 * nsp * t)) -le 1024 ] && A_CANDS+=("tpw=$t")
+      [ "$t" != "${A_V[tpw]:-}" ] && pow2 $((16 * nsp * t)) && [ $((16 * nsp * t)) -le 512 ] && A_CANDS+=("tpw=$t")
     done
   fi
   # (attn_ps: 256-dim heads, not the sparse masks' path; a sub-group's rows PTT x PHG at most 8, a work-group of
-  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 1,024; without --attn-all only 512 and 4-8 rows)
+  #  16 x head groups x TPW / PTT x PNS a power of two from 256 to 512; without --attn-all only 512 and 4-8 rows)
   if [ "$1" = 0 ] && [ "$A_HD" = 256 ] && [[ " attn_q8 attn_q8x attn_fx " == *" $A_ROUTE "* ]]; then
     for pns in 2 4; do for phg in "${divs[@]}"; do for ptt in 1 2 4; do for ptpw in 8 16 32; do
       [ $((ptpw % ptt)) = 0 ] || continue
       prh=$((ptt * phg)); lsz=$((16 * (h / phg) * (ptpw / ptt) * pns))
-      { [ "$prh" -le 8 ] && pow2 "$lsz" && [ "$lsz" -ge 256 ] && [ "$lsz" -le 1024 ]; } || continue
+      { [ "$prh" -le 8 ] && pow2 "$lsz" && [ "$lsz" -ge 256 ] && [ "$lsz" -le 512 ]; } || continue
       [ "$ATTN_ALL" = 1 ] || { [ "$lsz" = 512 ] && [ "$prh" -ge 4 ]; } || continue
       A_CANDS+=("ps,pns=$pns,phg=$phg,ptt=$ptt,ptpw=$ptpw")
     done; done; done; done
@@ -490,7 +491,9 @@ attn_run() {  # model sset context -> AR ("pp attn tg"), AR_NOTE
   run "$1" "$2" --bench-pp "$3" --n 256 --prof
   local pp at tg
   pp="$(grep -aoE "^pp$3 run 0: [0-9.]+ ms[[:space:]]+->[[:space:]]+[0-9.]+ tokens/s" "$OUT" | tail -n 1 | LC_ALL=C awk '{ printf "%.1f", $(NF-1) + 0 }')"
-  at="$(prof_rows | LC_ALL=C awk -F '\t' '$1 ~ /^attn/ { s += $2 } END { printf "%.1f", s + 0 }')"
+  # (the attention kernel's profile row is "attention", with attn_combine where a split merges; attn_prep /
+  #  attn_gate_quant are not the attention: they were summed until 2026-12-05)
+  at="$(prof_rows | LC_ALL=C awk -F '\t' '$1 == "attention" || $1 == "attn_combine" { s += $2 } END { printf "%.1f", s + 0 }')"
   tg="$(tg_of)"
   AR="${pp:-0} ${at:-0} ${tg:-0}"
   AR_NOTE="$(grep -aoE 'ARC_ATTN_PLAN=[^:]*: .*' "$OUT" | head -n 1 | sed -E 's/^ARC_ATTN_PLAN=[^:]*: //')"

@@ -283,9 +283,10 @@
     const std::string q = " -DQSA -DQR=" + std::to_string(QR);
     int qmw = qsa_mask_words(ctx);
     if (T > 8) {
-      const std::string att = "-cl-intel-256-GRF-per-thread -DHPG=" + std::to_string(hpg) + " -DHS=" + std::to_string(attn_hs()) +
-                              " -DTPW=" + std::to_string(attn_tpw()) + sb_opt(256) + q;
-      cl_kernel k = kernel("ops", att, "attn_q8");
+      cl_kernel k = attn_q8_kernel([&](int tpw) {
+        return "-cl-intel-256-GRF-per-thread -DHPG=" + std::to_string(hpg) + " -DHS=" + std::to_string(attn_hs()) +
+               " -DTPW=" + std::to_string(tpw) + sb_opt(256) + q;
+      });
       int p0 = pos0, cx = ctx, nn = nh, TT = T, win = 0, nlo = -1, nhi = -1;
       set_args(k, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, win, nlo, nhi, qsa_mask_, qmw);
       const int tpw = attn_tpw(), lsz = attn_lsz();  // (the attention plan's: zero/gemm/attn_plan.h)
@@ -460,8 +461,11 @@
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
     // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
     //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
-    const gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
+    gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
     const gemm::AttnPlan& ap = attn_plan();
+    // (attn_ps whose work-group the built kernel cannot take: its keys go off, and the chunk takes the next route)
+    cl_kernel kps = ar == gemm::AttnRoute::Ps ? attn_ps_kernel(hd) : nullptr;
+    if (ar == gemm::AttnRoute::Ps && !kps) ar = attn_route(qsa, T, pos);
     if (!batch_.empty()) {
       // (done above, per sequence)
     } else if (ar == gemm::AttnRoute::Fa && L.qr > 0) {
@@ -478,11 +482,8 @@
     } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
       attn_note(ar, T, "past its start");
-      const int hpg = nh / nkv, lsz = 16 * (hpg / ap.ps_phg) * (ap.ps_tpw / ap.ps_ptt) * ap.ps_pns;
-      cl_kernel kp = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-                                       " -DHS=" + std::to_string(attn_hs()) + " -DTPW=" + std::to_string(ap.ps_tpw) +
-                                       " -DPNS=" + std::to_string(ap.ps_pns) + " -DPHG=" + std::to_string(ap.ps_phg) +
-                                       " -DPTT=" + std::to_string(ap.ps_ptt) + sb_opt(hd), "attn_ps");
+      const int lsz = attn_ps_lsz();
+      cl_kernel kp = kps;
       int p0 = pos, cx = ctx, nn = nh, TT = T, w = 0;
       set_args(kp, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, w);
       size_t gws[2] = {(size_t)(T + ap.ps_tpw - 1) / ap.ps_tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
