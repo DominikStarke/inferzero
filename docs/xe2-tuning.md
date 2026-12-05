@@ -197,8 +197,9 @@ One command measures every switch on any Intel GPU. It can be stopped and run ag
 .\bench\gpu_sweep.ps1 -Model C:\hf\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
 ```
 
-- **Phases** `GPAXDTKM` (all by default; `-Phases` picks some): G generation, P the prompt, each with H (logits
-  against the defaults) and C (the best combination); A the attention at depth, below; X the 8-lane XMX GEMM, below;
+- **Phases** `GPXDTKM` by default (`-Phases` picks some): G generation, P the prompt, each with H (logits
+  against the defaults) and C (the best combination); A the attention at depth, below, only when asked (`-Phases A`,
+  or `-Phases GPAXDTKM` with the others: it adds 16K / 32K prompts to the sweep's time); X the 8-lane XMX GEMM, below;
   D drafting; T the XMX tile per GEMM; K where the time goes; M a MoE model's switches (`-MoeModel`).
 - **Contexts** (`-Contexts`, default `512,4096,32768,max`): the prompt lengths that C and X measure, short, medium,
   long and the longest that runs (262144, else 131072, else 65536). Prompts over 4K run once. `-Contexts 512,4096`

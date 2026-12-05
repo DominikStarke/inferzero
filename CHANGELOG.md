@@ -11,7 +11,8 @@
   - `-AttnPlans "a;b"` runs a list of your own, `-AttnAll` the whole grid, and `-AttnAbba` runs each value as
     defaults, it, it, defaults for noisy GPUs.
   - It prints the expected time once the defaults are measured.
-  - It is part of the full sweep (`-Phases GPAXDTKM`), or alone with `-Phases A`. `bench/gpu_sweep.sh` has the same
+  - It runs only when asked, `-Phases A` (or `-Phases GPAXDTKM` with the others): the default phases stay
+    `GPXDTKM`, so a sweep run for other reasons takes no longer. `bench/gpu_sweep.sh` has the same
     phase (`--attn-contexts`, `--attn-plans`, `--attn-all`, `--attn-abba`).
 
 - **The Qwen models' attention choices moved into the shared GEMM layer.** Which attention kernel a step runs

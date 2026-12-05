@@ -2,11 +2,11 @@
 # (Arc iGPUs, A-series, B-series, Data Center GPU Max). bench/gpu_sweep.sh is the same for Linux; the two must stay the
 # same (change both together). Paste the whole output into the GitHub issue.
 #   .\bench\gpu_sweep.ps1 -Model <Qwen3.8 27B or another dense gguf> [-MoeModel <35B-A3B or Flash Next gguf>]
-#        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPAXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
+#        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
 #        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll]
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench\f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
-# Phases (all by default, in this order; -Phases picks some):
+# Phases (GPXDTKM by default, in this order; -Phases picks some; A only when asked: -Phases A, or GPAXDTKM):
 #   G  generation (--bench-pp 128 --n 128, tg128): each setting alone from the defaults, every value from the smallest
 #      to the largest;
 #   P  the prompt (--bench-pp 4096): the same for the prompt's settings;
@@ -54,7 +54,7 @@ param(
   [string]$MoeModel = "",
   [string]$DFlash = "",
   [string]$Device = "",
-  [string]$Phases = "GPAXDTKM",
+  [string]$Phases = "GPXDTKM",
   [string[]]$Contexts = @(),  # (a list: -Contexts 512,4096 unquoted arrives as an array, quoted or through -File as one string; #5)
   [string[]]$AttnContexts = @(),
   [string]$AttnPlans = "",

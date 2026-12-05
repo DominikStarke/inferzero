@@ -3,12 +3,12 @@
 # (Arc iGPUs, A-series, B-series, Data Center GPU Max). bench/gpu_sweep.ps1 is the same for Windows; the two must stay
 # the same (change both together). Paste the whole output into the GitHub issue.
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
-#        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPAXDTKM] [--contexts 512,4096,32768,max]
+#        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
 #        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
 #        [--attn-all]
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench/f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
-# Phases (all by default, in this order; --phases picks some):
+# Phases (GPXDTKM by default, in this order; --phases picks some; A only when asked: --phases A, or GPAXDTKM):
 #   G  generation (--bench-pp 128 --n 128, tg128): each setting alone from the defaults, every value from the smallest
 #      to the largest;
 #   P  the prompt (--bench-pp 4096): the same for the prompt's settings;
@@ -61,7 +61,7 @@ RUNZ="$ROOT/bin/runz"
 die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
-MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPAXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
+MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
 ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -69,7 +69,7 @@ while [ $# -gt 0 ]; do
     --model) [ $# -ge 2 ] || die "--model needs a file"; MODEL="$2"; shift 2 ;;
     --moe-model) [ $# -ge 2 ] || die "--moe-model needs a file"; MOE_MODEL="$2"; shift 2 ;;
     --device) [ $# -ge 2 ] || die "--device needs a number"; DEVICE="$2"; shift 2 ;;
-    --phases) [ $# -ge 2 ] || die "--phases needs letters (GPAXDTKM)"; PHASES="$2"; shift 2 ;;
+    --phases) [ $# -ge 2 ] || die "--phases needs letters (GPAXDTKM; A only when asked)"; PHASES="$2"; shift 2 ;;
     --attn-contexts) [ $# -ge 2 ] || die "--attn-contexts needs a list (4096,16384,32768)"; ATTN_CONTEXTS="$2"; shift 2 ;;
     --attn-plans) [ $# -ge 2 ] || die "--attn-plans needs plans (\"hs=2;tpw=16\")"; ATTN_PLANS="$2"; shift 2 ;;
     --attn-abba) ATTN_ABBA=1; shift ;;
