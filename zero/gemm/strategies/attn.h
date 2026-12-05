@@ -34,6 +34,51 @@ const gemm::AttnPlan& attn_plan() const {
 }
 // attn_q8's work-group: 16 x its sub-groups a token x its tokens (512 by default; attn_tpw, attn_nsp: Gemma's too)
 int attn_lsz() const { return 16 * attn_nsp() * attn_tpw(); }
+// The driver's limit for a hand-set work-group, read from the built kernel (the plan's 512 cap for the 256-register
+// builds is the backstop, zero/gemm/attn_plan.h): a key past it goes back to the kind's default with one line, said
+// once a process, instead of a refused launch ending the run (2026-12-05)
+void attn_wg_drop(const char* key, const char* kern, int lsz, uint32_t limit) const {
+  static std::mutex mu;
+  static std::set<std::string> said;
+  std::lock_guard<std::mutex> g(mu);
+  if (said.insert(kern).second) {
+    if (limit)
+      zlog::eprintf("inferzero: ARC_ATTN_PLAN: %s left out: %s's work-group %d is past the driver's limit for it (%u)\n",
+                    key, kern, lsz, limit);
+    else
+      zlog::eprintf("inferzero: ARC_ATTN_PLAN: %s left out: the driver refused %s's work-group %d\n", key, kern, lsz);
+  }
+}
+// attn_q8 (and its sparse masks' form) built with the plan's tokens a work-group: opts(tpw) gives its build options.
+// A tpw whose work-group the built kernel cannot take goes back to the default, 32 / nsp (512 work-items)
+template <class F> cl_kernel attn_q8_kernel(F opts) {
+  cl_kernel k = kernel("ops", opts(attn_tpw()), "attn_q8");
+  if (hp.gemma) return k;
+  uint32_t lim = 0;
+  if (kernel_group_fits(k, (uint32_t)attn_lsz(), &lim)) return k;
+  attn_wg_drop(("tpw=" + std::to_string(attn_tpw())).c_str(), "attn_q8", attn_lsz(), lim);
+  attn_plan_.tpw = 32 / attn_nsp();
+  return kernel("ops", opts(attn_tpw()), "attn_q8");
+}
+// attn_ps's work-group (16 x its head groups x tokens a sub-group's share x dim groups) and kernel; nullptr when the
+// built kernel cannot take it: the ps keys go back to off (pns 0) and the chunk takes the route after it
+int attn_ps_lsz() const {
+  const gemm::AttnPlan& ap = attn_plan();
+  return 16 * (hp.n_head / hp.n_head_kv / ap.ps_phg) * (ap.ps_tpw / ap.ps_ptt) * ap.ps_pns;
+}
+cl_kernel attn_ps_kernel(int hd) {
+  const gemm::AttnPlan& ap = attn_plan();
+  const int hpg = hp.n_head / hp.n_head_kv, lsz = attn_ps_lsz();
+  cl_kernel k = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
+                                  " -DHS=" + std::to_string(attn_hs()) + " -DTPW=" + std::to_string(ap.ps_tpw) +
+                                  " -DPNS=" + std::to_string(ap.ps_pns) + " -DPHG=" + std::to_string(ap.ps_phg) +
+                                  " -DPTT=" + std::to_string(ap.ps_ptt) + sb_opt(hd), "attn_ps");
+  uint32_t lim = 0;
+  if (kernel_group_fits(k, (uint32_t)lsz, &lim)) return k;
+  attn_wg_drop("the ps keys", "attn_ps", lsz, lim);
+  attn_plan_.ps_pns = 0;
+  return nullptr;
+}
 bool attn_q8x_on_ = false;  // (k_attn_q8_ is the XMX form: attnx_init built it, its check passed)
 
 static gemm::Route attn_catalog_route(gemm::AttnRoute r) {

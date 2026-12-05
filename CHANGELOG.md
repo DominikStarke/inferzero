@@ -2,6 +2,21 @@
 
 ## 2026-12-04 (unreleased)
 
+- **Fix: `ARC_ATTN_PLAN` work-groups too large for the driver no longer end the run.** On the laptop, the 27B with
+  `ARC_ATTN_PLAN=tpw=32` asked `attn_q8` for 1,024 work-items; the driver refused that at the first launch, and
+  runz stopped (exit 5). Two changes:
+  - the plan leaves out an `attn_q8` or `attn_ps` work-group above 512 (the kernels' 256-register file), with a note;
+  - the built kernel's own limit is checked with the driver before its first launch. A hand-set value past it goes
+    back to the default, with one line naming the key, the size and the limit.
+
+  The defaults never reach it, so the logits stay the same. `gpu_sweep`'s phase A no longer offers such values
+  (`-AttnAll` included).
+
+- **Fix: `gpu_sweep`'s phase A now reports the attention's real time.** Its attention column added up the profile
+  rows whose names start with `attn` (`attn_prep`, `attn_gate_quant`), and missed the attention kernel itself,
+  whose row is `attention`. It now adds `attention` and `attn_combine`. For example, the 27B's 16K prompt on the
+  laptop shows 9.6 s of attention (7.5 % of the prompt), not 0.7 s.
+
 - **`gpu_sweep` has a phase for the attention at depth (A).** It reads the model's attention plan, then tries each
   `ARC_ATTN_PLAN` value the kernels take on that GPU against the defaults, at 4K, 16K and 32K-token prompts
   (`-AttnContexts`). For each value it gives the prompt's speed, the attention kernels' time, the generation speed

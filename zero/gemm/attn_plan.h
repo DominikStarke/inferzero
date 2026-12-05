@@ -159,6 +159,11 @@ inline int attn_gq_div(int hpg, int cap) {
   return 1;
 }
 inline bool attn_pow2(int v) { return v > 0 && (v & (v - 1)) == 0; }
+// The most work-items a work-group of attn_q8 / attn_ps (built with the 256-register file) takes: a 256-register
+// thread holds half an execution unit's slots, so 32 sub-groups of 16 (Xe-LPG refused attn_q8's 1,024, the 27B with
+// tpw=32, 2026-12-05). The backstop of the plan; the built kernel's own limit is read before its first launch
+// (zero/gemm/strategies/attn.h attn_q8_kernel / attn_ps_kernel)
+inline constexpr int kAttnWg256 = 512;
 
 // The plan for one engine. notes: what was set by hand and what was left out (said once by the engine)
 inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string* notes = nullptr) {
@@ -224,8 +229,8 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   p.tpw = 32 / p.nsp;
   if (tpw.set) {
     const int lsz = 16 * p.nsp * tpw.v;
-    if (tpw.v >= 1 && attn_pow2(lsz) && lsz <= 1024) p.tpw = tpw.v;
-    else note("tpw=" + std::to_string(tpw.v) + " left out: 16 x " + std::to_string(p.nsp) + " sub-groups x tpw must be a power of two up to 1,024");
+    if (tpw.v >= 1 && attn_pow2(lsz) && lsz <= kAttnWg256) p.tpw = tpw.v;
+    else note("tpw=" + std::to_string(tpw.v) + " left out: 16 x " + std::to_string(p.nsp) + " sub-groups x tpw must be a power of two up to " + std::to_string(kAttnWg256) + " (the 256-register file)");
   }
 
   // ---- attn_ps (Qwen, 256 dims): the kind's values, ARC_QWEN_PS, then the keys; checked as qwen_ps did
@@ -247,6 +252,14 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     if (given && (p.ps_phg <= 0 || p.ps_ptt <= 0 || p.ps_tpw <= 0 || (p.ps_pns && (hpg % p.ps_phg || p.ps_tpw % p.ps_ptt)))) {
       if (p.ps_pns) note("attn_ps left out: pns, phg, ptt, ptpw must be positive, phg divide the q heads, ptt divide ptpw");
       p.ps_pns = 0;
+    }
+    // (its work-group: 16 x head groups x a sub-group's token rows x dim groups, as layer_attn launches it)
+    if (given && p.ps_pns) {
+      const long lsz = 16L * (hpg / p.ps_phg) * (p.ps_tpw / p.ps_ptt) * p.ps_pns;
+      if (lsz > kAttnWg256) {
+        note("attn_ps left out: its work-group " + std::to_string(lsz) + " is past " + std::to_string(kAttnWg256) + " (the 256-register file)");
+        p.ps_pns = 0;
+      }
     }
   } else if (pns.set || env.qwen_ps_set) {
     note("attn_ps left out: 256-dim Qwen heads only");

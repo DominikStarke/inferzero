@@ -128,7 +128,7 @@ All the switches (environment variables; each is read once per process):
 | `ARC_GEMV_SMALL_WG=1` | off (on on discrete cards 2026-11-10 to 11-12: a B60's 27B no gain, 23.71 without against 23.72 tok/s, gemm_ab 13.35 -> 12.72 ms; its 35B 80.35 without against 55.85 tok/s, package 18acafc); `=1` forces it | the single-token GEMV of a matrix with at most 512 sub-groups (DeltaNet's alpha / beta, 96 rows; MoE routers) in work-groups of 4 sub-groups instead of 16, spread over more Xe cores; bit-identical |10 |
 | `ARC_WIDE_ROWS=0` | on (every GPU) since 2026-11-10 | the 1-8 token row kernels that quantize for the next GEMV (`swiglu_quant` on the Qwen and MoE paths, `rmsnorm_quant`, `gated_norm_quant`, `attn_gate_quant`) in one work-group per row, as before; by default their superblocks spread over many work-groups; bit-identical |10 |
 | `ARC_ATTN_DEC_GRF=128`, `ARC_ATTN_DEC_SG=N`, `ARC_ATTN_DEC_SMAX=N`, `ARC_QWEN_DSPLIT=0` / `1`, `ARC_QWEN_DSPLIT_FROM=N` | 256 registers, 512, 256, by model (the 35B: on; **on discrete Alchemist cards the other Qwen models from position 16,384 on, since 2026-11-23**), 16,384 (-1: never) | experiments with the generation attention (flash-decoding): its register file, the sub-groups the key split aims for, the most keys per split (attn_decode / attn_split only: `attn_dsplit` keeps its own 256, `ARC_QWEN_DS_S`), `attn_dsplit` for Qwen models (4 q heads a sub-group, the dimensions over 4 sub-groups). skipzx-lab's A770, the 27B at 92K: attention 369.8 / 373.6 -> 307.9 ms, generation 14.64-14.88 -> 15.12 tok/s; KL against the default path at 16K / 32K / 64K max 0.0045, top token 98.8 % (#45) | – |
-| `ARC_ATTN_PLAN="route,key=value,..."` | not set: each GPU kind's attention defaults (the rows above; `zero/gemm/kind_defaults.h` `KindAttn`) | the Qwen models' attention plan by hand (2026-12-05, `zero/gemm/attn_plan.h`), for sweeps (`gpu_sweep`'s phase A, section 0). Route for prompt chunks: `q8` (`attn_q8` on DP4a), `q8x` (`attn_q8` on XMX), `fx` (`attn_fx`), `ps` (`attn_ps`), `auto`. Keys: `hs`, `tpw` (`attn_q8`'s q heads a sub-group, tokens a work-group; `hs` also the decode kernels'); `pns`, `phg`, `ptt`, `ptpw`, `from` (`attn_ps`); `nt`, `nh`, `pf`, `pfd`, `grf`, `qre` (`attn_fx`); `gq` (`attn_fa`); `dsg`, `dsmax`, `dgrf`, `kw8`, `ds`, `dslen`, `dsfrom` (up to 8 rows). A key wins over the older switch; a value the kernels cannot take is left out and the log says so. `ARC_QWEN_PS`, `ARC_ATTN_FX_WG` and `ARC_ATTN_FA_GQ` are its aliases (a one-line note when set). `ARC_GEMM_PLAN=1` prints a `gemm-layer plan: attention` line per route taken. Gemma 4 and Inkling 2 do not read it. `fx` changes the logits (KL). On the laptop, `ps` (the 27B), `hs` / `tpw` (the 35B) and `q8x` (emulated, the 4B) gave the same logits bit for bit as the defaults (2026-12-05); the decode split's keys may change the last bits | – |
+| `ARC_ATTN_PLAN="route,key=value,..."` | not set: each GPU kind's attention defaults (the rows above; `zero/gemm/kind_defaults.h` `KindAttn`) | the Qwen models' attention plan by hand (2026-12-05, `zero/gemm/attn_plan.h`), for sweeps (`gpu_sweep`'s phase A, section 0). Route for prompt chunks: `q8` (`attn_q8` on DP4a), `q8x` (`attn_q8` on XMX), `fx` (`attn_fx`), `ps` (`attn_ps`), `auto`. Keys: `hs`, `tpw` (`attn_q8`'s q heads a sub-group, tokens a work-group; `hs` also the decode kernels'); `pns`, `phg`, `ptt`, `ptpw`, `from` (`attn_ps`); `nt`, `nh`, `pf`, `pfd`, `grf`, `qre` (`attn_fx`); `gq` (`attn_fa`); `dsg`, `dsmax`, `dgrf`, `kw8`, `ds`, `dslen`, `dsfrom` (up to 8 rows). A key wins over the older switch; a value the kernels cannot take is left out and the log says so: `attn_q8`'s and `attn_ps`'s work-groups take at most 512 work-items (their 256-register file), and a hand-set value past the driver's limit for the built kernel goes back to the default before its first launch. `ARC_QWEN_PS`, `ARC_ATTN_FX_WG` and `ARC_ATTN_FA_GQ` are its aliases (a one-line note when set). `ARC_GEMM_PLAN=1` prints a `gemm-layer plan: attention` line per route taken. Gemma 4 and Inkling 2 do not read it. `fx` changes the logits (KL). On the laptop, `ps` (the 27B), `hs` / `tpw` (the 35B) and `q8x` (emulated, the 4B) gave the same logits bit for bit as the defaults (2026-12-05); the decode split's keys may change the last bits | – |
 | `ARC_XALL=0` | on on discrete cards since 2026-11-09, on iGPUs too since 2026-12-03 (the laptop: the 35B and Inkling 2 Mini all cached, +2-3 %, host waits 41 -> 1 and 49 -> 1 a token, bit for bit); `=1` forces it | MoE models, one token: with every expert in the GPU's cache, the layers skip reading their experts' ids on the host (the same tokens; a B60's 35B 78.77 -> 88.05 tok/s, host waits 43 -> 3 a token) | 5 |
 | `ARC_XTIER_COMP=0` | on wherever there is a RAM tier (discrete cards; iGPUs have none) since 2026-12-04, where the tier alone cannot hold every expert; `=0` the old tier | MoE models whose experts fit in neither the GPU's cache nor the RAM tier: the tier holds the experts the cache does not (an expert the cache drops copied into it, one the cache takes leaving it, the oldest evicted when full) instead of the ones read first; `ARC_XRAM_FILL=1` is ignored with it. Answers the same bit for bit. B580 12 GB, the 35B Q3_K_M, 35 requests: SSD 815 -> 215 GB, generation median 23.5 -> 41.0 tok/s; B580, Inkling 2 Mini Q4_K_M: generation 6.19 -> 12.23 tok/s, SSD 62.3 -> 20.7 GB; Pro B70, Inkling Q4_K: SSD 196.5 -> 132.3 GB (#133) | 5 |
 | `ARC_BATCH=n` / `0` | 64 on Alchemist: on Windows since 2026-11-18, under Linux since 2026-11-21 (an A750: the 4B 46.0 -> 66.3 tok/s, #72); off elsewhere | kernels recorded in lists of up to n, each list submitted at once: the same commands in the same order, bit-identical. Two A770s on Windows, the 27B's generation 12.67 -> 21.58 and 14.33 -> 22.66 tok/s, a step 78.6 -> 46.1 and 69.4 -> 43.8 ms; the 35B-A3B 24.87 -> 42.00 tok/s (23.3 ms a step, the same logits), its 4K prompt 2,496 -> 2,547 tok/s (+2.0 %, four rounds) (`replay_probe`: 33-44 us a kernel appended alone, 2.5 recorded; hansong80, TheUniKian, issue #45). A B60: no gain (table in section 2) | 5 |
@@ -240,6 +240,50 @@ One command measures every switch on any Intel GPU. It can be stopped and run ag
    (iGPUs).
 
 It prints the expected time once the defaults are measured: each candidate costs about two runs of the defaults.
+
+**Measured on Xe-LPG, 2026-12-05: the defaults kept** (the laptop, Core Ultra 5 125H).
+
+How it was measured:
+- the attention plan's prompt keys only, the prompt only (`--bench-pp 16384 --n 16 --prof`, two passes);
+- each candidate as defaults, it, it, defaults (pair 1 = A1 / B1, pair 2 = B2 / A2), the drift being the two default
+  runs' difference;
+- the attention's time from the profile's `attention` row;
+- the logits hashed at 4K: every candidate that ran gave the same logits as the defaults.
+
+`tpw=32` (1,024 work-items) was left out by the driver's limit on both models; the plan now leaves it out itself.
+
+The 27B (6 q heads a kv head; `attn_q8` hs 3, tpw 16). Attention is 7.5-7.8 % of a 16K prompt (9.6-9.9 s of 127 s)
+and 1.9 % of a 4K one. The 4K pairs were noise (one form read +4.1 % with slower attention), so only 16K counts:
+
+| candidate | pair 1 | pair 2 | drift | attention (s) |
+|---|---|---|---|---|
+| `tpw=8` | -1.6 % | -2.7 % | 1.0 % | 9.6 -> 11.1 |
+| `ps,pns=2,phg=3,ptt=2,ptpw=16` | -4.1 % | -5.6 % | 0.9 % | 9.7 -> 15.8 |
+| `ps,pns=2,phg=6,ptt=1,ptpw=16` | -3.8 % | -5.1 % | 0.7 % | 9.8 -> 15.3 |
+
+At 4K, `hs=6` and the two `ps,pns=4` forms were 2.1-3.2 % slower and did not go on to 16K.
+
+The 35B-A3B (8 q heads a kv head; `attn_q8` hs 4, tpw 16). Attention is 18.3-18.5 % of a 16K prompt (3.8 s of
+20.7 s):
+
+| candidate | pair 1 | pair 2 | drift | attention (s) |
+|---|---|---|---|---|
+| `hs=1` | -25.3 % | -26.3 % | 1.0 % | 3.8 -> 11.1 |
+| `hs=2` | -3.1 % | -4.9 % | 2.3 % | 3.8 -> 5.0 |
+| `hs=8` | -35.1 % | -34.3 % | 0.0 % | 3.8 -> 14.8 |
+| `tpw=8` | -0.3 % | -0.8 % | 0.2 % | 3.8 -> 3.9 |
+| `ps,pns=2,phg=1,ptt=4,ptpw=8` | -11.5 % | -11.8 % | 0.2 % | 3.8 -> 6.6 |
+| `ps,pns=2,phg=2,ptt=2,ptpw=8` | -11.0 % | -11.6 % | 0.3 % | 3.8 -> 6.5 |
+| `ps,pns=2,phg=2,ptt=4,ptpw=16` | -20.2 % | -20.2 % | 0.1 % | 3.8 -> 9.0 |
+| `ps,pns=2,phg=4,ptt=1,ptpw=8` | -17.0 % | -17.1 % | 0.1 % | 3.8 -> 8.1 |
+| `ps,pns=2,phg=4,ptt=2,ptpw=16` | -16.8 % | -16.7 % | 0.2 % | 3.8 -> 8.0 |
+| `ps,pns=2,phg=8,ptt=1,ptpw=16` | -15.7 % | -15.6 % | 0.0 % | 3.8 -> 7.6 |
+| `ps,pns=4,phg=2,ptt=4,ptpw=8` | -25.0 % | -25.1 % | 0.0 % | 3.8 -> 10.7 |
+| `ps,pns=4,phg=4,ptt=2,ptpw=8` | -22.4 % | -22.7 % | 0.1 % | 3.8 -> 9.8 |
+| `ps,pns=4,phg=8,ptt=1,ptpw=8` | -21.3 % | -21.7 % | 0.1 % | 3.8 -> 9.4 |
+
+No candidate beat the drift, so there was no 32K or 64K run. A faster attention on Xe-LPG needs a new kernel form,
+not these values.
 
 **Phase X** (A-series and the Arc 140T: 8-lane XMX; other GPUs skip it):
 

@@ -1530,6 +1530,26 @@ inline void print_last_launch() {
   fflush(stderr);
 }
 }  // namespace zrt
+// Whether a built kernel takes a work-group of x work-items (one dimension): the driver's own answer, as the launch
+// would get it (zeKernelSetGroupSize; kept as the kernel's group size when it is taken). limit: the most the driver
+// reports for it (its sub-groups at most times their size; 0 if not reported). For a plan's hand-set values, before
+// the first launch: the 27B's attn_q8 with ARC_ATTN_PLAN=tpw=32 (1,024 work-items, the 256-register file) was refused
+// at the launch, and runz ended (exit 5; 2026-12-05)
+inline bool kernel_group_fits(cl_kernel k, uint32_t x, uint32_t* limit = nullptr) {
+  if (limit) *limit = 0;
+  if (k->gx == x && k->gy == 1 && k->gz == 1) return true;
+  if (zeKernelSetGroupSize(k->k, x, 1, 1) == ZE_RESULT_SUCCESS) {
+    k->gx = x, k->gy = 1, k->gz = 1;
+    return true;
+  }
+  if (limit) {  // (the reported limit, for the message only)
+    ze_kernel_properties_t kp{};
+    kp.stype = (ze_structure_type_t)0x1e;
+    if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS)
+      *limit = kp.maxNumSubgroups * (kp.requiredSubgroupSize ? kp.requiredSubgroupSize : kp.maxSubgroupSize);
+  }
+  return false;
+}
 inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim, const size_t*, const size_t* g,
                                      const size_t* l, cl_uint, const cl_event*, cl_event* ev) {
   zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (a GPU buffer may change: the host CPU path's input copy is stale, engine_hostcpu.h)
