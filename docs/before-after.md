@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-06, `attn_q8` reads K's tile as uint4 (`ARC_ATTN_PLAN` key `k4`; on by default for Meteor Lake)**
+  (`zero/kernels/ops_attn.cl` `-DQ8_K4`: K's half of the shared-memory tile stored [word / 4][key][word % 4], QK's
+  sums from one 16-byte read a lane for 4 words, 16 reads a tile instead of 64; `zero/gemm/attn_plan.h`,
+  `zero/gemm/kind_defaults.h` `q8_k4`). Phase 2's E, the first step.
+  - Speed, the laptop (125H), the 35B-A3B at a 32K prompt (`--bench-pp 32768 --n 0 --prof`, two passes, the first
+    timed), off / on / on / off: attention 15.61 / 14.87 / 14.91 / 15.70 s, prompt 665.1 / 675.1 / 673.9 / 662.8 tok/s
+    (+1.5 %).
+  - Where the time went before (each part of the loop removed alone, timing only): QK 5.9 s, P . V 6.3 s, the softmax
+    1.9 s, the tile fetch and barriers 3.0 s (mostly under the arithmetic). Double-buffered tiles: no change.
+  - Accuracy: bit for bit. 4K logits on and off: the 27B, the 35B-A3B, Qwen4 precise and fast the same; Qwen4 fast at
+    8K (its sparse QSA form, built with `-DQ8_K4`) the same. Golden base and short on six models, 12 / 12 against
+    main.
+  - Spills: 0 on the laptop's driver in every form it runs. With 3 q heads a sub-group (the 27B) the form spilled 416
+    bytes on the laptop (ocloc 26.40: 384 on arl-h and dg2-g10, 0 on mtl-h and bmg-g21), so `k4` needs 4 or more.
+    ocloc 26.40, 4 heads (the 35B, the 4B / 9B, Qwen4's QSA form): 0 on mtl-h, arl-h, dg2-g10, bmg-g21, but Qwen4's
+    QSA form on mtl-h 256 -> 320 (the driver: 0 and 0). The laptop's spill budget: 5 models, 0 new or over.
+  - Launches: the launch budget on six models, 0 over (the same kernels and launches; only attn_q8's options change).
+  - Not kept: two 16-key blocks a step (one softmax reduction and P packing for 32 keys) spilled 7,712 bytes, the
+    attention 25.9 s; an L1 prefetch of the tile after next did not build on this driver.
+  - Other GPUs: off until an owner measures it (the attention kit's `k4=1` on Alchemist, the 140T, the B-series' Qwen4
+    fast mode).
+
 - **2026-12-05, `ARC_GDN_CONV_EPI=1`: the DeltaNet conv in the qkv GEMV's last step** (opt-in on every GPU; Phase 2
   item 5, slice 1). For one generated token, the GEMV that writes a DeltaNet layer's qkv rows also runs the short
   conv and its history update, so the separate `gdn_conv` launch goes away. Not where the activations take two passes

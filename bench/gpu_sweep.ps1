@@ -431,11 +431,14 @@ function Kind-Of($o) {
   if ($l -match 'integrated') { return "XeLP" }
   "unknown"
 }
-# The kind's candidates for the model's route (decode keys left out): XeLPG / XeLPGPlus (Meteor Lake, the 140T) none,
-# their shares and the GDN epi only
+# The kind's candidates for the model's route (decode keys left out): XeLPG (Meteor Lake) none, its shares and the GDN
+# epi only; XeLPGPlus (the 140T) k4 only. k4 (attn_q8 on DP4a with K's tile read as uint4, bit-identical) on every
+# attn_q8 route with 4 q heads a sub-group or more, the QSA form included (Qwen4 fast's on the B-series)
 function Kit-Cands([string]$kind, $p, [bool]$qsa) {
   $c = [System.Collections.Generic.List[string]]::new(); $h = $p.hpg; $v = $p.vals
-  if ($kind -notin 'Xe2HPG', 'Xe2LPG', 'Xe3LPG', 'XeHPG', 'XeHPC') { return $c.ToArray() }
+  if ($kind -notin 'Xe2HPG', 'Xe2LPG', 'Xe3LPG', 'XeHPG', 'XeHPC', 'XeLPGPlus') { return $c.ToArray() }
+  if ($p.route -eq 'attn_q8' -and $v.ContainsKey('k4') -and $v.hs -ge 4) { $c.Add("k4=" + (1 - $v.k4)) }
+  if ($kind -eq 'XeLPGPlus') { return $c.ToArray() }
   if ($p.route -eq 'attn_fa') {
     # (gq dividing 8, the default left out: with DPAS default 4 -> 1, 2, 8; without, default 2 -> 1, 4)
     $gs = if ($v.gq -eq 4) { @(1, 2, 8) } elseif ($v.gq -eq 2) { @(1, 4) } else { @(@(1, 2, 4, 8) | Where-Object { $_ -ne $v.gq }) }

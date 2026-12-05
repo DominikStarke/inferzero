@@ -33,6 +33,10 @@ namespace gemm {
 //  - ds_hpg / ds_len / ds_from: attn_dsplit from this many q heads a kv head (the 35B's 8: 64K 1.16 -> 0.94 ms a
 //    layer), its keys a split, and below that from position ds_from on discrete cards of the kind (Alchemist 16,384:
 //    skipzx-lab's A770 27B at 92K, attention 369.8 / 373.6 -> 307.9 ms, #45; DG1 kept it too, as before), -1 never
+//  - q8_k4: attn_q8 on DP4a with K's SLM tile read as uint4 (the plan's k4, bit-identical; Qwen routes only, 4 q heads
+//    a sub-group or more: with 3 the form spilled 416 bytes on the laptop): on for
+//    Xe-LPG (Meteor Lake, the 35B at 32K: attention 15.6 -> 14.9 s, prompt +1.5 %, 2026-12-06), off elsewhere until a
+//    card measures it (the SLM's banks differ by family)
 struct KindAttn {
   bool fx, q8x;
   int fa_gq, fa_gq_nodpas;
@@ -43,12 +47,15 @@ struct KindAttn {
   int ps_pns, ps_phg, ps_ptt, ps_tpw, ps_from;
   int dec_sg, dec_smax;
   int ds_hpg, ds_len, ds_from;
+  bool q8_k4;
 };
 // (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
-inline constexpr KindAttn kAttnDp4a{false, false, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384};
-inline constexpr KindAttn kAttnXeLPG{false, false, 4, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
-inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
-inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1};
+inline constexpr KindAttn kAttnDp4a{false, false, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
+inline constexpr KindAttn kAttnXeLPG{false, false, 4, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, true};
+// (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured)
+inline constexpr KindAttn kAttnXeLPGPlus{false, false, 4, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
+inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
+inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 
 struct KindEntry {
   Kind kind;
@@ -80,7 +87,7 @@ inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
       {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a},
       {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG},
-      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG},
+      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus},
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
       {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
       {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a},
