@@ -16,9 +16,40 @@
     const int a_in = act32_for(false);
     // (one token with the stacked weights: one GEMV, the outputs are views of qz_out_)
     cl_mem bigc = big_, zc = z_, gbc = gb_;
+    bool conv_done = false;  // (the conv ran in the qkv GEMV's epilogue: no gdn_conv launch below)
+    // (ARC_GDN_CONV_EPI=1, Phase 2 item 5: gdn_conv -DCONV_UPD in the epilogue of the one-token GEMV whose first C rows
+    //  are the qkv channels, the stacked gemm_qkvz or gemm_qkv, decode.cl -DGDN_CONV; the cases where gdn_conv
+    //  -DCONV_UPD runs below (fused gates, not a verification or batched pass), one GPU, the one-pass activations.
+    //  plan_gemv decides whether the GEMV's form takes it; run says whether it ran)
+    auto qkv_gemv = [&](const char* name, const GpuWeight& w, cl_mem out, int ldc) {
+      const bool arm = cur_T_ == 1 && gdn_conv_epi_on() && gdn_fuse_ && !spec_ && batch_.empty() && !tp_on() &&
+                       C % 128 == 0;
+      if (arm) {
+        if (!gdn_cnt_ || gdn_cnt_n_ < C / 128) {
+          const std::vector<int> z((size_t)C / 128, 0);
+          gdn_cnt_ = buf(z.size() * sizeof(int), z.data());
+          gdn_cnt_n_ = C / 128;
+        }
+        gdn_epi_ = {true, false, L.conv_state, L.conv_w, conv_out_, C, nk, eps};
+      }
+      linear(name, w, Mp, out, ldc, 0, false, a_in);
+      conv_done = gdn_epi_.ran;
+      gdn_epi_ = {};
+      // (the switch on, a token step that kept the separate gdn_conv: said once, with why)
+      if (gdn_conv_epi_on() && cur_T_ == 1 && !spec_ && !conv_done) {
+        static std::once_flag said;
+        const char* why = tp_on()           ? "a split model (each shard's channels: not yet)"
+                          : !gdn_fuse_      ? "ARC_GDN_FUSE=0"
+                          : !batch_.empty() ? nullptr  // (a batched step: its slots' states, every time; not said)
+                          : C % 128         ? "channels not in groups of 128"
+                          : "the GEMV's form (split-K, the two-pass activations in two launches, rows a sub-group or "
+                            "work-group that do not fit groups of 128, or a matrix in host memory)";
+        if (why) std::call_once(said, [&] { zlog::eprintf("inferzero: ARC_GDN_CONV_EPI: the separate gdn_conv kept: %s\n", why); });
+      }
+    };
     if (cur_T_ == 1 && L.qz.raw) {
       if (!hp.hc) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear("gemm_qkvz", L.qz, Mp, qz_out_, 0, 0, false, a_in);
+      qkv_gemv("gemm_qkvz", L.qz, qz_out_, 0);
       bigc = qz_out_;
       zc = qz_z_;
       if (L.qz_ab) gbc = qz_ab_;
@@ -29,7 +60,7 @@
         H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
         if (!hp.hc) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.qkv);
         npu = npu_qkv_start(L, T, Mp);  // (ARC_NPU=1: the NPU's share of attn_qkv, zero/npu/engine_npu.h)
-        if (!npu) linear("gemm_qkv", L.qkv, Mp, big_, C, 0, false, a_in);
+        if (!npu) qkv_gemv("gemm_qkv", L.qkv, big_, C);
         linear("gemm_z", L.z, Mp, z_, Di, 0, false, a_in);
       }
       gdn_ab_input(L, Mp, a_in);
@@ -46,7 +77,7 @@
     auto seq = [&](int r0, int Tq) {
       cl_mem bq = from(bigc, (size_t)r0 * C * 4), cq = from(conv_out_, (size_t)r0 * C * 4),
              gq = from(gbc, (size_t)r0 * 2 * nv * 4), oq = from(o_, (size_t)r0 * Di * 4);
-      {
+      if (!conv_done) {
         const bool upd1 = fuse && Tq == 1;
         const cl_kernel kc = upd1 ? k_gdn_conv1_ : k_gdn_conv_;
         set_args(kc, 0, bq, L.conv_state, L.conv_w, C, nk, Tq, eps, cq);

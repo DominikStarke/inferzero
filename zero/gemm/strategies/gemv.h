@@ -312,6 +312,23 @@ bool gemv_splitk(const GpuWeight& w, int& grows, int& split) const {
   return true;
 }
 
+// The DeltaNet conv in the stacked qkvz GEMV's epilogue (ARC_GDN_CONV_EPI=1, Phase 2 item 5; decode.cl -DGDN_CONV):
+// layer_gdn arms it around its gemm_qkvz call with the layer's buffers, plan_gemv takes it where the plain form runs,
+// mm_gemv launches it and sets ran, and layer_gdn then skips its gdn_conv launch. gdn_cnt_: a counter a group of 128
+// channels, back at 0 after every launch (the epilogue's last sub-group of a group resets it)
+struct GdnConvEpi {
+  bool armed = false, ran = false;
+  cl_mem state = nullptr, cw = nullptr, out = nullptr;
+  int C = 0, nqk = 0;
+  float eps = 0.0f;
+};
+GdnConvEpi gdn_epi_;
+cl_mem gdn_cnt_ = nullptr;
+int gdn_cnt_n_ = 0;
+static bool gdn_conv_epi_on() {
+  static const bool on = getenv("ARC_GDN_CONV_EPI") && atoi(getenv("ARC_GDN_CONV_EPI")) != 0;
+  return on;
+}
 // One token's GEMV: the rows per sub-group by type and height (gemv1_rows), split-K where ARC_GEMV_SPLITK takes the
 // matrix, the reads ahead and the register file. Chosen at the weight's first use and kept on it (per form: plain and
 // the two-pass -DQ2F), as mm_gemv did
@@ -337,6 +354,11 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
   g.rows = w.g1rows;
   g.srows = fz ? w.g1rows : w.g1srows;
   g.split = fz ? 1 : w.g1split;
+  // (the DeltaNet conv in the epilogue where layer_gdn armed it: one launch writing the final rows (no split-K; the
+  //  two-pass activations not at all: their fused -DQ2F form with the conv spilled 896 bytes a thread on Qwen4's
+  //  IQ4_XS, 2026-12-05), not the head or host pieces, and a sub-group's rows within one group of 128. mm_gemv checks
+  //  the work-group's rows at the launch)
+  g.gdn_conv = gdn_epi_.armed && !q2mm_ && !g.head && g.split == 1 && 128 % g.srows == 0 && !w.host;
   // (both read once: no string copied or switch read a call; before, they were read only when the kernel was built)
   static const bool grf256 = !gemv_grf_opt().empty();
   g.grf256 = grf256;
@@ -382,7 +404,7 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
   const int fz = g.fused ? 1 : 0;
   const bool vk = g.vk;
   const int grows = g.srows, split = g.split;
-  if (!w.g1k[fz]) {
+  if (!w.g1k[fz] || (g.gdn_conv && !w.g1kc)) {
     // (ARC_GV_PROBE=1 / 2: a measurement, not for use, the output is wrong. 1: gemv reads the weights and skips the
     //  decode (bandwidth of the access pattern); 2: it decodes the row's first superblocks again and again, no
     //  streaming (the decode's own speed). Compare the `gemm_gate / up / down` rows of --prof-gen. Every type on the
@@ -394,16 +416,18 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
     // (the output head's argmax in its own launch, -DHEAD_AMAX: engine_compact.h head_argmax)
     if (g.head && !fz) am_head_ = split == 1 && amax_wanted();
     const std::string am_def = g.head && !fz && am_head_ ? " -DHEAD_AMAX=" + std::to_string(amax_vocab()) : std::string();
-    w.g1k[fz] = kernel("decode", std::string(g.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
-                                     std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) + head_defs(g.head) + am_def +
-                                     probe_def + split_def + (g.fused ? " -DQ2F" + q2_defs_ : std::string()) +
-                                     gemv_pf_def(g.pf) + iq3t_def(w) + gv_sgn_def(),
-                       vk ? "gemv_v" : "gemv");
+    const std::string defs = std::string(g.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
+                             std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) + head_defs(g.head) + am_def +
+                             probe_def + split_def + (g.fused ? " -DQ2F" + q2_defs_ : std::string()) +
+                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_sgn_def();
+    if (!w.g1k[fz]) w.g1k[fz] = kernel("decode", defs, vk ? "gemv_v" : "gemv");
+    // (the same kernel with the DeltaNet conv in its epilogue: gdn_epi_, decode.cl -DGDN_CONV)
+    if (g.gdn_conv && !w.g1kc) w.g1kc = kernel("decode", defs + " -DGDN_CONV", vk ? "gemv_v" : "gemv");
   }
   int N = w.N, K = w.K, M = Mp;
   rd_bytes += raw_bytes(w);
   if (q2_fuse_ && a > 1) throw std::logic_error(std::string("fused two-pass GEMV with an epilogue: ") + name);
-  cl_kernel k = w.g1k[fz];
+  cl_kernel k = g.gdn_conv ? w.g1kc : w.g1k[fz];
   q2_fused_ = q2_fuse_;
   // (a matrix in host memory, plan_tight: the GEMV in pieces of whole rows, each reading at most ARC_HOST_GEMV_MB
   //  (default 4) of host memory, so no launch reads over PCIe for long. #99, an Arc A380's 4B at a 131K context,
@@ -432,15 +456,29 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
     if (g.head && !fz) amax_done();
     return;
   }
-  set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a);
-  if (g.head && !fz) amax_args(k);
   // (gemv_v stages its tables with the first 64 items of a work-group: it keeps 256)
   const size_t sgs = (size_t)(N + grows - 1) / grows * split, l1 = vk || split > 1 ? 256 : gemv_wg(sgs);  // (S sub-groups of a row group in one work-group)
   size_t g1 = (sgs * 16 + l1 - 1) / l1 * l1;
+  // (the conv in the epilogue needs a work-group's rows to be whole groups of 128 or to divide 128, decode.cl GDN_EPI;
+  //  else the plain kernel, and layer_gdn runs the separate gdn_conv)
+  const int wg_rows = (int)(l1 / 16) * grows;
+  const bool gconv = g.gdn_conv && (wg_rows % 128 == 0 || 128 % wg_rows == 0);
+  if (g.gdn_conv && !gconv) k = w.g1k[fz];
+  set_args(k, 0, w.raw, N, K, tabs_, aq_, asc_, absum_, M, C, c_off, a);
+  if (g.head && !fz) amax_args(k);
+  uint64_t conv_bytes = 0;
+  if (gconv) {  // (after gemv's 11 arguments: no -DGU2 or -DHEAD_AMAX with it, decode.cl GDN_ARG)
+    const GdnConvEpi& e = gdn_epi_;
+    set_args(k, 11, e.state, e.cw, e.C, e.nqk, e.eps, e.out, gdn_cnt_);
+    gdn_epi_.ran = true;
+    gdn_epi_.armed = false;  // (one launch takes it: a later pass of the same call never runs the conv again)
+    // (--prof's bytes: gdn_conv's own, the history read and written, the taps, the qkv row read and the conv row written)
+    conv_bytes = (uint64_t)e.C * (3 * 4 * 2 + 16 + 4 + 4);
+  }
   // (ARC_PROF_GVTYPE=1, profiling: each one-token GEMV's row of --prof-gen split by weight type, "gemm_gate Q4_K")
   static const bool by_type = getenv("ARC_PROF_GVTYPE") && atoi(getenv("ARC_PROF_GVTYPE")) != 0;
   // (the two-pass GEMV, -DQ2F: the same weights once, both passes' activations and outputs)
-  launch_bytes(gemv_bytes(raw_bytes(w), K, N, fz ? 2 : 1, a));
+  launch_bytes(gemv_bytes(raw_bytes(w), K, N, fz ? 2 : 1, a) + conv_bytes);
   if (by_type && profile) {
     const std::string nm = std::string(name) + " " + ggml_type_name(w.type);
     run(nm.c_str(), k, 1, &g1, &l1);

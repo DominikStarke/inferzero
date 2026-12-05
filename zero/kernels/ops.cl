@@ -500,6 +500,47 @@ __kernel void wh_gelu_quant(__global const float* ff, int F, __global const half
 #else
 #define CSTATE_T __global const float*
 #endif
+// ---- gdn_conv_tok begin (the text up to "gdn_conv_tok end" is also put in front of decode.cl for the one-token GEMV
+// whose epilogue runs the conv, -DGDN_CONV: zero/engine_setup.h kernel(); one copy of the arithmetic for both)
+// One token of a 128-channel group for this lane's 8 channels (c0 = group * 128 + lane * 8; a sub-group of 16): the
+// conv of the history h0, h1, h2 (oldest first) and x with the taps cwp, SiLU, then for a q / k group the l2-norm over
+// the group (and q's scale). gdn_conv's loop body; the same products and sums in the same order.
+inline float8 gdn_conv_tok(const float8 h0, const float8 h1, const float8 h2, const float8 x, __global const float* cwp,
+                           const bool qk, const float qscale, const float eps) {
+  float8 acc;
+#define GDN_TAP(s, i)                                                     \
+  {                                                                       \
+    const float4 wi = vload4(i, cwp);                                     \
+    acc.s = wi.x * h0.s + wi.y * h1.s + wi.z * h2.s + wi.w * x.s;         \
+  }
+  GDN_TAP(s0, 0); GDN_TAP(s1, 1); GDN_TAP(s2, 2); GDN_TAP(s3, 3);
+  GDN_TAP(s4, 4); GDN_TAP(s5, 5); GDN_TAP(s6, 6); GDN_TAP(s7, 7);
+#undef GDN_TAP
+  float8 v = acc / (1.0f + exp(-acc));
+  if (qk) {
+    const float ss = sub_group_reduce_add(dot(v.lo, v.lo) + dot(v.hi, v.hi));
+    v *= rsqrt(ss + eps) * qscale;
+  }
+  return v;
+}
+// One token's conv of group hg with the state's update, as gdn_conv -DCONV_UPD with M_valid = 1: qkv is the token's
+// row (the GEMV's output, written by other work-groups of the same launch: read through volatile, after the caller's
+// acquire), out its conv row, cstate the 3 history rows, which get the new history
+inline void gdn_conv_head1(__global const float* qkv, __global float* cstate, __global const float* cw, const int C,
+                           const int nqk, const float eps, __global float* out, const int hg, const int lane) {
+  const int c0 = hg * 128 + lane * 8;
+  __global const float* cwp = cw + (size_t)c0 * 4;
+  const float8 h0 = vload8(0, cstate + c0), h1 = vload8(0, cstate + (size_t)C + c0), h2 = vload8(0, cstate + (size_t)2 * C + c0);
+  __global volatile const float* xp = (__global volatile const float*)qkv + c0;
+  const float8 x = (float8)(xp[0], xp[1], xp[2], xp[3], xp[4], xp[5], xp[6], xp[7]);
+  const bool qk = hg < 2 * nqk;
+  const float qscale = hg < nqk ? rsqrt(128.0f) : 1.0f;
+  vstore8(gdn_conv_tok(h0, h1, h2, x, cwp, qk, qscale, eps), 0, out + c0);
+  vstore8(h1, 0, cstate + c0);
+  vstore8(h2, 0, cstate + (size_t)C + c0);
+  vstore8(x, 0, cstate + (size_t)2 * C + c0);
+}
+// ---- gdn_conv_tok end
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global const float* cw, int C,
                        int nqk, int M_valid, float eps, __global float* out) {
@@ -529,21 +570,7 @@ __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global cons
     const int m = m0 + j;
     if (m >= M_valid) break;
     const float8 x = xs[j];
-    float8 acc;
-#define GDN_TAP(s, i)                                                     \
-  {                                                                       \
-    const float4 wi = vload4(i, cwp);                                     \
-    acc.s = wi.x * h[0].s + wi.y * h[1].s + wi.z * h[2].s + wi.w * x.s;   \
-  }
-    GDN_TAP(s0, 0); GDN_TAP(s1, 1); GDN_TAP(s2, 2); GDN_TAP(s3, 3);
-    GDN_TAP(s4, 4); GDN_TAP(s5, 5); GDN_TAP(s6, 6); GDN_TAP(s7, 7);
-#undef GDN_TAP
-    float8 v = acc / (1.0f + exp(-acc));
-    if (qk) {
-      const float ss = sub_group_reduce_add(dot(v.lo, v.lo) + dot(v.hi, v.hi));
-      v *= rsqrt(ss + eps) * qscale;
-    }
-    vstore8(v, 0, out + (size_t)m * C + c0);
+    vstore8(gdn_conv_tok(h[0], h[1], h[2], x, cwp, qk, qscale, eps), 0, out + (size_t)m * C + c0);
     h[0] = h[1];
     h[1] = h[2];
     h[2] = x;
