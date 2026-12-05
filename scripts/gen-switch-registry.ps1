@@ -121,6 +121,7 @@ $overrides = @{
   FN_KV16 = $hid; QSA_TOPK = $hid; XSPLIT_TP = $hid; XLIST_SYNC = $hid; LOGITS_FULL = $hid; QSA_ALWAYS = $hid
   XMX_TRY = $hid; X16_TRY = $hid; XMX_SPEED = $hid; TP_F16_LIMIT = $hid; GPU_FAULT_TEST = $hid
   FIT_PARTS = $hid; SLOT_BYTES = $hid; MEDIA_PASSES = $hid
+  REPLAY_PROBE = $hid; REPLAY_EV = $hid  # (replay's measuring switches, Phase 2 item 4, 2026-12-05)
   DIST_KEEP = "stays hidden: packaging"
   # (the failsafes, ZE_KPROPS the spill gate's source, docs/spills.md)
   SELF_CHECK = "stays: the failsafe"; H8_E2E = "stays: the failsafe"; PACK_CHECK = "stays: the failsafe"

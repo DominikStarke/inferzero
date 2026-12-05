@@ -298,7 +298,9 @@ ARC_QWEN_DSPLIT	attention	yes	kind	catalog + tuner
 ARC_QWEN_DSPLIT_FROM	attention	yes	kind	catalog + tuner
 ARC_QWEN_PS	attention	yes	docs	retire
 ARC_REPLAY	command submission	no	kind	registry row
+ARC_REPLAY_EV	command submission	no	kind	stays hidden: test / log / profile
 ARC_REPLAY_FORCE	tests	no	kind	stays hidden: test / log / profile
+ARC_REPLAY_PROBE	command submission	no	kind	stays hidden: test / log / profile
 ARC_REPLAY_WHY	logs, profiles and the KL tools	no	kind	stays hidden: test / log / profile
 ARC_RG_IMUL	the prompt GEMMs	yes	docs	retire
 ARC_SELF_CHECK	tests	no	docs	stays: the failsafe

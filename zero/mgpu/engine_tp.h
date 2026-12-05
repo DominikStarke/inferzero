@@ -1154,6 +1154,7 @@ class TpEngine {
           // (short of host memory: a throw, which the server turns into a load on one GPU, not the process's end)
           zrt::oom_throws = true;
           try {
+            const std::lock_guard<std::mutex> lk(zrt::D().stage_mu);
             zrt::staging((size_t)e.max_chunk * std::max(e.hp.hce(), e.hp.n_embd) * 4);
           } catch (...) {
             zrt::oom_throws = false;
