@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-05, `ARC_GDN_CONV_EPI=1`: the DeltaNet conv in the qkv GEMV's last step** (opt-in on every GPU; Phase 2
+  item 5, slice 1). For one generated token, the GEMV that writes a DeltaNet layer's qkv rows also runs the short
+  conv and its history update, so the separate `gdn_conv` launch goes away. Not where the activations take two passes
+  (Qwen4 / Flash Next's precise mode: that kernel spilled 896 bytes a thread with the conv), not on split models, not
+  for drafts or batches.
+  - Accuracy, the laptop (125H): bit for bit. Golden runs: off 12/12 against main (the conv's code is now a function
+    `gdn_conv` and the GEMV share); on 20/20 (Qwen3.5 4B / 9B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B; base,
+    short, MTP, slots); `ARC_BATCH=64` 2/2; split over 2 and 3 GPUs (`ARC_TP_SIM`) the same as off; Qwen4's fast mode
+    2/2; a cold expert cache (`ARC_XCACHE_GB=4` / `3`, `ARC_XWARM=0`) 4/4. Spills 0 in every form it runs.
+  - Launches a token, off -> on: 4B / 9B 426 -> 402, 27B 837 -> 789, 35B-A3B 632 -> 602, Qwen4 fast 902 -> 862.
+  - Generation, 256 tokens after a 4,096-token prompt, off / on / on / off (tok/s): 35B-A3B 21.17 / 21.06 / 20.98 /
+    21.72 (1.5-3 % slower); 27B 5.35 / 4.91 / 4.86 / 4.94 (noisy, not faster); Qwen4 fast 12.61 (the first, cold run)
+    / 13.68 / 13.67 / 13.62 (equal).
+  - Why the laptop does not gain (35B-A3B, `--prof-gen`, 64 tokens after the 4K prompt): `gemm_qkvz` 707.9 -> 812.7 ms
+    and 73.0 -> 64.6 GB/s, minus `gdn_conv`'s 32.8 ms: net about +72 ms per 64 tokens. The conv at the end of a GEMV
+    that waits on memory keeps its threads longer than the separate launch costs; the launches saved are ~0.1 ms of
+    host time a token.
+  - Next: an A B B A on the B-series (the B70's 35B runs ~600 kernels in ~10 ms a step, where launches limit). Slices
+    2-4 (more work moved into the GEMVs) wait for that verdict.
+
 - **2026-12-05, replay removed** (`zero/replay.h` deleted, its hooks in `zero/clrt.h` and `zero/engine.h`; the user:
   "can you do housekeeping by deleting these slow replay"). Removed, no speed change: off by default everywhere since
   2026.12.05.03, so the default path is the same code.

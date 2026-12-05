@@ -2,6 +2,12 @@
 
 ## 2026-12-04 (unreleased)
 
+- **New opt-in switch `ARC_GDN_CONV_EPI=1`: the DeltaNet conv in the qkv GEMV.** For each generated token, the GEMV
+  that writes a DeltaNet layer's qkv rows also runs the layer's short conv, so one launch a layer goes away (the 27B:
+  837 -> 789 a token). The output is the same bit for bit. It is off by default on every GPU: on the laptop's iGPU
+  it is not faster (the 35B-A3B 1.5-3 % slower), and B-series owners are asked to measure it. It does not run in
+  Qwen4 / Flash Next's precise mode, on models split over several GPUs, or for drafts and batches.
+
 - **Replay removed.** The engine no longer records generation steps into mutable command lists and replays them
   (`zero/replay.h` and its hooks are gone). It measured slower than the immediate list wherever users measured it,
   and it was off by default on every GPU since 2026.12.05.03, so nothing changes for anyone who did not set it.

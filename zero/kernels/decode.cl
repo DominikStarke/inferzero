@@ -1152,6 +1152,64 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #define GU2_ARG
 #define GU2_SWITCH(r0)
 #endif
+// -DGDN_CONV (gemv, gemv_v; one token, a DeltaNet layer's qkv or stacked qkvz GEMV: Phase 2 item 5,
+// docs/design-shared-gemm.md 3.6): gdn_conv -DCONV_UPD in the epilogue, one launch fewer a layer. Rows [0, gC) of the
+// output are the qkv channels, in groups of 128 (a head) from row 0; a sub-group's rows start at a multiple of GROWS and
+// GROWS divides 128 (checked here and by the engine's plan_gemv, which otherwise keeps the separate gdn_conv), so a
+// sub-group's rows lie in one group, never two; rows from gC on (z, alpha / beta) take no part. After its rows are
+// stored, a work-group meets at a barrier (its own sub-groups only). If its rows are whole groups, its sub-groups run
+// those groups' convs. Otherwise its rows divide 128: it adds them to its group's counter (a device-scope release
+// before, as ops_flashnext.cl hc_up1 HC_UPQ), and the work-group whose add completes the 128 runs the group's conv and
+// state update after an acquire, then sets the counter back to 0. Either way the conv is gdn_conv's arithmetic (ops.cl
+// gdn_conv_tok, put in front of this file). No work-group waits for another: one that is not last just ends. The reset
+// is for the next launch: every add of this launch's group came before the last one's, and the engine's launches run in
+// order on its command list (the immediate list, or ARC_BATCH's batched lists, each executed in order), so the next
+// GEMV with this epilogue starts from 0 with no host write. The conv's values are gdn_conv's bit for bit: the same
+// inputs, the same function
+#ifdef GDN_CONV
+#if defined(SPLITK) || defined(GU2) || defined(HEAD_AMAX) || defined(SOFTCAP)
+#error "GDN_CONV: the plain one-token GEMV only (or its two-pass form, -DQ2F: the conv reads the stored sum)"
+#endif
+#if 128 % GROWS
+#error "GDN_CONV: a sub-group's rows must lie in one group of 128"
+#endif
+#define GDN_ARG , __global float* gstate, __global const float* gcw, int gC, int gnqk, float geps, __global float* gout, \
+                __global int* gcnt
+// (a work-group's rows: its sub-groups' GROWS rows each, from wr0. Either they are whole groups (rw a multiple of 128):
+//  after a barrier its own sub-groups run those groups' convs, no counter; or they divide 128: one count a work-group,
+//  and the work-group that completes the group runs it. The engine launches the form only where one of the two holds
+//  (mm_gemv, from the work-group size), else the separate gdn_conv. The barrier is the work-group's own, not a wait
+//  for other work-groups. OpenCL C allows __local variables only in a kernel's outermost scope: the macro is used
+//  there, so gdn_last is declared before the block)
+#define GDN_EPI                                                                                         \
+  __local int gdn_last;                                                                                 \
+  {                                                                                                     \
+    barrier(CLK_GLOBAL_MEM_FENCE | CLK_LOCAL_MEM_FENCE);                                                \
+    const int rw = get_num_sub_groups() * GROWS, wr0 = (int)get_group_id(0) * rw;                      \
+    if (rw % 128 == 0) {                                                                                \
+      const int hg = wr0 / 128 + (int)get_sub_group_id();                                               \
+      if ((int)get_sub_group_id() < rw / 128 && hg * 128 < gC)                                          \
+        gdn_conv_head1(C + c_off, gstate, gcw, gC, gnqk, geps, gout, hg, lane);                         \
+    } else {                                                                                            \
+      if (get_local_id(0) == 0) {                                                                       \
+        gdn_last = 0;                                                                                   \
+        if (wr0 < gC) {                                                                                 \
+          atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release, memory_scope_device);      \
+          gdn_last = atomic_add(&gcnt[wr0 / 128], rw) == 128 - rw;                                      \
+        }                                                                                               \
+      }                                                                                                 \
+      barrier(CLK_LOCAL_MEM_FENCE);                                                                     \
+      if (gdn_last && get_sub_group_id() == 0) {                                                        \
+        atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);        \
+        gdn_conv_head1(C + c_off, gstate, gcw, gC, gnqk, geps, gout, wr0 / 128, lane);                  \
+        if (lane == 0) gcnt[wr0 / 128] = 0;                                                             \
+      }                                                                                                 \
+    }                                                                                                   \
+  }
+#else
+#define GDN_ARG
+#define GDN_EPI
+#endif
 #define WIN_U (2 * BBP / 4)          // uints per two-superblock window
 #define WIN_CALLS ((WIN_U + 15) / 16)
 // -DGEMV_DB (ARC_GEMV_DB=1, zero/xe2/engine_xe2.h; 2026-11-15, the loads kept in flight across the decode): the window
@@ -1184,7 +1242,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                    __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
-                   int accumulate GU2_ARG HEAD_AMAX_ARG) {
+                   int accumulate GU2_ARG HEAD_AMAX_ARG GDN_ARG) {
   __local uint win_all[16][WIN_CALLS * 16];
   // (win_all holds 16 sub-groups' windows: the launches use work-groups of 256 or 64. A larger group would share
   //  windows, a silent race: it returns instead. Audit 2026-11-12 #7; uniform over the group, before any barrier)
@@ -1456,6 +1514,7 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 #endif
   }
   AMAX_END
+  GDN_EPI
 #if defined(SPLITK) && !defined(Q2F)
   __local float part[16][GROWS];
   const int sg = get_sub_group_id() & 15;
@@ -1877,7 +1936,7 @@ __kernel void decode_w8_vb(__global const uchar* raw, int N, int K, __global con
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                      __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
-                     int accumulate GU2_ARG HEAD_AMAX_ARG) {
+                     int accumulate GU2_ARG HEAD_AMAX_ARG GDN_ARG) {
   __local uint kt[VB_TABLES];
   vb_tables(kt, tabs);
   const int lane = get_sub_group_local_id();
@@ -1971,6 +2030,7 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
 #endif
   }
   AMAX_END
+  GDN_EPI
 #if defined(SPLITK) && !defined(Q2F)
   __local float part[16][GROWS];
   const int sg = get_sub_group_id() & 15;

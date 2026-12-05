@@ -469,6 +469,19 @@
     }
   }
 
+  // ops.cl's gdn_conv_tok block, from its begin line to its end line: the DeltaNet conv's code, put in front of
+  // decode.cl for the one-token GEMV with the conv in its epilogue (-DGDN_CONV)
+  const std::string& gdn_conv_src() {
+    if (gdn_conv_src_.empty()) {
+      const std::string& o = ops_.for_kernel("gdn_conv");
+      const size_t a = o.find("// ---- gdn_conv_tok begin"), b = o.find("// ---- gdn_conv_tok end");
+      if (a == std::string::npos || b == std::string::npos || b < a)
+        throw std::runtime_error("ops.cl: the gdn_conv_tok block's begin / end lines were not found");
+      gdn_conv_src_ = o.substr(a, b - a);
+    }
+    return gdn_conv_src_;
+  }
+  std::string gdn_conv_src_;
   cl_kernel kernel(const std::string& which, const std::string& defs, const char* name) {
     const std::string key = which + defs + "|" + name;
     auto it = kcache_.find(key);
@@ -521,7 +534,11 @@
       rot_src_ = read_file(opt.kernel_dir + "/rot.cl");
       if (rot_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/rot.cl");
     }
-    auto p = cl_.build(rot ? rot_src_ + "\n" + src : src,"-cl-std=CL3.0 -cl-mad-enable " + defs + (which == "ops" || which == "attnx" ? q2_defs_ : std::string()) +
+    // (the one-token GEMV with the DeltaNet conv in its epilogue, decode.cl -DGDN_CONV: ops.cl's gdn_conv_tok block in
+    //  front, so the conv is gdn_conv's own code, one copy for both)
+    const bool gconv = which == "decode" && defs.find("-DGDN_CONV") != std::string::npos;
+    auto p = cl_.build(rot ? rot_src_ + "\n" + src : gconv ? gdn_conv_src() + "\n" + src : src,
+                       "-cl-std=CL3.0 -cl-mad-enable " + defs + (which == "ops" || which == "attnx" ? q2_defs_ : std::string()) +
                             (cl_.sg8 ? "" : " -DNO_SG8"));
     progs_.push_back(p);
     return kcache_[key] = cl_.kernel(p, name);
