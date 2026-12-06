@@ -543,9 +543,12 @@
       xpredict_token(L);
       if (!xp_engaged_) return;
     }
-    const int nx = L.il + 1;
-    if (nx < 0 || nx >= (int)layers_.size()) return;
-    const Layer& N = layers_[nx];
+    // (layers_ holds this engine's layers from 0, each with its model layer il: under --split layer a stage's
+    //  [pp_begin, pp_end). The next layer is predicted only if this stage holds it: a stage's last layer predicts
+    //  nothing, the next stage's cache being another engine's)
+    const int nx = L.il + 1, ni = layers_.empty() ? -1 : nx - layers_.front().il;
+    if (ni < 0 || ni >= (int)layers_.size() || layers_[ni].il != nx) return;
+    const Layer& N = layers_[ni];
     const int NR = hp.router_rows(), h = nx % 2;
     if (!xpred_[h]) xpred_[h] = buf((size_t)NR * 4);
     if (N.router_bf16) {
@@ -604,7 +607,7 @@
     std::vector<uint8_t> rank(NE, 0);  // (1: in the top 8, 2: in the top 16 only)
     for (int i = 0; i < k16; ++i) rank[ord[i]] = i < 8 ? 1 : 2;
     ++xp_layers_;
-    if (xp_l_.size() < layers_.size()) xp_l_.resize(layers_.size());
+    if ((int)xp_l_.size() <= L.il) xp_l_.resize(L.il + 1);  // (by model layer: a --split layer stage's start past 0)
     XpLayer& pl = xp_l_[L.il];
     ++pl.n;
     std::vector<uint8_t> chosen(NE, 0);
