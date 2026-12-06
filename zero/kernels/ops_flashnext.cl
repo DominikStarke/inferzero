@@ -177,6 +177,19 @@ __kernel void hc_gate_mean_quant(__global const float* xn, __global const float*
 // work-group. lo_in: the inputs are silu(lo / HC) of the low-rank values (k < LR of rows of stride ld_in, zero up to
 // K), else x rows of stride ld_in. grid (256 * ceil(N / 256), ceil(M / HCF_TM)), local (256, 1).
 #ifndef HCF_TM
+// -DHC_Q8S (2026-12-07, Qwen4's up projections, Q6_K in its file): 320 bytes a superblock, 16 f32 scales (one per 16
+// values: the Q6_K sub-block's d x sc) then the 256 int8 values (q - 32) in order. s x q is the file's value exactly,
+// so with each product taken as (s x q) x x the sums are the f32 rows' bit for bit, at 0.31 of their bytes. The Q8_0
+// form otherwise: 8 f16 scales (one per 32 values), then the values, 272 bytes
+#ifdef HC_Q8S
+#define HC_SBB 320
+#define HC_SBQ 64
+#define HC_SBD(p, l) (((__global const float*)(p))[l])
+#else
+#define HC_SBB 272
+#define HC_SBQ 16
+#define HC_SBD(p, l) vload_half((l) / 2, (__global const half*)(p))
+#endif
 // -DHC_BF16 (Flash Next): the mixer rows as the file's BF16 values, exact, in their natural order (256 per
 // superblock, lane l the 16 values 16 l ..): the same lane / input pairing as q8sb_dot, no scale
 inline float bf16_at(uint w, int odd) { return as_float(odd ? (w & 0xFFFF0000u) : (w << 16)); }
@@ -264,7 +277,7 @@ __kernel void hc_gemm_f32(__global const float* x, int ld_in, int K, int lo_in, 
 #elif defined(HC_BF16)
         p[c] = (__global const uint*)((__global const ushort*)wq + ((size_t)n * nsb + sb) * 256);
 #else
-        p[c] = wq + ((size_t)n * nsb + sb) * 272;
+        p[c] = wq + ((size_t)n * nsb + sb) * HC_SBB;
 #endif
       }
       for (int l = 0; l < 16; ++l) {
@@ -291,8 +304,8 @@ __kernel void hc_gemm_f32(__global const float* x, int ld_in, int K, int lo_in, 
         uint w4[HCF_NB][4];
 #pragma unroll
         for (int c = 0; c < HCF_NB; ++c) {
-          d[c] = vload_half(l / 2, (__global const half*)p[c]);
-          const uint4 q = vload4(0, (__global const uint*)(p[c] + 16 + 16 * l));
+          d[c] = HC_SBD(p[c], l);
+          const uint4 q = vload4(0, (__global const uint*)(p[c] + HC_SBQ + 16 * l));
           w4[c][0] = q.x, w4[c][1] = q.y, w4[c][2] = q.z, w4[c][3] = q.w;
         }
 #endif
@@ -711,6 +724,19 @@ inline float q8sb_dot_v(__global const uchar* p, __local const float* x, int nv)
   for (int j = 0; j < 16; ++j) acc += (float)(char)((w[j / 4] >> (8 * (j % 4))) & 0xFF) * x[16 * j + lane];
   return d * acc;
 }
+// -DHC_Q8S's superblock (HC_SBB above): lane l's scale and its 16 values, each product (s x q) x x in the f32 form's
+// order (f32sb_dot), so bit for bit the f32 rows' sum; nv as q8sb_dot_v (nv >= 256: every lane)
+inline float q8ssb_dot_v(__global const uchar* p, __local const float* x, int nv) {
+  const int lane = get_sub_group_local_id();
+  const bool on = 16 * lane < nv;
+  const float s = on ? ((__global const float*)p)[lane] : 0.0f;
+  const uint4 q = on ? vload4(0, (__global const uint*)(p + 64 + 16 * lane)) : (uint4)0;
+  const uint w[4] = {q.x, q.y, q.z, q.w};
+  float acc = 0.0f;
+#pragma unroll
+  for (int j = 0; j < 16; ++j) acc += (s * (float)(char)((w[j / 4] >> (8 * (j % 4))) & 0xFF)) * x[16 * j + lane];
+  return acc;
+}
 // Partial sums of lo[n] = W_down[n] . xn over K slice ks (HCK / KS values; n < N: the low-rank and the inject rows),
 // xn = per-stream RMS norm of res row r0 times w; part [KS][N]; the streams' 1 / rms to rinv. grid (256 * ceil(N / 16),
 // KS), local (256, 1): a sub-group per (row, slice), so enough threads run (one row per sub-group over all of K: 21
@@ -758,6 +784,8 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
       acc[r] += f32sb_dot((__global const float*)wd + ((size_t)n * nsb + s0 + sb) * 256, xs[r] + sb * 256, 256);
 #elif defined(HC_BF16)
       acc[r] += bf16sb_dot((__global const ushort*)wd + ((size_t)n * nsb + s0 + sb) * 256, xs[r] + sb * 256);
+#elif defined(HC_Q8S)
+      acc[r] += q8ssb_dot_v(wd + ((size_t)n * nsb + s0 + sb) * 320, xs[r] + sb * 256, 256);
 #else
       acc[r] += q8sb_dot(wd + ((size_t)n * nsb + s0 + sb) * 272, xs[r] + sb * 256);
 #endif
@@ -818,6 +846,8 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
         acc[r] += f32sb_dot((__global const float*)wu + ((size_t)n * nsb + sb) * 256, xs[r] + sb * 256, LR - sb * 256);
 #elif defined(HC_BF16)
         acc[r] += bf16sb_dot_v((__global const ushort*)wu + ((size_t)n * nsb + sb) * 256, xs[r] + sb * 256, LR - sb * 256);
+#elif defined(HC_Q8S)
+        acc[r] += q8ssb_dot_v(wu + ((size_t)n * nsb + sb) * 320, xs[r] + sb * 256, LR - sb * 256);
 #else
         acc[r] += q8sb_dot_v(wu + ((size_t)n * nsb + sb) * 272, xs[r] + sb * 256, LR - sb * 256);
 #endif

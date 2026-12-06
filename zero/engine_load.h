@@ -774,19 +774,63 @@
   // all of it rounding order: docs/before-after.md 2026-12-07). Qwen4 had them as
   // f32, ~8.5 MB a mixer, 81 a token: 33-35 % of its generation's GPU time on the laptop. Else f32 as before.
   // ARC_HC_Q8EXACT=0: f32 as before.
-  GpuWeight hc_mixer_weight(const std::vector<float>& v, int N, int K) {
-    static const bool q8x = !getenv("ARC_HC_Q8EXACT") || atoi(getenv("ARC_HC_Q8EXACT")) != 0;
-    if (q8x && !hc_bf16_exact(v)) {
+  // Q6_K rows (Qwen4's up projections) as -DHC_Q8S (ops_flashnext.cl): each 16 values' scale d x sc as f32, the values
+  // q - 32 as int8; s x q is the file's value exactly, checked here against v value by value (src: the file's tensor
+  // whose rows give v, K its row length). Its kernels take each product as (s x q) x x, the f32 rows' sums bit for bit
+  // at 320 bytes a superblock against 1,024 (2026-12-07; ARC_HC_Q8EXACT=0: f32 as before)
+  bool hc_q8s_rows(const std::vector<float>& v, int N, int K, const GgufTensor* src, std::vector<uint8_t>& out) const {
+    if (!src || src->type != GGML_Q6_K || K % 256 || (size_t)N * K != v.size()) return false;
+    const int nsb = K / 256, sbb = gguf_sb_bytes(GGML_Q6_K);
+    out.assign((size_t)N * nsb * 320, 0);
+    DecodedSB o;
+    for (int n = 0; n < N; ++n)
+      for (int s = 0; s < nsb; ++s) {
+        decode_sb(GGML_Q6_K, src->data + ((size_t)n * nsb + s) * sbb, o);
+        uint8_t* d = out.data() + ((size_t)n * nsb + s) * 320;
+        const float* ref = v.data() + (size_t)n * K + (size_t)s * 256;
+        for (int g = 0; g < 16; ++g) {
+          const float sc = o.d * o.sc6[g];
+          memcpy(d + 4 * g, &sc, 4);
+          for (int i = 0; i < 16; ++i) {
+            const int e = 16 * g + i, q = o.q[e] - 32;
+            const float back = sc * (float)q;
+            if (memcmp(&back, &ref[e], 4) != 0) return false;
+            d[64 + e] = (uint8_t)(int8_t)q;
+          }
+        }
+      }
+    return true;
+  }
+  // (a whole matrix falls back to f32 if one value does not come back: the load's log line says how many did)
+  int hc_rows_n_[4] = {0, 0, 0, 0};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32)
+  GpuWeight hc_mixer_weight(const std::vector<float>& v, int N, int K, const GgufTensor* src = nullptr) {
+    const bool exact16 = hc_bf16_exact(v);
+    if (hc_q8exact_env() && !exact16) {
       const auto q8 = quantize_rows_q8_0(v.data(), N, K);
       std::vector<float> back(v.size());
       dequant_row(GGML_Q8_0, q8.data(), (int64_t)v.size(), back.data());
-      if (memcmp(back.data(), v.data(), v.size() * sizeof(float)) == 0)
+      if (memcmp(back.data(), v.data(), v.size() * sizeof(float)) == 0) {
+        ++hc_rows_n_[0];
         return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, K);
+      }
+      std::vector<uint8_t> q8s;
+      if (hc_q8s_rows(v, N, K, src, q8s)) {
+        ++hc_rows_n_[1];
+        GpuWeight w;
+        w.type = kHcQ8S;
+        w.N = N;
+        w.K = K;
+        w.raw = buf(q8s.size() + kRawSlack, nullptr);
+        if (w.raw) CL_CHECK(clEnqueueWriteBuffer(cl_.queue, w.raw, CL_TRUE, 0, q8s.size(), q8s.data(), 0, nullptr, nullptr));
+        return w;
+      }
     }
+    ++hc_rows_n_[exact16 ? 2 : 3];
     return hc_exact_weight(v, N, K);
   }
-  static std::string hc_weight_defs(const GpuWeight& w) {
-    return w.type == GGML_F32 ? " -DHC_F32" : w.type == GGML_BF16 ? " -DHC_BF16" : "";
+  static std::string hc_weight_defs(const GpuWeight& w) { return hc_wdefs((int)w.type); }
+  static std::string hc_wdefs(int type) {
+    return type == GGML_F32 ? " -DHC_F32" : type == GGML_BF16 ? " -DHC_BF16" : type == (int)kHcQ8S ? " -DHC_Q8S" : "";
   }
   // rows of f32 values that came from BF16 (exact) stored back as BF16, for the -DHC_BF16 kernels
   GpuWeight bf16_weight(const std::vector<float>& v, int N, int K) {
@@ -823,7 +867,7 @@
     std::vector<float> a((size_t)N * K), v((size_t)N * KP, 0.0f);
     dequant_row(t.type, t.data, (int64_t)N * K, a.data());
     for (int n = 0; n < N; ++n) memcpy(&v[(size_t)n * KP], &a[(size_t)n * K], (size_t)K * 4);
-    if (hc_bf16()) return hc_mixer_weight(v, N, KP);
+    if (hc_bf16()) return hc_mixer_weight(v, N, KP, K == KP ? &t : nullptr);  // (Q6_K rows unpadded: -DHC_Q8S)
     auto q8 = quantize_rows_q8_0(v.data(), N, KP);
     return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, KP);
   }

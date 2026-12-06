@@ -80,6 +80,35 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, Qwen4-35B-A3B: the mixers' up projections as -DHC_Q8S, not f32** (`hc_q8s_rows` in
+  `zero/engine_load.h`, `q8ssb_dot_v` and `HC_SBB` / `HC_SBQ` / `HC_SBD` in `zero/kernels/ops_flashnext.cl`; the type
+  tag `kHcQ8S` in `zero/engine.h`). The entry below kept the down projections as Q8_0 but not the up projections:
+  `blk.N.hc_*_up.weight` are Q6_K [256, 8192] in the file, and their values are not exact in Q8_0 (two Q6_K sub-block
+  scales in a 32-value block). The new load line showed it: 82 matrices as Q8_0, 80 as f32. So `hc_up1` still read f32
+  rows, and the entry below's hc_bench row "Q8_0 (after)" held only for `hc_down1`.
+  - The form: 320 bytes a 256-value superblock: 16 f32 scales (the Q6_K sub-block's d x sc, exact: an f16 times an
+    int8), then the 256 values q - 32 as int8. s x q is the file's value exactly (24 bits at most); the loader checks
+    every value against the f32 rows (`decode_sb`, compared byte for byte) and keeps f32 for the whole matrix if one
+    differs. Lane l of `hc_down1` / `hc_up1` takes the 16 values of one scale; `hc_gemm_f32` reads the scale per 16
+    values. Each product is taken as (s x q) x x in the f32 form's order: the sums are the f32 rows' bit for bit.
+  - Load line (serverz): "HC mixer matrices: 82 as Q8_0, 80 as Q8 with Q6_K's scales, 0 as BF16, 0 as f32".
+  - Accuracy: **bit-identical** to main (the f32 up rows): `--dump-logits` on the golden prompt (~1,100 tokens in chunks of
+    512, 16 generated) precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3 with both builds.
+  - Speed, the laptop, `--bench-pp 4096 --n 128`, A B B A (A main's runz, B this branch), tok/s:
+
+    | Mode | tg128 | pp4096 (best of 3) |
+    |---|---|---|
+    | Precise | 13.30 -> 15.34 (+15.3 %, drift 7.8 %) | 159.8 -> 168.3 (+5.3 %, drift 1.1 %) |
+    | Fast | 15.45 -> 18.30 (+18.5 %, drift 7.7 %) | 377.7 -> 401.4 (+6.3 %, drift 7.3 %) |
+
+    (A first precise run had B2 at 4.76 tok/s generation, the first run after the build; the rerun above is the
+    one kept.)
+  - VRAM: the up rows 8.4 -> 2.6 MB a matrix, ~0.45 GiB less for 80 of them, which goes to the expert cache.
+  - Spills: none in the mixer kernels (`tests\test_spill_budget.ps1 -Write` on Qwen4: the two forms that spill on
+    this card are a `gemm` (QTYPE 103) and a `gemv` (Q2F) form, as on main; Qwen4 has no rows for this card yet).
+  - Launches: unchanged. The `--ctx auto` key adds the form ("|hcb8"), so sizes worked out with the f32 rows are
+    worked out again.
+
 - **2026-12-07, Qwen4-35B-A3B: the HC mixers' rows as Q8_0, not f32** (`hc_mixer_weight` in `zero/engine_load.h`;
   `ARC_HC_Q8EXACT=0` the f32 rows of before). Qwen4's mixer tensors are Q8_0 in its file
   (`blk.N.hc_attn_down_inject.weight` Q8_0 [8192, 260] and so on). `hc_bf16()` is on in both of Qwen4's modes, and
