@@ -112,7 +112,8 @@ That property is what every speed change is held to:
     of extra SSD reads in 128 tokens); `ensure` waited ~0.8 s in all for the read-ahead to stop between batches
     before reading the real misses. With the threshold at 40 (8 GB) it ran in 20 tokens of 129.
   - Accuracy: bit for bit (`--dump-logits`, the prompt + 32 tokens, a 4 GB cold cache): the 35B, the 35B with
-    `ARC_TP_SIM=1 --gpus 2`, Qwen4 fast and precise (no read-ahead), Inkling 2 Mini (not a standard router: none).
+    `ARC_TP_SIM=1 --gpus 2` and with `--gpus 2 --split layer` (`=1` and `=stats`; a stage predicts only the layers
+    it holds), Qwen4 fast and precise (no read-ahead), Inkling 2 Mini (not a standard router: none).
   - Launches: none by default; while engaged, one router GEMV a layer (39 a token on the 35B). No kernel changed.
   - VRAM / RAM: none (staging is the prefetch's). SSD: the wasted reads above.
   - Open: a RAM tier (`ARC_XRAM_GB`, discrete cards only, so not measurable on the laptop) turns many misses into

@@ -74,7 +74,9 @@
       linear("gemm_up_sh", L.up_sh, Mp, big_, 2 * Fs, Fs, 0, true);
     }
     if (gc_rl_) gc_route_set(rl, T, ldl);  // (tools/gemm_check.cpp: routings of its own, zero/gemm_check.h; null otherwise)
-    if (T == 1) xpredict_launch(L, Mp);  // (ARC_XPREDICT: the next layer's router on this layer's input, xpredict below)
+    // (ARC_XPREDICT: the next layer's router on this layer's input, engine_stream.h xpredict_*. The queue is in
+    //  order, so the routing read below waits for it wherever it sits before that read: ~25 us a layer on the laptop)
+    if (T == 1) xpredict_launch(L, Mp);
     // routing, then the slots grouped by expert and their tiles
     // (the experts' plan, zero/gemm/strategies/expert.h: the routes of gate / up and down, their tiles, rows and
     //  kernels' options, by today's rules (moved from here unchanged, 2026-12-05); the routes below only read it)

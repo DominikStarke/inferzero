@@ -187,6 +187,7 @@ struct XCache {
   // (where each prefetched record is for its copy: its staging record, or its place in the RAM tier, see ExpertStore)
   std::vector<const void*> stage_src[2];
   int stage_layer[2] = {-1, -1};
+  bool stage_ra[2] = {false, false};  // (the half was staged by read_ahead, not prefetch: its records count in ra_used)
   char* verify_buf_[2] = {};  // (ARC_XVERIFY: one record from the GPU, one from the file; stage_rec bytes each)
   uint64_t cache_bytes = 0, stage_bytes = 0;
   // statistics (generation / verification lookups; prompt lookups separately)
@@ -1139,6 +1140,7 @@ struct XCache {
     const int h = X % 2;
     if (stage_layer[h] == X) return;  // (layer-major prompts: already prefetched for an earlier chunk)
     stage_layer[h] = X;
+    stage_ra[h] = false;
     stage_e[h].clear();
     stage_src[h].clear();
     pf_half_ = h;
@@ -1201,6 +1203,7 @@ struct XCache {
     }
     if (pf_reqs_.empty()) { stage_layer[h] = -1; return; }
     stage_layer[h] = X;
+    stage_ra[h] = true;
     ra_issued += pf_reqs_.size();
     ra_h_ = h;
     ra_e_.clear(), ra_src_.clear();
@@ -1435,7 +1438,7 @@ struct XCache {
       std::vector<uint8_t> used_rec(S, 0);
       if (first) {
         for (size_t i = 0; i < miss.size(); ++i)
-          if (pre[miss[i]] >= 0) used_rec[pre[miss[i]]] = 1, ra_used += !prompt;  // (one token: a read-ahead's)
+          if (pre[miss[i]] >= 0) used_rec[pre[miss[i]]] = 1, ra_used += stage_ra[h];  // (a read-ahead's half only)
       } else {
         zrt::sync();
         ++rounds;
