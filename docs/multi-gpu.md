@@ -869,6 +869,18 @@ planned to 0.01 GiB of the memory limit (fixed in .10, and since .11 a GPU out o
 run again. "The capital of France is" continues differently over 3 and 4 GPUs ("Paris." and the end) than over 1
 and 2: the parts of a sum are added in another order, and the second token is a near-tie.
 
+## Drivers measured
+
+- **Linux compute-runtime 26.44 against 26.40** (catduckgnaf, #131, 2026-12-06): 3 x Arc Pro B50, tensor split with
+  the sums through host memory (`ARC_TP_P2P=0`), PCIe 3.0 x8 / x8 / x4, Ornith 35B-A3B Q4_K_M, `--gpus 3 --bench-pp
+  4096 --n 128`, A B B A, the same package and switches:
+  - generation 72.5 -> 75.3 tok/s (+3.9 %);
+  - the 4K prompt 1,510 -> 1,509 tok/s (flat);
+  - the logits identical, on one GPU and on three.
+
+  26.44 changed copy offload and host USM, which the host-memory sums use. The run doesn't show which change gave the
+  gain. On Linux, 26.44 or later is worth taking for a split model.
+
 ## Not yet
 
 - **A layer split for slow links.** Each GPU would hold whole layers (GPU 0 the first half, GPU 1 the rest) and pass

@@ -120,6 +120,10 @@ That property is what every speed change is held to:
     building the generation kernels after the update, 41.30 without that step.) The median step went 22.0 -> 18.9
     ms. The card's driver reports no spills for the mixer kernels. At 52 tok/s the B60 reads 137 GB/s, 31 % of its
     measured 446 GB/s. 2,623 MB at that bandwidth would take 5.9 ms, so most of the 18.9 ms step is not weight reads.
+  - **Arc B390** (gee456, #126; Windows, driver 32.0.101.9175, slow RAM, precise mode), on 2026.12.07.03 (the down
+    rows only), A B B A with `ARC_HC_Q8EXACT`:
+    - tg128 16.64 / 19.16 / 19.09 / 16.93: 16.79 -> 19.13, +13.9 % (drift 1.7 %);
+    - pp4096 276.3 -> 277.8, +0.6 %, inside the drift.
 
 - **2026-12-07, Qwen4-35B-A3B: the HC mixers' rows as Q8_0, not f32** (`hc_mixer_weight` in `zero/engine_load.h`;
   `ARC_HC_Q8EXACT=0` the f32 rows of before). Qwen4's mixer tensors are Q8_0 in its file
