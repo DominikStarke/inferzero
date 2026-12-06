@@ -704,7 +704,8 @@ static std::string hc_rows_tag(const std::string& model) {
   } catch (const std::exception&) {
     return std::string();
   }
-  return Engine::hc_bf16_env() ? "|hcb" : "|hcq";
+  // (and the Q8_0-exact rows, 2026-12-07: Qwen4's mixers 0.5 GiB smaller than the f32 of before; "8" when on)
+  return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8" : "");
 }
 static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
   namespace fs = std::filesystem;

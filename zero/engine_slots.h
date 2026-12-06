@@ -262,6 +262,12 @@
     static const bool on = !getenv("ARC_FN_HCBF16") || atoi(getenv("ARC_FN_HCBF16")) != 0;
     return on;
   }
+  // (the mixers' rows as Q8_0 where the file's values are exactly Q8_0, the default since 2026-12-07 (Qwen4);
+  //  ARC_HC_Q8EXACT=0: f32. engine_load.h hc_mixer_weight, and the --ctx auto key)
+  static bool hc_q8exact_env() {
+    static const bool on = !getenv("ARC_HC_Q8EXACT") || atoi(getenv("ARC_HC_Q8EXACT")) != 0;
+    return on;
+  }
   static double driver_slack() {
     static const double v = [] {
       const char* e = getenv("ARC_DRIVER_RESERVE_GB");

@@ -79,7 +79,7 @@ void hc_gemm_f32(cl_mem in, int ld_in, int K, int lo_in, cl_mem w, int wtype, in
   //  at NB 4 (411); bmg-g31 none at NB 2, none at NB 4 with 256 registers, the loop 1,102 / 1,772 / 3,030
   //  instructions for 1 / 2 / 4 columns. So NB 4 is built with 256 registers; the laptop's iGPU is slower at 2 and
   //  4 (spills): opt-in until a B-series card measures it)
-  const std::string wdefs = wtype == GGML_F32 ? " -DHC_F32" : wtype == GGML_BF16 ? " -DHC_BF16" : "";  // (hc_weight_defs)
+  const std::string wdefs = hc_wdefs(wtype);  // (F32 / BF16 / Q8S / Q8_0 rows: hc_weight_defs)
   cl_kernel k = kernel("ops", wdefs + " -DHCF_ROWS=" + std::to_string(hcf_rows) +
                                   (hcf_nb > 1 ? " -DHCF_NB=" + std::to_string(hcf_nb) : std::string()) +
                                   (hcf_nb == 4 ? " -cl-intel-256-GRF-per-thread" : ""),

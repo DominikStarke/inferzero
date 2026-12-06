@@ -36,6 +36,10 @@ extern char** environ;  // (the ARC_* switches in the warm-up marker: Engine::wa
 #endif
 #include <mutex>
 
+// (GpuWeight::type of the HC mixers' -DHC_Q8S rows, not a GGUF type: 16 f32 scales + 256 int8 a superblock, 320
+//  bytes; only hc_down1 / hc_up1 / hc_gemm_f32 read them, engine_load.h hc_q8s_rows)
+static constexpr uint32_t kHcQ8S = 1000;
+
 struct GpuWeight {
   uint32_t type = 0;  // GGUF type of the raw rows (BF16/F16/F32 matrices are requantized to Q8_0)
   int N = 0, K = 0;
@@ -494,7 +498,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
     }
     return v;
   }
-  static uint64_t raw_bytes(const GpuWeight& w) { return (uint64_t)w.N * (w.K / 256) * gguf_sb_bytes(w.type); }
+  static uint64_t raw_bytes(const GpuWeight& w) {
+    return (uint64_t)w.N * (w.K / 256) * (w.type == kHcQ8S ? 320 : gguf_sb_bytes(w.type));
+  }
   std::map<std::string, double> prof_ms;
   std::map<std::string, int> prof_n;
   // (--prof / --prof-gen: per kernel name the bytes its launches read and wrote, and their integer operations, summed
@@ -823,6 +829,9 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       leave_out_ = opt.no_weights && !opt.dry;  // (the model's own matrices only: engine_load.h upload_padded)
       load_weights();
       leave_out_ = false;
+      if (hc_rows_n_[0] + hc_rows_n_[1] + hc_rows_n_[2] + hc_rows_n_[3] && !opt.dry)
+        LOG_INF("inferzero: HC mixer matrices: %d as Q8_0, %d as Q8 with Q6_K's scales, %d as BF16, %d as f32 "
+                "(ARC_HC_Q8EXACT=0: neither Q8 form)\n", hc_rows_n_[0], hc_rows_n_[1], hc_rows_n_[2], hc_rows_n_[3]);
       tp_loaded();  // (a split model: the host copies of its cut tensors freed)
       if (host_bytes_ && !opt.dry)
         zlog::eprintf("inferzero: %.2f GiB of the weights in host memory (outside the GPU share); prompt chunks of %d, "

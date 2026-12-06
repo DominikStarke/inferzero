@@ -2,11 +2,20 @@
 
 ## 2026-12-07 (unreleased)
 
-- **Qwen4-35B-A3B generates 12-20 % faster: its hyper-connection mixers read a quarter of the bytes.** Qwen4's file
-  stores the mixers' matrices as Q8_0. The engine kept them as f32 (about 8.5 MB a mixer, 81 mixers a token), which
-  made the two mixer kernels a third of a generated token's GPU time on the laptop. They are now kept as Q8_0 when
-  the values come back exactly the same, which the loader checks value by value. The mixers still compute with f32
-  inputs, as before.
+- **Qwen4-35B-A3B generates another 15-18 % faster: the mixers' up projections read 0.31 of their bytes.** Qwen4's
+  file stores them as Q6_K, which the Q8_0 form below cannot hold exactly, so they were still f32. They are now kept
+  in a form of their own: each 16 values' Q6_K scale as a float, and the values as int8. It holds the file's
+  values exactly, and the loader checks every value.
+  - The laptop, tg128 after a 4K prompt: precise mode 13.3 -> 15.3 tok/s (+15 %), fast mode 15.5 -> 18.3 (+18.5 %).
+    The 4K prompt: +5 % precise, +6 % fast.
+  - The logits are bit for bit those of before, in both modes.
+  - The load's log now says how many mixer matrices took each form ("HC mixer matrices: ..."). `ARC_HC_Q8EXACT=0`
+    turns off both new forms. The server works out the largest context that fits again for these models.
+- **Qwen4-35B-A3B generates 12-20 % faster: its hyper-connection mixers' down projections read a quarter of the
+  bytes.** Qwen4's file stores those matrices as Q8_0. The engine kept them as f32 (about 4.3 MB a matrix, 81 a token),
+  which, with the up projections, made the two mixer kernels a third of a generated token's GPU time on the laptop.
+  They are now kept as Q8_0 when the values come back exactly the same, which the loader checks value by value. The
+  mixers still compute with f32 inputs, as before.
   - The laptop, tg128 after a 4K prompt: precise mode 11.8 -> 13.2-13.8 tok/s (+12-17 %), fast mode 12.9 -> 15.4
     (+20 %). The 4K prompt: +4.5 % precise, +10 % fast. About 0.5 GiB more of the expert cache fits on the GPU.
   - Accuracy: the prompt path's logits do not change. Single tokens add their sums in another order. The KL
