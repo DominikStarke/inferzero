@@ -63,6 +63,7 @@ All the switches (environment variables; each is read once per process):
 | `ARC_GEMM_GRF=256` | 128 on GPUs with 16-lane XMX (discrete cards, Lunar / Panther Lake) | the dense prompt GEMM's register file | 1 |
 | `ARC_MOE_GRF=128` / `256` | 128 on discrete cards with 16-lane XMX since 2026-11-16 (a Pro B70's 35B 8K prompt 5,377 -> 5,612 tok/s, issue #27; a B60 neutral), 256 elsewhere | the MoE expert GEMMs' register file (the same logits) | 1 |
 | `ARC_MOE_CG` / `ARC_MOE_WY` | 1 / 1 | sub-groups per work-group of the MoE expert GEMM (prompt chunks of 1,280+ tokens): along a tile's columns (its activation rows shared through L1) / along the tiles, mostly one expert's (its weights shared). Bit-identical at every shape. A B60's 35B 16K prompt spent 1.55 s of 5.08 in these GEMMs (+0.26 s `decode_w8`), about 21 TOPS against ~50 for the dense GEMMs; laptop: no gain (2026-11-07) | 1 |
+| `ARC_MOE_RL_GU` / `ARC_MOE_RL_DN` = 1..8 | 1 / 1 on every kind | one token's experts (`moe_gateup_q` / `moe_down_q` at TM 1): a sub-group takes R groups of its rows in turn, so the grid is R times smaller and a work-group stages its decode tables once for R times the rows. Bit-identical (the 35B, Qwen4 both modes, Inkling). The laptop, 2026-12-06: the kernels ~7 % faster in `moe_bench` at R 4, but tg256 at 4K / 32K within the drift (the 35B +0.4 / -1.2 %, Qwen4 precise +4.5 / +0.5 %, fast +1.5 / 0 %), so it stays off. Not for NVFP4 down rows (Inkling's form spilled 32 bytes on Meteor Lake). A discrete card to measure | – |
 | `ARC_GEMM_TM` / `_RG` / `_WGY` / `_SPLIT` / `_CG` | 16 / 4 / 8 / 17 / 1 | the int8 prompt GEMM's tiles | 1 |
 | `ARC_NO_XMX=1` | XMX where the GPU has it | DP4a only | 1 |
 | `ARC_GEMM_XW_PF=0` / `1` / `2` / `3`, `ARC_GEMM_XW_PFD=1` / `2` / `4` | 16 lanes: 1 / 1 (since 2026-11-14), 3 / 2 with the 2D form (since 2026-11-17, a Pro B70's 27B 4K prompt 2,853 -> 2,897 tok/s); 8 lanes: 1 in the Arc 140T preset (the 140T and Alchemist, since 2026-11-16: the 140T's 27B 8K prompt +2 %), off elsewhere | the wide-tile H8 GEMM prefetches the weights (1), the activations (2: 2D loads on 16 lanes, the packed layout on 8) or both (3) of the chunk `PFD` chunks ahead into L1. The 140T's `xw_peak --probe` (issue #5, 2026-11-16): 85 % of the XMX peak at 32 x 32 with the data in L1, ~33 % in the engine. Bit-identical (checked at start) | 11, 12 |
@@ -336,6 +337,22 @@ The 35B-A3B (8 q heads a kv head; `attn_q8` hs 4, tpw 16). Attention is 18.3-18.
 
 No candidate beat the drift, so there was no 32K or 64K run. A faster attention on Xe-LPG needs a new kernel form,
 not these values.
+
+**The generation's attention at depth, on the laptop (2026-12-06, main 28693463).** `--bench-pp N --n 64
+--prof-gen`, the share of the profiled generation's GPU time, the speed against the laptop's measured 73-74 GB/s:
+
+| model (its decode kernel) | depth | attention | its speed | `attn_combine` | step |
+|---|---|---|---|---|---|
+| Qwen3.6 35B-A3B (`attn_dsplit`, 8 q heads a kv head) | 16K | 5.6 % | 64.7 GB/s, 87 % | 0.6 % | 48.2 ms |
+| | 32K | 9.5 % | 72.1 GB/s, 98 % | 1.0 % | 51.8 ms |
+| Qwen3.8 27B (`attn_decode` a row at a time, 6 q heads) | 16K | 5.2 % | 55.0 GB/s, 75 % | 0.3 % | 199.9 ms |
+| | 32K | 8.3 % | 61.5 GB/s, 83 % | 0.6 % | 223.0 ms |
+
+At 32K the 35B's decode attention already reads at the GPU's bandwidth and the 27B's has about 17 % room (~1.4 % of
+a token), so a 32-lane form of the decode kernels (for Xe3's iGPUs) waits for a B390's profile at depth: a later
+kit carries a `--prof-gen` at 32K. (The 32-lane form of the prompt's `attn_q8`, branch `phase2/attn-s32`, is kept
+as a record and not merged: the B390's prompt attention is `attn_fx` on XMX, the 32-lane DP4a loop was even with
+the 16-lane one per key in ocloc 26.40's count, and it spilled on 32-byte-register GPUs.)
 
 **Phase X** (A-series and the Arc 140T: 8-lane XMX; other GPUs skip it):
 

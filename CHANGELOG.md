@@ -2,6 +2,16 @@
 
 ## 2026-12-06 (unreleased)
 
+- **One token's experts can loop over rows, opt-in (`ARC_MOE_RL_GU` / `ARC_MOE_RL_DN`).** In a generated token, each
+  work-group of the expert kernels first copies its weight type's decode tables into shared memory. With
+  `ARC_MOE_RL_GU=R` (gate / up) or `ARC_MOE_RL_DN=R` (down), a sub-group takes R groups of rows in turn, so the tables
+  are copied once for R times the rows. The logits do not change.
+  - On the laptop the kernels are ~7 % faster at R 4, but generation at 4K and 32K moved within the run-to-run drift,
+    so it stays off on every GPU. A discrete card may measure it.
+  - NVFP4's down rows keep R 1 (that form spilled on Meteor Lake).
+- **`bench/gdn_bench`: a micro-benchmark of the one-token DeltaNet recurrence.** It shows `gdn_recur` at the speed of
+  reading and writing its state (64-69 GB/s on the laptop), when measured back to back (`GDN_BUSY=1`).
+
 - **The prompt attention's tile loop runs fewer instructions, with the same results.** `attn_q8`, the prompt
   attention on DP4a, loops over 16-key tiles. Four changes take its loop from 1,074 to 973 instructions a tile in the
   35B-A3B's form on Meteor Lake (Intel's offline compiler); the logits do not change.

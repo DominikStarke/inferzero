@@ -162,9 +162,20 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
 #endif
   __global const int* tp = tiles + 1 + 3 * ti;
   const int e = tp[0], r0 = tp[1], nr = tp[2];
-  const int lane = get_sub_group_local_id(), n0 = (get_global_id(0) / 16) * GROWS, nsb = K / 256;
+  const int lane = get_sub_group_local_id(), nsb = K / 256;
   __global const uchar* eg = XBASE(rg, xog, e, F);
   __global const uchar* eu = XBASE(ru, xou, e, F);
+  // (-DGU_RL=R: a sub-group takes R groups of GROWS rows in turn, the grid R times smaller, so a work-group stages its
+  //  decode tables (a work-group barrier) once for R times the rows. Each row's terms, order and store as before:
+  //  bit-identical. The host sets it for one token only (TM 1); any path takes it, so the grid always matches)
+#if defined(GU_RL) && GU_RL > 1
+  for (int rl = 0; rl < GU_RL; ++rl) {
+    const int n0 = ((int)(get_global_id(0) / 16) * GU_RL + rl) * GROWS;
+    if (n0 >= F) break;  // (uniform over the sub-group)
+#else
+  {
+    const int n0 = (get_global_id(0) / 16) * GROWS;
+#endif
   float ag[GROWS][TM], au[GROWS][TM];
 #pragma unroll
   for (int r = 0; r < GROWS; ++r)
@@ -401,6 +412,7 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
 #endif
     }
 #endif
+  }  // (the GU_RL row groups)
 }
 
 // y[slot][N] = weight(slot) * (h[slot] W_down_e^T); h quantized per slot (hq [slot][K], scales hsc [K/32][S]).
@@ -430,8 +442,18 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #endif
   __global const int* tp = tiles + 1 + 3 * ti;
   const int e = tp[0], r0 = tp[1], nr = tp[2];
-  const int lane = get_sub_group_local_id(), n0 = (get_global_id(0) / 16) * GROWS, nsb = K / 256;
+  const int lane = get_sub_group_local_id(), nsb = K / 256;
   __global const uchar* ed = XBASE(rd, xod, e, N);
+  // (-DDN_RL=R, one token: as moe_gateup_q's GU_RL, R groups of GROWS rows a sub-group in turn, the decode tables
+  //  staged once for them; each row's terms, order and store as before: bit-identical)
+#if defined(DN_RL) && DN_RL > 1
+  for (int rl = 0; rl < DN_RL; ++rl) {
+    const int n0 = ((int)(get_global_id(0) / 16) * DN_RL + rl) * GROWS;
+    if (n0 >= N) break;  // (uniform over the sub-group)
+#else
+  {
+    const int n0 = (get_global_id(0) / 16) * GROWS;
+#endif
   float acc[GROWS][TM];
 #pragma unroll
   for (int r = 0; r < GROWS; ++r)
@@ -644,6 +666,7 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #endif
     }
 #endif
+  }  // (the DN_RL row groups)
 }
 
 #endif  // MOE_Q

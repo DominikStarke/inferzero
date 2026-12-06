@@ -61,6 +61,14 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   x.gu_rows = gr_gu_e ? gr_gu_e : gd.moe_gr_gu;
   const int gr_dn = gr_dn_e ? gr_dn_e : gd.moe_gr_dn;
   x.dn_rows = T == 1 ? gr_dn : T <= 8 ? gr_dn_s : 1;
+  // (one token: R groups of those rows a sub-group in turn, so a work-group stages its decode tables once for R times
+  //  the rows; bit-identical. Qwen3.6 35B on the 125H, moe_bench, 40 layers: gate / up R 1 / 2 / 4 / 8 151 / 141 / 140
+  //  / 200 us, down (4 rows) R 1 / 2 / 4 97 / 93 / 91 us. ARC_MOE_RL_GU / ARC_MOE_RL_DN = 1..8)
+  static const int rl_gu_e = getenv("ARC_MOE_RL_GU") ? std::clamp(atoi(getenv("ARC_MOE_RL_GU")), 1, 8) : 0,
+                   rl_dn_e = getenv("ARC_MOE_RL_DN") ? std::clamp(atoi(getenv("ARC_MOE_RL_DN")), 1, 8) : 0;
+  x.gu_rl = tm == 1 ? (rl_gu_e ? rl_gu_e : gd.moe_rl_gu) : 1;
+  // (not NVFP4's down rows: Inkling's form (-DFV) spilled 32 bytes a thread on Meteor Lake with R 4, ocloc 26.40)
+  x.dn_rl = tm == 1 && L.ex_type[2] != GGML_NVFP4 ? (rl_dn_e ? rl_dn_e : gd.moe_rl_dn) : 1;
   // standard experts, chunks of >= gemm_min tokens: decode + int8 GEMM (moe_gemm). Decoding all experts costs ~1 s
   // per chunk, so shorter chunks keep the per-tile kernels (Qwen3.6 35B: 1024 tokens 499 vs 490 tok/s, 2048 tokens
   // 476 -> 642 tok/s; 512: 450 vs 310)
@@ -271,7 +279,8 @@ void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
   const std::string hld = (Fp != F ? " -DHLD=" + std::to_string(Fp) : std::string()) + (hp.gemma ? " -DMOE_GELU" : "") +
                           (ink ? ink_situ_defs() : std::string());
   const std::string gopts = std::string(x.gu_grf256 ? kGrf256 : "") + "-DMOE_Q -DQT=" + std::to_string(L.ex_type[0]) +
-                            " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) + expert_xdefs(x) + hld +
+                            " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) +
+                            (x.gu_rl > 1 ? " -DGU_RL=" + std::to_string(x.gu_rl) : std::string()) + expert_xdefs(x) + hld +
                             expert_q2f_defs(x) + (x.asct ? " -DASCT" : "") + ds_swi_defs() + expert_nv_defs(x, L.ex_type[0]);
   // (the first tile build's options with ARC_GEMM_PLAN=1 only: -DGU_TWO in them)
   static const bool plan_on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;
@@ -295,7 +304,8 @@ void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
     set_args(k, 0, L.ex_q[0], L.ex_q[1], FF, K, tabs_, aq_, sc, M, tiles, stok_, mh_);
   }
   if (ink) set_last_arg(k, ink_esc_gu(L.il));  // (-DMOE_SITU's gate-up scales: the last argument, 11 / 14)
-  size_t gws[2] = {((size_t)(F + grows - 1) / grows * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
+  const size_t sgs = ((size_t)(F + grows - 1) / grows + x.gu_rl - 1) / x.gu_rl;  // (sub-groups: GU_RL row groups each)
+  size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' gate and up rows, its int8 row and scales,
   //  the h rows written. A prompt's tiles and their experts are known on the GPU only: no figure there)
   if (T == 1 && tiles == mtiles_)
@@ -307,7 +317,8 @@ void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_m
   const int E = hp.n_embd, F = hp.n_ff_exp, Fp = hp.n_ff_exp_pad, NU = hp.n_expert_used, tm = x.tm;
   const int grows = x.dn_rows;
   cl_kernel k = kernel("decode", std::string(x.dn_grf256 ? kGrf256 : "") + "-DMOE_Q -DQT=" + std::to_string(L.ex_type[2]) +
-                                     " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) + expert_xdefs(x) +
+                                     " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) +
+                                     (x.dn_rl > 1 ? " -DDN_RL=" + std::to_string(x.dn_rl) : std::string()) + expert_xdefs(x) +
                                      (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) + expert_q2f_defs(x) +
                                      expert_nv_defs(x, L.ex_type[2]),
                        "moe_down_q");
@@ -316,7 +327,8 @@ void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_m
     set_args(k, 0, xtab, NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_, xtab, xoff(L, 2));
   else
     set_args(k, 0, L.ex_q[2], NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_);
-  size_t gws[2] = {((size_t)(E + grows - 1) / grows * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
+  const size_t sgs = ((size_t)(E + grows - 1) / grows + x.dn_rl - 1) / x.dn_rl;  // (sub-groups: DN_RL row groups each)
+  size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' down rows, their int8 h rows and scales,
   //  each expert's output row written)
   if (T == 1 && tiles == mtiles_)

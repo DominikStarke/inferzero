@@ -265,8 +265,9 @@ static std::string plan_params_text(const gemm::Plan& p) {
         snprintf(b, sizeof b, "%s wy %d%s%s", cgs, x.wy, x.ink_g ? " inkling" : "", x.nv_fold ? " nv-fold" : "");
       }
       else
-        snprintf(b, sizeof b, "tm %d rows gu %d dn %d%s%s%s%s grf gu %d dn %d", x.tm, x.gu_rows,
-                 x.dn_rows, x.asct ? " asct" : "", x.gu2 ? " gu2" : "", x.q2f ? " Q2F" : "", x.down_tile ? " down-tile" : "",
+        snprintf(b, sizeof b, "tm %d rows gu %d dn %d%s%s%s%s%s grf gu %d dn %d", x.tm, x.gu_rows, x.dn_rows,
+                 x.gu_rl > 1 || x.dn_rl > 1 ? (" rl " + std::to_string(x.gu_rl) + "/" + std::to_string(x.dn_rl)).c_str() : "",
+                 x.asct ? " asct" : "", x.gu2 ? " gu2" : "", x.q2f ? " Q2F" : "", x.down_tile ? " down-tile" : "",
                  x.gu_grf256 ? 256 : 128, x.dn_grf256 ? 256 : 128);
       return b;
     }

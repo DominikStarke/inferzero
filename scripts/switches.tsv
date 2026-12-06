@@ -261,6 +261,8 @@ ARC_MOE_RG_MIN	the experts	yes	kind,test	catalog + tuner
 ARC_MOE_RG_NY	the experts	yes	docs	catalog + tuner
 ARC_MOE_RG_XEMU	tests	no	kind	stays hidden: test / log / profile
 ARC_MOE_RG_XMX	the experts	yes	sweep,kind	catalog + tuner
+ARC_MOE_RL_DN	the experts	yes	kind	catalog + tuner
+ARC_MOE_RL_GU	the experts	yes	kind	catalog + tuner
 ARC_MOE_TM	the experts	yes	sweep,kind	catalog + tuner
 ARC_MOE_TM_SMALL	the experts	yes	kind	catalog + tuner
 ARC_MOE_WY	the experts	yes	sweep,kind	catalog + tuner
