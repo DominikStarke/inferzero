@@ -163,6 +163,7 @@ static Got after(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s, std::
   gemm::AttnIn in;
   in.kind = gemm::kind_of(h.id, h.igpu, h.xehpc, h.sg8), in.dpas = xmx, in.integrated = h.igpu;
   in.hpg = hpg, in.hd = 256, in.fx_hd = 256;
+  in.os_linux = false;  // (the expressions it replaced: Windows' values; Linux's own below)
   const gemm::AttnPlan p = gemm::plan_attention(in, env_of(s), notes);
   Got g{};
   g.hs = p.hs, g.tpw = p.tpw;
@@ -361,6 +362,30 @@ int main() {
                   gemm::attn_plan_text(p, gemm::AttnRoute::Q8).find(k4 ? "k4 1" : "k4 0") != std::string::npos,
               std::string("k4 on ") + hw.what + ", " + std::to_string(hpg) + " q heads a kv head (hs " + std::to_string(p.hs) + ")" +
                   (v < 0 ? " by default" : v ? " with k4=1" : " with k4=0") + ": " + (k4 ? "on" : "off") + " (notes: " + notes + ")");
+      }
+    }
+  }
+  // attn_fa's gq on Linux (2026-12-07): 8 on the B-series with DPAS, every other kind and Windows as before; a gq set by
+  // hand wins on either OS
+  for (const Hw& hw : hws) {
+    for (int hpg : {8, 4, 6}) {
+      for (int xmx = 0; xmx < 2; ++xmx) {
+        gemm::AttnIn in;
+        in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = xmx, in.integrated = hw.igpu;
+        in.hpg = hpg, in.hd = 256, in.fx_hd = 256;
+        in.os_linux = false;
+        const int win = gemm::plan_attention(in, env_of(Sw{})).fa_gq;
+        in.os_linux = true;
+        const int lin = gemm::plan_attention(in, env_of(Sw{})).fa_gq;
+        Sw s;
+        s.plan = "gq=2";
+        const int hand = gemm::plan_attention(in, env_of(s)).fa_gq;
+        const bool b = in.kind == gemm::Kind::Xe2HPG && xmx;
+        const int want = b ? (hpg % 8 == 0 ? 8 : hpg % 6 == 0 ? 6 : 4) : win;
+        check(lin == want && hand == (hpg % 2 == 0 ? 2 : 1),
+              std::string("attn_fa's gq on Linux, ") + hw.what + ", " + std::to_string(hpg) + " q heads a kv head, dpas " +
+                  std::to_string(xmx) + ": " + std::to_string(lin) + " (Windows " + std::to_string(win) + ", want " +
+                  std::to_string(want) + "), gq=2 by hand " + std::to_string(hand));
       }
     }
   }

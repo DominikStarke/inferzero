@@ -24,6 +24,9 @@ namespace gemm {
 //    Alchemist card these defaults: ARC_ATTN_PLAN=fx / q8x still does);
 //  - fa_gq / fa_gq_nodpas: attn_fa's q heads a sub-group at most, with and without DPAS offered: 2 on Xe-LPG without
 //    DPAS (Meteor Lake, Arrow Lake: at 4 the driver spilled Flash Next's precise forms 3.3-3.5 KB, 2026-12-02), else 4;
+//    fa_gq_linux: on Linux, where set (> 0), in place of fa_gq: 8 on the B-series (2026-12-07; Qwen4's precise mode at
+//    32K, the logits unchanged: B580 +3.4 % twice, attention -22 %; B60s +6.7 / +7.4 %; B70 attention -14 / -17 %).
+//    Windows keeps 4: a Windows B580 measured attention +34 % at gq 8 (docs/xe2-tuning.md)
 //  - fx_sgs / fx_nh: attn_fx's sub-groups a work-group at most and its q heads a sub-group where they divide the GQA
 //    ratio (32 x 2 heads: a B70's 27B 16K prompt, attention 707 ms against 965 at 4 x 6); fx_grf128: its default
 //    register file (a Max since 2026-11-24, hibagus #48: the 262K prompt 428 -> 529 tok/s); fx_pfd: the L1 prefetch's
@@ -48,6 +51,7 @@ struct KindAttn {
   int dec_sg, dec_smax;
   int ds_hpg, ds_len, ds_from;
   bool q8_k4;
+  int fa_gq_linux = 0;
 };
 // (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
 inline constexpr KindAttn kAttnDp4a{false, false, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
@@ -55,6 +59,8 @@ inline constexpr KindAttn kAttnXeLPG{false, false, 4, 2, 32, 2, false, 1, false,
 // (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured)
 inline constexpr KindAttn kAttnXeLPGPlus{false, false, 4, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
+// (the B-series: the iGPUs' 16-lane XMX values, attn_fa's 8 q heads a sub-group on Linux)
+inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 8};
 inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 
 struct KindEntry {
@@ -91,7 +97,7 @@ inline const KindEntry& kind_entry(Kind k) {
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
       {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
       {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a},
-      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXmx16},
+      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG},
       {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
   };
   const int i = (int)k;

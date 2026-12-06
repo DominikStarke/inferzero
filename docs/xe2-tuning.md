@@ -261,7 +261,7 @@ The GPU kind comes from runz's start line (its PCI id, read by the rules of `zer
 | B-series (B580, B60, B70), Lunar Lake (140V), Panther Lake (B390) | `attn_fx` | `pfd=2`, `pfd=3`, `qre=1`, `grf=128`, `pf=0`, `nt=32,nh=1`, `nt=8,nh=4` (8 q heads a kv head), `q8x` (other logits by design: a KL check first) |
 | Alchemist (A770, A750) | `attn_q8` | `k4=1` (4 q heads a sub-group or more), `hs` (each divisor), `tpw=8`, the two `attn_ps` forms of 512 work-items with the most rows a sub-group |
 | Data Center GPU Max | `attn_fx` | `grf=256`, `pfd=2`, `pfd=3`, `qre=1`, `nt=32,nh=1` |
-| any of the above, Qwen4's precise mode | `attn_fa` | the `gq` values dividing 8 but the default (default 4: 1, 2, 8; default 2: 1, 4) |
+| any of the above, Qwen4's precise mode | `attn_fa` | the `gq` values dividing 8 but the default (default 4: 1, 2, 8; default 2: 1, 4; a B-series card on Linux, default 8: 1, 2, 4) |
 | any of the above, Qwen4's fast mode | `attn_q8` | `k4=1` (4 q heads a sub-group or more), `hs`, `tpw` |
 | Arrow Lake (the 140T) | `attn_q8` | `k4=1`; the shares and the GDN epi |
 | Meteor Lake | | none: the shares and the GDN epi only (`k4` is its default) |
@@ -270,6 +270,12 @@ The GPU kind comes from runz's start line (its PCI id, read by the rules of `zer
 the same order, so the logits must not change. Only with 4 q heads a sub-group or more (with 3, the 27B's, the form
 spilled 416 bytes on the laptop). On by default for Meteor Lake since 2026-12-06 (the 35B at 32K:
 attention 15.6 -> 14.9 s); the SLM's banks differ by family, so each kind measures it before it becomes its default.
+
+`gq=8` on the B-series, Linux only (since 2026-12-07): `attn_fa` (Qwen4 / Flash Next's precise mode, the prompt
+and one-token steps) takes 8 q heads a sub-group instead of 4, the same logits. Linux owners at 32K: a B580 +3.4 % twice
+(attention -22 %), two B60s +6.7 % and +7.4 %, a B70 attention -14 / -17 %. Windows keeps 4: on a Windows B580 the
+attention took 34 % longer at `gq=8`. The two OSes' drivers build the kernel differently. Windows changes only
+when a Windows card measures it faster. `ARC_ATTN_PLAN=gq=4` gives a Linux card the old value.
 
 A value equal to the default is left out, and so are the decode split's keys.
 
