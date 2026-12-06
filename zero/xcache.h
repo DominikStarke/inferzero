@@ -964,9 +964,19 @@ struct XCache {
   void join() {
     if (!pf_.joinable()) return;
     const auto t0 = std::chrono::steady_clock::now();
+    ra_stop_.store(true, std::memory_order_relaxed);  // (a read-ahead ends after its record in flight, read_ahead)
     pf_.join();
-    wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double w = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    wait_ms += w;
     read_ms += pf_ms_;
+    if (ra_h_ >= 0) {  // (the read-ahead's records, read: staged for the next ensure() of its layer)
+      ra_wait_ms += w;
+      ra_read += ra_e_.size();
+      stage_e[ra_h_] = std::move(ra_e_);
+      stage_src[ra_h_] = std::move(ra_src_);
+      ra_e_.clear(), ra_src_.clear();
+      ra_h_ = -1;
+    }
     const int X = pf_layer_;
     pf_layer_ = -1;
     settle_pf(pf_err_.empty());  // (complement mode: the thread's copies are done, list_wait)
@@ -1158,6 +1168,68 @@ struct XCache {
       });
     } catch (const std::exception&) {  // (no thread: std::system_error, or std::bad_alloc)
       drop_prefetch(-1);
+    }
+  }
+  // ---- one token's read-ahead (ARC_XPREDICT=1, engine_stream.h xpredict_*, 2026-12-07): the experts `es` of layer X
+  //      that a prediction ranks first (most likely first), not cached, read on the prefetch thread into stage[X % 2]
+  //      as prefetch() does: staging only. No slot is taken and nothing is evicted; ensure(X) copies a staged record
+  //      only when the routing chose its expert (its `pre` list), and drops the rest. The routing is not read or
+  //      changed. A batch of records at a time (ARC_XPREDICT_BATCH, 2): join() (ensure's first step) stops it
+  //      after the batch in flight, so the real misses' reads wait at most for that batch (ra_wait_ms). A tier hit is copied into staging (to_dst), so
+  //      no tier record is read after the thread; SSD reads do not enter the tier (keep false), so a wrong guess
+  //      leaves the tier as it was. A failed read ends the read-ahead without an error: ensure() reads the expert
+  //      itself and reports a lasting failure. Called after ensure() of the layer before X, whose copies out of
+  //      stage[X % 2] (two layers back) were queued before that layer's routing read waited for the queue.
+  std::atomic<bool> ra_stop_{false};
+  int ra_h_ = -1;                       // (the staging half a running read-ahead fills; -1: none)
+  std::vector<int> ra_e_;               // (its experts read so far, in stage order: moved to stage_e at join)
+  std::vector<const void*> ra_src_;     // (their records)
+  uint64_t ra_issued = 0, ra_read = 0;  // (records asked for, read)
+  std::atomic<uint64_t> ra_bytes{0};    // (their bytes, by the thread)
+  uint64_t ra_used = 0;                 // (records ensure() took from it: the misses it caught)
+  double ra_wait_ms = 0;                // (ensure's waits for a read-ahead to stop)
+  void read_ahead(int X, const std::vector<int>& es) {
+    join();
+    if (X < 0 || X >= NL || pool_of[X] < 0) return;
+    const int h = X % 2;
+    stage_e[h].clear();
+    stage_src[h].clear();
+    pf_reqs_.clear();
+    for (int e : es) {
+      if (e < lo_ || e >= hi_ || where[(size_t)X * NE + e] >= 0 || (int)pf_reqs_.size() >= S) continue;
+      pf_reqs_.push_back({X, e, stage[h] + pf_reqs_.size() * stage_rec});
+    }
+    if (pf_reqs_.empty()) { stage_layer[h] = -1; return; }
+    stage_layer[h] = X;
+    ra_issued += pf_reqs_.size();
+    ra_h_ = h;
+    ra_e_.clear(), ra_src_.clear();
+    ra_stop_.store(false, std::memory_order_relaxed);
+    const uint64_t rec = st.layers[X].rec;
+    try {
+      // (ARC_XPREDICT_BATCH=n records read together, in parallel at the SSD's queue depth as ensure() reads its
+      //  misses; the stop is checked between batches. 2 by default: the 35B at 4 GB, cold, gained +5.1 % with 1,
+      //  +10.1 % with 2, +9.6 % with 4, +8.0 % with 8; 2 wasted the fewest reads of the three (2026-12-07))
+      static const size_t batch = getenv("ARC_XPREDICT_BATCH") ? std::max(1, atoi(getenv("ARC_XPREDICT_BATCH"))) : 2;
+      pf_ = std::thread([this, rec] {
+        const auto t0 = std::chrono::steady_clock::now();
+        try {
+          for (size_t i = 0; i < pf_reqs_.size() && !ra_stop_.load(std::memory_order_relaxed); i += batch) {
+            std::vector<ExpertStore::Req> part(pf_reqs_.begin() + i, pf_reqs_.begin() + std::min(pf_reqs_.size(), i + batch));
+            st.read(part, 0, true, false);
+            for (const auto& r : part) {
+              ra_e_.push_back(r.expert);
+              ra_src_.push_back(r.src);
+              ra_bytes += rec;
+            }
+          }
+        } catch (const std::exception&) {  // (speculative: what was read is kept, the rest ensure() reads itself)
+        }
+        pf_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      });
+    } catch (const std::exception&) {  // (no thread: nothing staged)
+      ra_h_ = -1;
+      stage_layer[h] = -1;
     }
   }
 
@@ -1363,7 +1435,7 @@ struct XCache {
       std::vector<uint8_t> used_rec(S, 0);
       if (first) {
         for (size_t i = 0; i < miss.size(); ++i)
-          if (pre[miss[i]] >= 0) used_rec[pre[miss[i]]] = 1;
+          if (pre[miss[i]] >= 0) used_rec[pre[miss[i]]] = 1, ra_used += !prompt;  // (one token: a read-ahead's)
       } else {
         zrt::sync();
         ++rounds;

@@ -469,6 +469,210 @@
     ++gap_n_[kind];
     gap_on_ = false;
   }
+  // ---- ARC_XPREDICT (2026-12-07, item 1 of the queue: streamed MoE misses read ahead). A one-token layer l runs
+  //      layer l+1's router on its own MoE input (the stacked router's Q8_0 rows on the int8 input through linear(),
+  //      or the router's f32 rows on the f32 block input where the router is f32: Qwen4 / Flash Next precise), read
+  //      with layer l's routing read (the queue is idle then: no wait of its own).
+  //   =stats: a diagnostic. Layer l+1's split path compares the prediction's top 8 / 16 with the experts it chose:
+  //      the misses it would have caught, the reads it would have wasted, per layer (expert_stats). Any standard
+  //      router family (not Gemma 4, Inkling, DeepSeek-V4.1, multi-GPU); how a family joins the read-ahead's list.
+  //   =1: the read-ahead, for the families whose stats passed (>= 50 % of the misses caught, <= ~1 wasted read a
+  //      caught one): qwen35moe (the 35B-A3B at 4 GB, the laptop: 69 % caught, 0.63 wasted a caught one). Qwen4 /
+  //      qwen4exp did not (47-49 % at 2.1-2.7 wasted): refused with a note. After ensure(l), the top 8 of layer
+  //      l+1 not cached are read on the prefetch thread into staging (XCache::read_ahead): staging only, nothing
+  //      evicted, a record copied by ensure(l+1) only when the routing chose its expert. The routing is computed
+  //      and used as before: bit for bit. Engaged while the last 8 tokens missed >= ARC_XPREDICT_MIN experts a
+  //      token on average (4: ~4 x 0.67 ms x 69 % caught against ~1 ms of prediction GEMVs a token on the
+  //      laptop); not engaged, no prediction GEMV is launched.
+  cl_mem xpred_[2] = {nullptr, nullptr};
+  int xpred_l_[2] = {-1, -1};
+  std::vector<int> xp_ord_[2];  // (a fetched prediction's top 16, most likely first)
+  int xp_ord_l_[2] = {-1, -1};
+  uint64_t xp_layers_ = 0, xp_used_ = 0, xp_in8_ = 0, xp_in16_ = 0, xp_miss_ = 0, xp_miss8_ = 0, xp_miss16_ = 0;
+  // (0 off, 1 the read-ahead, 2 the stats alone)
+  static int xpredict_mode() {
+    static const int m = [] {
+      const char* v = getenv("ARC_XPREDICT");
+      if (!v) return 0;
+      if (!strcmp(v, "stats")) return 2;
+      return atoi(v) != 0 ? 1 : 0;
+    }();
+    return m;
+  }
+  bool xpredict_ok() const {
+    return xpredict_mode() && xc_ && hp.moe_std && !hp.gemma && !hp.inkling && !hp.ds41 && !tp_moe();
+  }
+  // (the read-ahead's families: those whose ARC_XPREDICT=stats run passed; others are said once and run the stats)
+  bool xpredict_reads() {
+    if (xpredict_mode() != 1 || !xpredict_ok()) return false;
+    static const bool fam = hp.arch == "qwen35moe" && !hp.hc && !hp.qwen4;
+    static bool said = false;
+    if (!fam && !said) {
+      said = true;
+      zlog::eprintf("inferzero: ARC_XPREDICT=1: no read-ahead for this model (%s): its prediction's stats have not "
+                    "passed (Qwen4 / qwen4exp: 47-49 %% of the misses caught at 2.1-2.7 wasted reads a caught one); "
+                    "the stats alone, as ARC_XPREDICT=stats\n", hp.arch.c_str());
+    }
+    return fam;
+  }
+  // (engaged: the last 8 tokens' misses a token, read at each token's first MoE layer)
+  int xp_prev_il_ = 1 << 30;
+  uint64_t xp_tok_m0_ = 0;
+  int xp_win_[8] = {0}, xp_win_n_ = 0;
+  bool xp_engaged_ = true;
+  uint64_t xp_tok_on_ = 0, xp_tok_off_ = 0;
+  void xpredict_token(const Layer& L) {
+    if (L.il > xp_prev_il_) { xp_prev_il_ = L.il; return; }
+    xp_prev_il_ = L.il;
+    const uint64_t m = xc_->misses;
+    if (xp_tok_m0_ || m) {
+      xp_win_[xp_win_n_++ % 8] = (int)(m - xp_tok_m0_);
+      const int n = std::min(xp_win_n_, 8);
+      int s = 0;
+      for (int i = 0; i < n; ++i) s += xp_win_[i];
+      static const double mn = getenv("ARC_XPREDICT_MIN") ? atof(getenv("ARC_XPREDICT_MIN")) : 4.0;
+      xp_engaged_ = s >= mn * n;
+    }
+    xp_tok_m0_ = m;
+    ++(xp_engaged_ ? xp_tok_on_ : xp_tok_off_);
+  }
+  void xpredict_launch(const Layer& L, int Mp) {
+    if (!xpredict_ok()) return;
+    const bool reads = xpredict_reads();
+    if (reads) {
+      xpredict_token(L);
+      if (!xp_engaged_) return;
+    }
+    const int nx = L.il + 1;
+    if (nx < 0 || nx >= (int)layers_.size()) return;
+    const Layer& N = layers_[nx];
+    const int NR = hp.router_rows(), h = nx % 2;
+    if (!xpred_[h]) xpred_[h] = buf((size_t)NR * 4);
+    if (N.router_bf16) {
+      gemm::F32In a;
+      a.in = hco_, a.ld_in = hp.n_embd, a.K = hp.n_embd, a.w = N.router_bf16;
+      a.wtype = N.router_w32 ? (int)GGML_F32 : (int)GGML_BF16;
+      a.N = NR, a.C = xpred_[h], a.ldc = NR, a.T = 1, a.Mp = Mp, a.tiles_from = INT_MAX;
+      linear_f32("xpredict", a);
+    } else if (N.router.raw) {
+      linear("xpredict", N.router, Mp, xpred_[h], NR, 0, 0, true);
+    } else {
+      return;
+    }
+    xpred_l_[h] = nx;
+  }
+  // (the prediction for layer `lay`, read once: its top 16 in xp_ord_; false: none launched for it)
+  bool xpredict_fetch(int lay) {
+    const int h = ((lay % 2) + 2) % 2;
+    if (xp_ord_l_[h] == lay) return true;
+    if (xpred_l_[h] != lay) return false;
+    xpred_l_[h] = -1;
+    const int NE = hp.n_expert;
+    std::vector<float> lg((size_t)hp.router_rows());
+    CL_CHECK(clEnqueueReadBuffer(cl_.queue, xpred_[h], CL_TRUE, 0, lg.size() * 4, lg.data(), 0, nullptr, nullptr));
+    std::vector<int> ord(NE);
+    for (int e = 0; e < NE; ++e) ord[e] = e;
+    const int k16 = std::min(16, NE);
+    std::partial_sort(ord.begin(), ord.begin() + k16, ord.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    ord.resize(k16);
+    xp_ord_[h] = std::move(ord);
+    xp_ord_l_[h] = lay;
+    return true;
+  }
+  // After layer l's routing read (split path): the stats of l's prediction, then l+1's prediction fetched for the
+  // read-ahead that stream_layer starts after ensure(l)
+  int xp_ra_l_ = -1;  // (the layer whose read-ahead list xp_ord_ holds for stream_layer)
+  void xpredict_after_read(const Layer& L, const std::vector<int>& tl1) {
+    if (!xpredict_ok()) return;
+    xpredict_check(L, tl1);
+    xp_ra_l_ = xpredict_reads() && xpredict_fetch(L.il + 1) ? L.il + 1 : -1;
+  }
+  void xpredict_read_ahead(const Layer& L) {
+    if (xp_ra_l_ != L.il + 1 || xp_ra_l_ < 0) return;
+    const int h = xp_ra_l_ % 2;
+    std::vector<int> es(xp_ord_[h].begin(), xp_ord_[h].begin() + std::min<size_t>(8, xp_ord_[h].size()));
+    xc_->read_ahead(xp_ra_l_, es);
+    xp_ra_l_ = -1;
+  }
+  void xpredict_check(const Layer& L, const std::vector<int>& tl1) {
+    if (!xpredict_fetch(L.il)) return;
+    const int h = L.il % 2;
+    xp_ord_l_[h] = -1;  // (used once)
+    const int NE = hp.n_expert, NU = hp.n_expert_used;
+    const std::vector<int>& ord = xp_ord_[h];
+    const int k16 = (int)ord.size();
+    std::vector<uint8_t> rank(NE, 0);  // (1: in the top 8, 2: in the top 16 only)
+    for (int i = 0; i < k16; ++i) rank[ord[i]] = i < 8 ? 1 : 2;
+    ++xp_layers_;
+    if (xp_l_.size() < layers_.size()) xp_l_.resize(layers_.size());
+    XpLayer& pl = xp_l_[L.il];
+    ++pl.n;
+    std::vector<uint8_t> chosen(NE, 0);
+    for (int t = 0; t < tl1[0] && t < NU; ++t) {
+      const int e = tl1[1 + 3 * t];
+      if (e < 0 || e >= NE) continue;
+      chosen[e] = 1;
+      const bool miss = !xc_->cached(L.il, e);
+      ++xp_used_;
+      xp_in8_ += rank[e] == 1, xp_in16_ += rank[e] != 0;
+      if (miss) ++xp_miss_, xp_miss8_ += rank[e] == 1, xp_miss16_ += rank[e] != 0;
+      if (miss) ++pl.miss, pl.c8 += rank[e] == 1, pl.c16 += rank[e] != 0;
+    }
+    // (the reads a read-ahead would issue: the predicted experts not cached; wasted when the routing did not choose
+    //  them. Bytes: the layer's record size)
+    const uint64_t rec = xc_->st.layers[L.il].rec;
+    for (int i = 0; i < k16; ++i) {
+      const int e = ord[i];
+      if (xc_->cached(L.il, e)) continue;
+      const bool top8 = i < 8;
+      if (chosen[e]) continue;
+      if (top8) ++pl.w8, xp_wb8_ += rec;
+      ++pl.w16, xp_wb16_ += rec;
+    }
+  }
+  struct XpLayer { uint64_t n = 0, miss = 0, c8 = 0, c16 = 0, w8 = 0, w16 = 0; };
+  std::vector<XpLayer> xp_l_;
+  uint64_t xp_wb8_ = 0, xp_wb16_ = 0;
+  std::string xpredict_stats() const {
+    if (!xp_layers_) return "";
+    char b[300];
+    std::string ra;
+    if (xc_ && xc_->ra_issued) {  // (ARC_XPREDICT=1: the read-ahead itself)
+      const XCache& x = *xc_;
+      const uint64_t used = x.ra_used, rd = x.ra_read, by = x.ra_bytes.load();
+      snprintf(b, sizeof b,
+               "\nARC_XPREDICT read-ahead: %llu records asked, %llu read (%.2f GB), %llu used by ensure (misses caught), "
+               "%llu wasted; ensure waited %.0f ms for it to stop; engaged %llu tokens, off %llu",
+               (unsigned long long)x.ra_issued, (unsigned long long)rd, by / 1e9, (unsigned long long)used,
+               (unsigned long long)(rd > used ? rd - used : 0), x.ra_wait_ms, (unsigned long long)xp_tok_on_,
+               (unsigned long long)xp_tok_off_);
+      ra = b;
+    }
+    snprintf(b, sizeof b,
+             "\nARC_XPREDICT: %llu layers; the chosen experts in the prediction's top 8 %.1f %%, top 16 %.1f %%; the "
+             "misses %llu, caught by the top 8 %.1f %%, top 16 %.1f %%",
+             (unsigned long long)xp_layers_, 100.0 * xp_in8_ / std::max<uint64_t>(1, xp_used_),
+             100.0 * xp_in16_ / std::max<uint64_t>(1, xp_used_), (unsigned long long)xp_miss_,
+             100.0 * xp_miss8_ / std::max<uint64_t>(1, xp_miss_), 100.0 * xp_miss16_ / std::max<uint64_t>(1, xp_miss_));
+    std::string s = ra + b;
+    uint64_t w8 = 0, w16 = 0, c8 = 0, c16 = 0;
+    for (const auto& p : xp_l_) w8 += p.w8, w16 += p.w16, c8 += p.c8, c16 += p.c16;
+    snprintf(b, sizeof b,
+             "\nARC_XPREDICT reads: top 8 %llu caught / %llu wasted (%.2f GB wasted), top 16 %llu caught / %llu wasted "
+             "(%.2f GB wasted)\nARC_XPREDICT per layer: layer steps misses caught8 wasted8 caught16 wasted16",
+             (unsigned long long)c8, (unsigned long long)w8, xp_wb8_ / 1e9, (unsigned long long)c16,
+             (unsigned long long)w16, xp_wb16_ / 1e9);
+    s += b;
+    for (size_t l = 0; l < xp_l_.size(); ++l) {
+      const XpLayer& p = xp_l_[l];
+      if (!p.n) continue;
+      snprintf(b, sizeof b, "\nARC_XPREDICT layer %zu %llu %llu %llu %llu %llu %llu", l, (unsigned long long)p.n,
+               (unsigned long long)p.miss, (unsigned long long)p.c8, (unsigned long long)p.w8, (unsigned long long)p.c16,
+               (unsigned long long)p.w16);
+      s += b;
+    }
+    return s;
+  }
   void stream_layer(Layer& L, int T, bool gemm, const int* tl1 = nullptr) {
     const int NU = hp.n_expert_used;
     const auto h0 = hclk::now();
@@ -495,6 +699,7 @@
     xc_->keep_front = hp.inkling && std::find(ink_order_.begin() + std::min(ink_pos_, ink_order_.size()), ink_order_.end(), L.il) !=
                                         ink_order_.end();
     xc_->ensure(L.il, ids.data(), ids.size(), T > 8, gemm);
+    if (T == 1) xpredict_read_ahead(L);  // (ARC_XPREDICT=1: the next layer's likely misses, read while the GPU runs)
     const double ens_ms = hms(h1);
     hst_ensure_ms_ += ens_ms;
     if (T == 1) gen_sync_ms_ += sync_ms, gen_ensure_ms_ += ens_ms, ++gen_waits_;
@@ -577,7 +782,7 @@
     char h[160];
     snprintf(h, sizeof h, "\nhost: routing reads %.0f ms (waiting for the GPU), ensure %.0f ms, PLE rows %.0f ms",
              hst_sync_ms_, hst_ensure_ms_, hst_ple_ms_);
-    std::string out = r + h;
+    std::string out = r + h + xpredict_stats();
     if (const std::string xh = x.xhist_line(); !xh.empty()) out += "\n" + xh;  // (ARC_XHIST, zero/xcache.h)
     if (xcpu_n_) {  // (ARC_XCPU, zero/cpu/engine_xcpu.h)
       char c[260];
