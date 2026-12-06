@@ -108,6 +108,18 @@ That property is what every speed change is held to:
     this card are a `gemm` (QTYPE 103) and a `gemv` (Q2F) form, as on main; Qwen4 has no rows for this card yet).
   - Launches: unchanged. The `--ctx auto` key adds the form ("|hcb8"), so sizes worked out with the f32 rows are
     worked out again.
+  - **Arc Pro B60** (MaineTim, #121; Linux, driver 26.40.40196, precise mode, every expert cached), `--bench-pp 4096
+    --n 128`, A B B A with `ARC_HC_Q8EXACT` (A 0, B 1), tok/s:
+
+    | Release | tg128 A / B / B / A | tg128 off -> on | pp4096 off -> on | Weights a token |
+    |---|---|---|---|---|
+    | 2026.12.07.03 (down rows only) | 40.22 / 47.86 / 47.81 / 44.64 | 44.6 -> 47.8 (+7.2 %) | 439.2 -> 443.7 (+1.0 %) | 3,620 -> 3,085 MB |
+    | 2026.12.07.04 (both) | 41.30 / 52.25 / 52.12 / 44.59 | 44.6 -> 52.2 (+17.0 %) | 439.2 -> 445.4 (+1.4 %) | 3,620 -> 2,623 MB |
+
+    (Off is the second A run each time: .03's first A run had 135 expert misses, and .04's first A run spent 8.1 s
+    building the generation kernels after the update, 41.30 without that step.) The median step went 22.0 -> 18.9
+    ms. The card's driver reports no spills for the mixer kernels. At 52 tok/s the B60 reads 137 GB/s, 31 % of its
+    measured 446 GB/s. 2,623 MB at that bandwidth would take 5.9 ms, so most of the 18.9 ms step is not weight reads.
 
 - **2026-12-07, Qwen4-35B-A3B: the HC mixers' rows as Q8_0, not f32** (`hc_mixer_weight` in `zero/engine_load.h`;
   `ARC_HC_Q8EXACT=0` the f32 rows of before). Qwen4's mixer tensors are Q8_0 in its file
