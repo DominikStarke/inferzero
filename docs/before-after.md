@@ -80,6 +80,45 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, streamed MoE models: the next layer's experts read ahead in one-token steps, opt-in
+  (`ARC_XPREDICT=1`, qwen35moe only)** (`zero/engine_stream.h`, `zero/engine_moe.h`, `XCache::read_ahead` in
+  `zero/xcache.h`). Layer l+1's router runs on layer l's MoE input (its own weight type, the existing GEMV path). The
+  top 8 experts not cached are read from the SSD into staging while layer l's kernels run. A staged record is
+  copied by `ensure(l+1)` only if the routing chose its expert; nothing is evicted for a guess, and the routing is
+  computed and used as before. Engaged while the last 8 tokens missed >= 4 experts a token on average.
+  - The prediction's stats (`ARC_XPREDICT=stats`, kept in the build; tg128 after a 3,000-character prompt, a 4 GB
+    cache): the share of the misses that the top 8 caught, and the records read for nothing per caught one:
+
+    | Model | All layers | Layers 1-4 | Layers 5+ |
+    |---|---|---|---|
+    | Qwen3.6 35B-A3B | 69.1 % at 0.63 | 56.4 % at 1.23 | 71.6 % at 0.54 |
+    | Qwen4 35B-A3B, fast | 48.7 % at 2.13 | 41.1 % at 3.45 | 49.8 % at 1.97 |
+    | Qwen4 35B-A3B, precise | 46.5 % at 2.69 | 38.4 % at 4.76 | 47.7 % at 2.44 |
+
+    Qwen4 is below the 50 % bar (a per-layer gate does not lift it), so `=1` reads nothing for it and says so; a
+    family joins the allow-list only after its own stats pass (>= 50 % caught, <= ~1 wasted a caught).
+  - Speed, the laptop (125H), the 35B, tg128 after the same prompt, A B B A (A off, B on), tok/s:
+
+    | Cache | Read one at a time | Read two at a time (the default) |
+    |---|---|---|
+    | 4 GB, cold | 13.46 -> 14.15 (+5.1 %, drift 0.1 %) | 13.33 -> 14.58 (+9.3 %, drift 1.8 %); another run +10.1 % |
+    | 4 GB, warm | 13.73 -> 14.11 (+2.7 %, drift 4.1 %) | – |
+    | 8 GB, cold | 17.77 -> 18.10 (+1.9 %, drift 0 %) | 17.73 -> 18.67 (+5.3 %, drift 0.2 %) |
+    | 8 GB, warm | 18.23 -> 19.03 (+4.4 %, drift 8.0 %) | – |
+    | 14 GB, cold (one run each) | – | 20.50 -> 20.67 (98.1 % hits: engaged 48 tokens, off 81) |
+
+    Batches of 4 and 8 records at 4 GB, cold: +9.6 % and +8.0 %, with more records wasted (3,231 and 3,586 against
+    2,562 with 2). At 4 GB, two at a time, 4,800 of 8,827 misses were read ahead and ~2,500 records wasted (about 3.8 GB
+    of extra SSD reads in 128 tokens); `ensure` waited ~0.8 s in all for the read-ahead to stop between batches
+    before reading the real misses. With the threshold at 40 (8 GB) it ran in 20 tokens of 129.
+  - Accuracy: bit for bit (`--dump-logits`, the prompt + 32 tokens, a 4 GB cold cache): the 35B, the 35B with
+    `ARC_TP_SIM=1 --gpus 2`, Qwen4 fast and precise (no read-ahead), Inkling 2 Mini (not a standard router: none).
+  - Launches: none by default; while engaged, one router GEMV a layer (39 a token on the 35B). No kernel changed.
+  - VRAM / RAM: none (staging is the prefetch's). SSD: the wasted reads above.
+  - Open: a RAM tier (`ARC_XRAM_GB`, discrete cards only, so not measurable on the laptop) turns many misses into
+    RAM copies, which shrinks what a read-ahead can win and changes the threshold's meaning; a B580 / B60 owner's
+    streamed run with the tier full decides whether it helps there.
+
 - **2026-12-06, one token's experts: a row loop, opt-in (`ARC_MOE_RL_GU` / `ARC_MOE_RL_DN`, off by default)**
   (`zero/kernels/decode_moe.cl` `-DGU_RL` / `-DDN_RL`; the plan in `zero/gemm/strategies/expert.h`). A sub-group of
   `moe_gateup_q` / `moe_down_q` at TM 1 takes R groups of its rows in turn: the grid R times smaller, the decode tables

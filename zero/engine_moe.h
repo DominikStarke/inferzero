@@ -74,6 +74,7 @@
       linear("gemm_up_sh", L.up_sh, Mp, big_, 2 * Fs, Fs, 0, true);
     }
     if (gc_rl_) gc_route_set(rl, T, ldl);  // (tools/gemm_check.cpp: routings of its own, zero/gemm_check.h; null otherwise)
+    if (T == 1) xpredict_launch(L, Mp);  // (ARC_XPREDICT: the next layer's router on this layer's input, xpredict below)
     // routing, then the slots grouped by expert and their tiles
     // (the experts' plan, zero/gemm/strategies/expert.h: the routes of gate / up and down, their tiles, rows and
     //  kernels' options, by today's rules (moved from here unchanged, 2026-12-05); the routes below only read it)
@@ -228,6 +229,7 @@
       gap_on_ = true;
       split_read_ms_ += std::chrono::duration<double, std::milli>(gap_t0_ - tr).count();
       ++split_reads_;
+      xpredict_after_read(L, tl1);  // (ARC_XPREDICT: its stats, and the next layer's prediction for its read-ahead)
       xt_hit_h_.assign(1, 0);
       xt_miss_h_.assign(1, 0);
       if (xcpu) {  // (the background fills of this layer from earlier tokens: cached from here on, xcache.h fill_commit_at)

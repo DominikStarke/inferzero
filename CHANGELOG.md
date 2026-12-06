@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-07 (unreleased)
+
+- **Streamed MoE models can read the next layer's experts ahead, opt-in (`ARC_XPREDICT=1`; Qwen3.5 / 3.6 MoE models
+  only).** When a model's experts do not all fit on the GPU, each generated token waits for the experts it misses
+  to be read from the SSD. With `ARC_XPREDICT=1`, the next layer's router is run early on this layer's input, and
+  the 8 experts it ranks highest that are not cached are read while this layer computes. A record read this way is
+  used only if the real routing picks that expert, so the answers do not change and the cache keeps what it had.
+  - The 35B-A3B on the laptop, 128 tokens: +9-10 % with a 4 GB expert cache and +5 % with 8 GB. It switches itself
+    off while the last 8 tokens missed fewer than 4 experts a token (`ARC_XPREDICT_MIN`). The cost is extra SSD
+    reads: about half as many records as it catches are read for nothing.
+  - Qwen4's guesses catch too few of its misses (under 50 %), so it reads nothing ahead for Qwen4 and says so.
+    `ARC_XPREDICT=stats` prints how well the guesses would do for any standard-router MoE model, without reading.
+  - Not measured yet with a RAM tier (discrete cards), where many misses are RAM copies rather than SSD reads.
+
 ## 2026-12-06 (unreleased)
 
 - **One token's experts can loop over rows, opt-in (`ARC_MOE_RL_GU` / `ARC_MOE_RL_DN`).** In a generated token, each
