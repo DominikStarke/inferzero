@@ -80,6 +80,14 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the B-series on Linux: `attn_fa`'s 8 q heads a sub-group by default** (Qwen4 / Flash Next's precise
+  mode; `zero/gemm/kind_defaults.h` `fa_gq_linux`, `zero/gemm/attn_plan.h`). Owners' cards (`gpu_sweep`'s attention
+  kit, Qwen4-35B-A3B's precise mode at 32K, gq 4 -> 8, A B B A), every one with the logits unchanged:
+  - Linux: a B580 +3.4 % twice (attention -22 %); two B60s +6.7 % and +7.4 %; a B70 attention -14 / -17 %.
+  - Windows (a B580): attention +34 %, so Windows keeps 4 until a rerun there.
+  - The laptop (Windows, Xe-LPG): not affected, bit for bit. `tests/test_attn_plan.cpp`: every kind on Windows as
+    before; on Linux only the B-series with DPAS changes.
+
 - **2026-12-07, Qwen4-35B-A3B: the mixers' up projections as -DHC_Q8S, not f32** (`hc_q8s_rows` in
   `zero/engine_load.h`, `q8ssb_dot_v` and `HC_SBB` / `HC_SBQ` / `HC_SBD` in `zero/kernels/ops_flashnext.cl`; the type
   tag `kHcQ8S` in `zero/engine.h`). The entry below kept the down projections as Q8_0 but not the up projections:

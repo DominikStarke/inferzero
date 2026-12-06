@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next's precise mode on B-series cards under Linux: the attention groups 8 query heads, not 4.**
+  Owners measured long prompts 3-7 % faster at 32K tokens (B580 +3.4 %, B60 +6.7 % and +7.4 %, the B70's attention
+  14-17 % shorter), with the same logits. Windows keeps 4: a Windows B580's attention took 34 % longer with 8.
+  `ARC_ATTN_PLAN=gq=4` gives a Linux card the old value.
 - **Qwen4-35B-A3B generates another 15-18 % faster: the mixers' up projections read 0.31 of their bytes.** Qwen4's
   file stores them as Q6_K, which the Q8_0 form below cannot hold exactly, so they were still f32. They are now kept
   in a form of their own: each 16 values' Q6_K scale as a float, and the values as int8. It holds the file's
