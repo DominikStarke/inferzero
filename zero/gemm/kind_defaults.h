@@ -107,6 +107,7 @@ struct GpuDefaults {
   bool grf128 = false;      // the GEMMs' and 2-8 rows' GEMVs' default register file (128) where the xe2_ switches are on
   int tile_tm = 16, tile_cg = 1, tile_split_sb = 17, tile_rgroup = 4, tile_wgy_max = 8;
   int moe_gr_gu = 1, moe_gr_dn = 4, moe_cg = 1;  // the experts' (KindEntry's)
+  int moe_rl_gu = 1, moe_rl_dn = 1;  // one token's row groups a sub-group (ARC_MOE_RL_GU / _DN; 1 on every kind until measured)
   bool moe_grf128 = false;  // moe_gemm's tiles in 128 registers: the entry's, where DPAS is offered
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {

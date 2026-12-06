@@ -94,10 +94,45 @@ int main(int argc, char** argv) {
   int grg = 1, grd = 4;
   if (auto q = gu_defs.find("-DGROWS="); q != std::string::npos) grg = atoi(gu_defs.c_str() + q + 8);
   if (auto q = dn_defs.find("-DGROWS="); q != std::string::npos) grd = atoi(dn_defs.c_str() + q + 8);
+  // (-DGU_RL=R / -DDN_RL=R in the defs: R row groups a sub-group, the grid R times smaller; checked bit for bit against
+  //  the same defs without them on each layer's first step, h and y)
+  int rlg = 1, rld = 1;
+  if (auto q = gu_defs.find("-DGU_RL="); q != std::string::npos) rlg = atoi(gu_defs.c_str() + q + 8);
+  if (auto q = dn_defs.find("-DDN_RL="); q != std::string::npos) rld = atoi(dn_defs.c_str() + q + 8);
   std::vector<cl_kernel> kg(ls.size()), kd(ls.size());
   for (size_t i = 0; i < ls.size(); ++i) {
     kg[i] = build(ls[i].tg, gu_defs, "moe_gateup_q", true);
     kd[i] = build(ls[i].td, dn_defs, "moe_down_q", false);
+  }
+  printf("spill: gate/up %zu, down %zu bytes a thread (layer 0)\n", cl.spill_bytes(kg[0]), cl.spill_bytes(kd[0]));
+  if (rlg > 1 || rld > 1) {
+    const std::string g0 = "-DGROWS=" + std::to_string(grg), d0 = "-DGROWS=" + std::to_string(grd);
+    size_t dh = 0, dy = 0, nh = (size_t)NU * Fp, ny = (size_t)NU * E;
+    for (size_t li = 0; li < ls.size(); ++li) {
+      L& x = ls[li];
+      std::vector<float> h[2], y[2];
+      for (int v = 0; v < 2; ++v) {
+        cl_kernel a = v ? kg[li] : build(x.tg, g0, "moe_gateup_q", true), b = v ? kd[li] : build(x.td, d0, "moe_down_q", false);
+        const int ra = v ? rlg : 1, rb = v ? rld : 1;
+        std::vector<float> z(nh + ny, 0.0f);
+        CL_CHECK(clEnqueueWriteBuffer(cl.queue, d_h, CL_TRUE, 0, nh * 4, z.data(), 0, nullptr, nullptr));
+        CL_CHECK(clEnqueueWriteBuffer(cl.queue, d_y, CL_TRUE, 0, ny * 4, z.data(), 0, nullptr, nullptr));
+        int FF = F, KK = E, MM = M, NN = E, KD = Fp, S = NU;
+        set_args(a, 0, x.g, x.u, FF, KK, d_tabs, d_aq, d_asc, MM, d_tiles[li % nsteps], d_stok, d_h);
+        size_t gw[2] = {((size_t)((F + grg - 1) / grg + ra - 1) / ra * 16 + 255) / 256 * 256, (size_t)NU}, lw[2] = {256, 1};
+        CL_CHECK(clEnqueueNDRangeKernel(cl.queue, a, 2, nullptr, gw, lw, 0, nullptr, nullptr));
+        set_args(b, 0, x.d, NN, KD, d_tabs, d_hq, d_hsc, S, d_tiles[li % nsteps], d_swt, d_y);
+        size_t gd[2] = {((size_t)((E + grd - 1) / grd + rb - 1) / rb * 16 + 255) / 256 * 256, (size_t)NU};
+        CL_CHECK(clEnqueueNDRangeKernel(cl.queue, b, 2, nullptr, gd, lw, 0, nullptr, nullptr));
+        h[v].resize(nh), y[v].resize(ny);
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, d_h, CL_TRUE, 0, nh * 4, h[v].data(), 0, nullptr, nullptr));
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, d_y, CL_TRUE, 0, ny * 4, y[v].data(), 0, nullptr, nullptr));
+      }
+      for (size_t i = 0; i < nh; ++i) dh += memcmp(&h[0][i], &h[1][i], 4) != 0;
+      for (size_t i = 0; i < ny; ++i) dy += memcmp(&y[0][i], &y[1][i], 4) != 0;
+    }
+    printf("against GROWS alone, %zu layers: h %zu, y %zu values differ -> %s\n", ls.size(), dh, dy,
+           dh || dy ? "DIFFERENT" : "bit for bit");
   }
   double bytes_g = 0, bytes_d = 0;
   for (auto& x : ls) {
@@ -113,12 +148,12 @@ int main(int argc, char** argv) {
       L& x = ls[li];
       int FF = F, KK = E, MM = M;
       set_args(kg[li], 0, x.g, x.u, FF, KK, d_tabs, d_aq, d_asc, MM, d_tiles[s], d_stok, d_h);
-      size_t gw[2] = {((size_t)(F + grg - 1) / grg * 16 + 255) / 256 * 256, (size_t)NU}, lw[2] = {256, 1};
+      size_t gw[2] = {((size_t)((F + grg - 1) / grg + rlg - 1) / rlg * 16 + 255) / 256 * 256, (size_t)NU}, lw[2] = {256, 1};
       cl_event e1, e2;
       CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kg[li], 2, nullptr, gw, lw, 0, nullptr, &e1));
       int NN = E, KD = Fp, S = NU;
       set_args(kd[li], 0, x.d, NN, KD, d_tabs, d_hq, d_hsc, S, d_tiles[s], d_swt, d_y);
-      size_t gd[2] = {((size_t)(E + grd - 1) / grd * 16 + 255) / 256 * 256, (size_t)NU};
+      size_t gd[2] = {((size_t)((E + grd - 1) / grd + rld - 1) / rld * 16 + 255) / 256 * 256, (size_t)NU};
       CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kd[li], 2, nullptr, gd, lw, 0, nullptr, &e2));
       clFinish(cl.queue);
       tg += ClRt::event_ms(e1);

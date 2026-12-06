@@ -80,6 +80,29 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-06, one token's experts: a row loop, opt-in (`ARC_MOE_RL_GU` / `ARC_MOE_RL_DN`, off by default)**
+  (`zero/kernels/decode_moe.cl` `-DGU_RL` / `-DDN_RL`; the plan in `zero/gemm/strategies/expert.h`). A sub-group of
+  `moe_gateup_q` / `moe_down_q` at TM 1 takes R groups of its rows in turn: the grid R times smaller, the decode tables
+  staged in shared memory once for R times the rows.
+  - Kernels, `moe_bench` (the 35B, 40 layers, the 125H): gate / up R 1 / 2 / 4 / 8 151 / 141 / 140 / 200 us; down (4
+    rows) R 1 / 2 / 4 97 / 93 / 91 us. Bit for bit against R 1 (h and y, every layer).
+  - Generation, the laptop, `--bench-pp N --n 256`, A B B A (A off, B R 4 / 4), tok/s:
+
+    | Model | 4K: A / B / B / A | 32K: A / B / B / A |
+    |---|---|---|
+    | Qwen3.6 35B-A3B | 21.48 / 21.56 / 21.88 / 21.77 (+0.4 %) | 19.97 / 19.68 / 19.76 / 19.96 (-1.2 %) |
+    | Qwen4 35B-A3B, precise | 11.77 / 12.32 / 12.12 / 11.62 (+4.5 %) | 10.89 / 10.97 / 10.97 / 10.95 (+0.5 %) |
+    | Qwen4 35B-A3B, fast | 13.38 / 13.77 / 13.88 / 13.85 (+1.5 %) | 13.24 / 13.28 / 13.15 / 13.18 (0 %) |
+
+    Qwen4's first A runs at 4K still read experts from the SSD (169-428 misses; none after). The kernel gain is ~0.3 ms
+    a token of ~47-90: within the drift, and not the same at 4K and 32K. Off by default on every kind.
+  - The logits: bit for bit with R 4 / 4 (`--dump-logits`, a 3,000-character prompt + 32 tokens): the 35B, Qwen4
+    precise and fast, Inkling 2 Mini.
+  - Spills (ocloc 26.40; mtl-h, arl-h, dg2-g10, bmg-g21, ptl-h): 0 with R 1 and 4 for every one-token form of the
+    Qwen models and Inkling, but NVFP4's down rows with `-DFV` (Inkling): 32 bytes on Meteor Lake with R 4, so the
+    plan keeps NVFP4's down at R 1.
+  - VRAM / RAM: none.
+
 - **2026-12-06, `attn_q8`'s tile loop: 1,074 -> 973 instructions, the same results** (`zero/kernels/ops_attn.cl`:
   `b % nbc` carried by the loop; the V scale read in every lane, then selected; the K / V / scale reads as 32-bit
   offsets from pointers set once; P's 8-bit factor by `native_divide`, `PV_PACK`, shared with `attn_split` and the
