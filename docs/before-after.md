@@ -80,6 +80,47 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, Qwen4-35B-A3B: the HC mixers' rows as Q8_0, not f32** (`hc_mixer_weight` in `zero/engine_load.h`;
+  `ARC_HC_Q8EXACT=0` the f32 rows of before). Qwen4's mixer tensors are Q8_0 in its file
+  (`blk.N.hc_attn_down_inject.weight` Q8_0 [8192, 260] and so on). `hc_bf16()` is on in both of Qwen4's modes, and
+  `hc_exact_weight` kept every value that is not exact in BF16 as f32. The loader now requantizes the values to the
+  engine's Q8_0 form and keeps that form when it dequantizes to the same floats, compared byte for byte. The kernels
+  are the existing default forms of `hc_down1` / `hc_up1` / `hc_gemm_f32`, still on f32 inputs; no kernel changed.
+  - Where the time was (`--bench-pp 4096 --n 128 --prof-gen`, before): `hc_up1` + `hc_down1` were 33.5 % of a
+    generated token's GPU time in precise mode (1,911 + 1,712 ms over 10,368 calls each) and 35.1 % in fast mode.
+  - `bench/hc_bench` at Qwen4's shape (E 2048, 4 streams, low rank 256, 80 mixers back to back), µs a call:
+
+    | Rows | hc_down1 | hc_up1 | Both |
+    |---|---|---|---|
+    | f32 (before) | 156.9 | 161.3 | 318 |
+    | BF16 | 84.9 | 77.4 | 162 |
+    | Q8_0 (after) | 40.8 | 40.3 | 81 |
+
+  - Speed, the laptop, `--bench-pp 4096 --n 128`, A B B A (A `ARC_HC_Q8EXACT=0`, B the default), tok/s:
+
+    | Mode | tg128 | pp4096 (best of 3) |
+    |---|---|---|
+    | Precise | 11.75 -> 13.17 (+12.1 %, drift 7.0 %); again 11.82 -> 13.77 (+16.5 %, drift 6.9 %) | 147.3 -> 154.0 (+4.5 %, drift 1.0 %) |
+    | Fast | 12.88 -> 15.40 (+19.6 %, drift 1.8 %) | 324.7 -> 357.8 (+10.2 %, drift 0.1 %) |
+
+  - Accuracy, against the f32 reference (`tools/ref_forward`), 480 tokens of prose (qwen-prose-3584's first 480):
+    - The prompt path (`hc_gemm_f32`): the same KL with both forms. Its Q8_0 form multiplies each value as d x q,
+      the products of the f32 form. Precise 0.00232 (max 0.171, same top token 474 / 480); fast 0.02027 (max 0.837,
+      444 / 480; the fast mode's limit is ~0.05).
+    - The decode path (`--kl-decode`), f32 -> Q8_0 rows: precise 0.00394 (max 0.208, 99.1 % without near-ties) ->
+      0.00126 (max 0.035, 100 %); fast 0.01737 (max 0.670, 95.7 %) -> 0.01566 (max 0.371, 96.1 %). This gain is
+      rounding order, not accuracy: `hc_down1` / `hc_up1` sum q x x and then multiply by d. With the Q8_0 kernels
+      changed for a test to multiply d x q into each product, the Q8_0 rows gave exactly the f32 rows' 0.00394 /
+      0.208. Qwen4's one-token path is that sensitive to rounding at this level. Both forms are accurate to ~1e-7
+      against a double-precision sum (`hc_bench HC_CMP=1`). The same with a 12 GiB expert cache for both forms and
+      with `ARC_HC_UPQ=0` (the fused quantization: bit-identical).
+  - VRAM: 0.5 GiB less for the mixers (the engine's buffers 17.68 -> 17.18 GiB with a 12 GiB cache). By default the
+    expert cache takes it: 13.98 -> 14.46 GiB (8,740 -> 9,044 slots).
+  - `ARC_HC_Q8EXACT=0` is the code of before, bit for bit (`--dump-logits` on the golden prompt against main's runz:
+    precise 9022F2FA10582843, fast A8CD0394EE4B1A42). Golden set, the default: new hashes for base A509AFA87F48CDF2,
+    short, mtp and tp2; `fusion` (`ARC_GDN_FUSE=0`) equals base; `layer` is not run (`--split layer` refuses Qwen4).
+  - Launches: unchanged. Flash Next's BF16 mixer rows are kept as BF16, as before.
+
 - **2026-12-07, streamed MoE models: the next layer's experts read ahead in one-token steps, opt-in
   (`ARC_XPREDICT=1`, qwen35moe only)** (`zero/engine_stream.h`, `zero/engine_moe.h`, `XCache::read_ahead` in
   `zero/xcache.h`). Layer l+1's router runs on layer l's MoE input (its own weight type, the existing GEMV path). The

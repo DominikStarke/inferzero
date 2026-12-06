@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4-35B-A3B generates 12-20 % faster: its hyper-connection mixers read a quarter of the bytes.** Qwen4's file
+  stores the mixers' matrices as Q8_0. The engine kept them as f32 (about 8.5 MB a mixer, 81 mixers a token), which
+  made the two mixer kernels a third of a generated token's GPU time on the laptop. They are now kept as Q8_0 when
+  the values come back exactly the same, which the loader checks value by value. The mixers still compute with f32
+  inputs, as before.
+  - The laptop, tg128 after a 4K prompt: precise mode 11.8 -> 13.2-13.8 tok/s (+12-17 %), fast mode 12.9 -> 15.4
+    (+20 %). The 4K prompt: +4.5 % precise, +10 % fast. About 0.5 GiB more of the expert cache fits on the GPU.
+  - Accuracy: the prompt path's logits do not change. Single tokens add their sums in another order. The KL
+    against the f32 reference stays within the limits (precise 0.0013, fast 0.016 on 480 tokens).
+  - `ARC_HC_Q8EXACT=0` keeps the f32 rows. Flash Next is not affected (its mixers are BF16).
+- **`bench/hc_bench`: a micro-benchmark of the one-token HC mixers** (`hc_down1` + `hc_up1`, Q8_0 / BF16 / f32
+  rows, any shape; `HC_CMP=1` checks the Q8_0 and f32 forms against a double-precision sum).
 - **Streamed MoE models can read the next layer's experts ahead, opt-in (`ARC_XPREDICT=1`; Qwen3.5 / 3.6 MoE models
   only).** When a model's experts do not all fit on the GPU, each generated token waits for the experts it misses
   to be read from the SSD. With `ARC_XPREDICT=1`, the next layer's router is run early on this layer's input, and
