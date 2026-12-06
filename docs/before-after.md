@@ -80,6 +80,14 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, fixed: `ARC_XPREDICT=1` refused (Qwen4) ran the statistics anyway** (`zero/engine_stream.h`
+  `xpredict_ok`). Before, a refused `=1` still launched the next layer's router and read each prediction back on the
+  CPU, blocking. Owners' Qwen4: a B60 tg256 43.5 -> 42.0 (-3.5 %, drift 0.3 %), the split path's "all hits ... to the
+  first expert kernel" 6 -> 74-77 ms; a B580 -2.6 %; another B60 about -4 %. After: off, one note, nothing launched.
+  - The laptop, Qwen4 precise, a 4 GB expert cache: the logits of unset and `=1` the same (golden prompt, 32
+    generated tokens); tg128 unset / `=1` / `=1` / unset 14.50 (the first, cold run) / 15.93 / 16.26 / 16.33 tok/s;
+    no stats lines. The 35B (allowed) still reads ahead: 3,461 misses caught in 128 tokens.
+
 - **2026-12-07, Qwen4-35B-A3B: the mixers' up projections as -DHC_Q8S, not f32** (`hc_q8s_rows` in
   `zero/engine_load.h`, `q8ssb_dot_v` and `HC_SBB` / `HC_SBQ` / `HC_SBD` in `zero/kernels/ops_flashnext.cl`; the type
   tag `kHcQ8S` in `zero/engine.h`). The entry below kept the down projections as Q8_0 but not the up projections:

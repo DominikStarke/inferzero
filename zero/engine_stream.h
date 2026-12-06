@@ -489,7 +489,7 @@
   std::vector<int> xp_ord_[2];  // (a fetched prediction's top 16, most likely first)
   int xp_ord_l_[2] = {-1, -1};
   uint64_t xp_layers_ = 0, xp_used_ = 0, xp_in8_ = 0, xp_in16_ = 0, xp_miss_ = 0, xp_miss8_ = 0, xp_miss16_ = 0;
-  // (0 off, 1 the read-ahead, 2 the stats alone)
+  // (0 off, 1 the read-ahead (its families only, xpredict_fam), 2 the stats alone)
   static int xpredict_mode() {
     static const int m = [] {
       const char* v = getenv("ARC_XPREDICT");
@@ -499,22 +499,27 @@
     }();
     return m;
   }
+  // (the read-ahead's families: those whose ARC_XPREDICT=stats run passed)
+  bool xpredict_fam() const { return hp.arch == "qwen35moe" && !hp.hc && !hp.qwen4; }
+  // (=1 on another family is refused, said once: off, nothing launched or read, bit for bit and as fast as =0; the
+  //  stats only with ARC_XPREDICT=stats. Until 2026-12-07 a refused =1 ran the stats: tg -2.6 to -4 % on the
+  //  B60 / B580's Qwen4, its blocking reads of the prediction)
   bool xpredict_ok() const {
-    return xpredict_mode() && xc_ && hp.moe_std && !hp.gemma && !hp.inkling && !hp.ds41 && !tp_moe();
-  }
-  // (the read-ahead's families: those whose ARC_XPREDICT=stats run passed; others are said once and run the stats)
-  bool xpredict_reads() {
-    if (xpredict_mode() != 1 || !xpredict_ok()) return false;
-    static const bool fam = hp.arch == "qwen35moe" && !hp.hc && !hp.qwen4;
-    static bool said = false;
-    if (!fam && !said) {
-      said = true;
-      zlog::eprintf("inferzero: ARC_XPREDICT=1: no read-ahead for this model (%s): its prediction's stats have not "
-                    "passed (Qwen4 / qwen4exp: 47-49 %% of the misses caught at 2.1-2.7 wasted reads a caught one); "
-                    "the stats alone, as ARC_XPREDICT=stats\n", hp.arch.c_str());
+    const int m = xpredict_mode();
+    if (!m || !xc_ || !hp.moe_std || hp.gemma || hp.inkling || hp.ds41 || tp_moe()) return false;
+    if (m == 1 && !xpredict_fam()) {
+      static bool said = false;
+      if (!said) {
+        said = true;
+        zlog::eprintf("inferzero: ARC_XPREDICT=1: off for this model (%s): its prediction's stats have not passed "
+                      "(Qwen4 / qwen4exp: 47-49 %% of the misses caught at 2.1-2.7 wasted reads a caught one); "
+                      "ARC_XPREDICT=stats prints them\n", hp.arch.c_str());
+      }
+      return false;
     }
-    return fam;
+    return true;
   }
+  bool xpredict_reads() const { return xpredict_mode() == 1 && xpredict_ok(); }
   // (engaged: the last 8 tokens' misses a token, read at each token's first MoE layer)
   int xp_prev_il_ = 1 << 30;
   uint64_t xp_tok_m0_ = 0;
