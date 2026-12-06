@@ -11,6 +11,13 @@
   - NVFP4's down rows keep R 1 (that form spilled on Meteor Lake).
 - **`bench/gdn_bench`: a micro-benchmark of the one-token DeltaNet recurrence.** It shows `gdn_recur` at the speed of
   reading and writing its state (64-69 GB/s on the laptop), when measured back to back (`GDN_BUSY=1`).
+- **`gpu_sweep`'s attention kit now tunes Qwen4's fast mode on the layers that use it.** Two fixes, in
+  `bench/gpu_sweep.ps1` and `bench/gpu_sweep.sh`, for both the kit (`-AttnKit`) and the full phase A:
+  - Qwen4's fast mode attends with sparse masks (`attn_q8 -DQSA`) only once a row sees more than 2,048 keys. The probe
+    ran a 512-token prompt, so it read the dense route's plan, and the kit offered that route's values (`attn_fx`'s)
+    for the sparse layers. The fast mode's probe now runs a 4,096-token prompt and reads the sparse masks' plan:
+    `attn_q8`'s `hs` and `tpw`, and `k4` where it applies. The kit's 4K logits check is past the 2,048 keys too.
+  - A plan value whose name holds a digit (`k4`) was never read, so the kit never offered `k4` on any GPU.
 
 - **The prompt attention's tile loop runs fewer instructions, with the same results.** `attn_q8`, the prompt
   attention on DP4a, loops over 16-key tiles. Four changes take its loop from 1,074 to 973 instructions a tile in the

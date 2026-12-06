@@ -313,19 +313,24 @@ function Check-And-Combine([string]$m, [string]$kind, $win) {
 # --- A: the attention at depth, ARC_ATTN_PLAN's candidates against the defaults (the Qwen models)
 # The model's plan from a short run's ARC_GEMM_PLAN=1 attention lines: its q heads a kv head, the prompt chunk's route
 # and values, the decode's values ("T 1 -> attn_dec"; Qwen4 / Flash Next's precise mode decodes through attn_fa)
-function Attn-Probe([string]$m, [string]$base) {
-  $o = Invoke-Runz $m ((($base, "ARC_GEMM_PLAN=1") | Where-Object { $_ }) -join " ") @("--bench-pp", "512", "--n", "4")
+# (-qsa: the sparse masks' form (Qwen4 fast's attn_q8 -DQSA) runs only once a row sees more keys than the indexer's
+#  top-k (2,048), so its probe is a 4,096-token prompt and reads the "sparse masks" line; a 512-token probe saw only
+#  the dense route, and the kit offered that route's values for the sparse layers (the owners' runs, 2026-12-06))
+function Attn-Probe([string]$m, [string]$base, [bool]$qsa = $false) {
+  $o = Invoke-Runz $m ((($base, "ARC_GEMM_PLAN=1") | Where-Object { $_ }) -join " ") @("--bench-pp", $(if ($qsa) { "4096" } else { "512" }), "--n", "4")
   $p = @{ hpg = 0; hd = 0; route = ""; vals = @{}; dec = @{}; gdn = [bool]($o | Where-Object { $_ -match '^gemm-plan: gdn_' })
           rate = (Best-PP $o); tg = (TG $o); load = 0.0 }  # (the kit's expected time: pp512 tok/s, tg4 tok/s, the load's ms)
   $ll = $o | Where-Object { $_ -match '^loaded: .*\| load (\d+) ms' } | Select-Object -First 1
   if ($ll -and $ll -match '\| load (\d+) ms') { $p.load = [double]$Matches[1] }
   foreach ($l in $o) {
-    if ($l -notmatch 'gemm-layer plan: attention \| hpg (\d+) hd (\d+) \| T (\S+) -> (\S+)[^|]*\| ([^|]*)') { continue }
-    $p.hpg = [int]$Matches[1]; $p.hd = [int]$Matches[2]; $t = $Matches[3]; $route = $Matches[4]; $v = $Matches[5]
-    if ($t -eq '>=256' -and $route -ne 'attn_dec') {
+    if ($l -notmatch 'gemm-layer plan: attention \| hpg (\d+) hd (\d+) \| T (\S+) -> (\S+)([^|]*)\| ([^|]*)') { continue }
+    $p.hpg = [int]$Matches[1]; $p.hd = [int]$Matches[2]; $t = $Matches[3]; $route = $Matches[4]; $v = $Matches[6]
+    $sparse = $Matches[5] -match 'sparse masks'
+    if ($t -eq '>=256' -and $route -ne 'attn_dec' -and $sparse -eq $qsa) {
       $p.route = $route
-      # (key value pairs, not "work-group 512")
-      foreach ($mm in [regex]::Matches($v, '(?<![-a-z])([a-z]+) (-?\d+)')) { $p.vals[$mm.Groups[1].Value] = [int]$mm.Groups[2].Value }
+      # (key value pairs, not "work-group 512"; a key may hold digits after its first letter: "k4 1" was never read,
+      #  so the kit never offered k4, 2026-12-06)
+      foreach ($mm in [regex]::Matches($v, '(?<![-a-z0-9])([a-z][a-z0-9]*) (-?\d+)')) { $p.vals[$mm.Groups[1].Value] = [int]$mm.Groups[2].Value }
     }
     if ($t -eq '1' -and $route -eq 'attn_dec' -and $l -match 'split sg (\d+) smax (\d+) grf (\d+) kw8 (\d+)') {
       $p.dec = @{ sg = [int]$Matches[1]; smax = [int]$Matches[2]; grf = [int]$Matches[3]; kw8 = [int]$Matches[4]; len = 256 }
@@ -514,7 +519,7 @@ function Kit-Head([int]$c) {
 # The kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits. For the expected time, from
 # the probe's own lines: a run's start (the load + 3 s), a 4K prompt (4,096 / pp512's tok/s), tg128 (128 / tg4's)
 function Kit-Prep([string]$m, [string]$base, [string]$label, [bool]$qsa, [string]$kind) {
-  $p = Attn-Probe $m $base
+  $p = Attn-Probe $m $base $qsa
   $e = @{ m = $m; base = $base; label = $label; qsa = $qsa; p = $p; cands = @(); h0 = $null; gdn = $false
           L = $p.load / 1000 + 3; t4 = $(if ($p.rate -gt 0) { 4096 / $p.rate } else { 60 }); g = $(if ($p.tg -gt 0) { 128 / $p.tg } else { 30 }) }
   if (-not $p.hpg -or -not $p.route) { return $e }
@@ -620,7 +625,7 @@ function Attn-Avg($a, $b) { if (-not $b) { return $a }; @{ pp = ($a.pp + $b.pp) 
 function Attn-Sweep([string]$m, [string]$base, [string]$label, [bool]$qsa) {
   Write-Output ""; Write-Output "=== A. the attention at depth: $label"
   Start-Phase "A" 1
-  $p = Attn-Probe $m $base
+  $p = Attn-Probe $m $base $qsa
   if (-not $p.hpg -or -not $p.route) { Write-Output "skipped: no attention plan lines (the model does not read ARC_ATTN_PLAN, or the build is older)"; return }
   $script:attnFa = $p.route -eq 'attn_fa'
   $cands = @(Attn-Cands $p $qsa)
