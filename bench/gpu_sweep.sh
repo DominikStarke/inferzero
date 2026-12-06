@@ -412,21 +412,28 @@ check_and_combine() {  # model kind
 declare -A A_V
 gt() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
 pow2() { [ "$1" -gt 0 ] && [ $(($1 & ($1 - 1))) = 0 ]; }
-attn_probe() {  # model base
-  run "$1" "${2:+$2 }ARC_GEMM_PLAN=1" --bench-pp 512 --n 4
+# (qsa 1: the sparse masks' form (Qwen4 fast's attn_q8 -DQSA) runs only once a row sees more keys than the indexer's
+#  top-k (2,048), so its probe is a 4,096-token prompt and reads the "sparse masks" line; a 512-token probe saw only
+#  the dense route, and the kit offered that route's values for the sparse layers (the owners' runs, 2026-12-06))
+attn_probe() {  # model base qsa (0 / 1)
+  local qsa="${3:-0}" n=512
+  [ "$qsa" = 1 ] && n=4096
+  run "$1" "${2:+$2 }ARC_GEMM_PLAN=1" --bench-pp "$n" --n 4
   A_HPG=0; A_HD=0; A_ROUTE=""; A_V=(); A_DEC=""; A_GDN=0
   grep -aq '^gemm-plan: gdn_' "$OUT" && A_GDN=1
   # (the kit's expected time: pp512 tok/s, tg4 tok/s, the load's ms)
   A_RATE="$(best_pp)"; A_TG="$(tg_of)"
   A_LOAD="$(grep -aE '^loaded: ' "$OUT" | head -n 1 | grep -oE '\| load [0-9]+ ms' | grep -oE '[0-9]+')"
-  local l t route v
-  local re='gemm-layer plan: attention \| hpg ([0-9]+) hd ([0-9]+) \| T ([^ ]+) -> ([^ ]+)[^|]*\| ([^|]*)'
-  # (key value pairs, not "work-group 512")
-  local rv='(^|[^-a-z])([a-z]+) (-?[0-9]+)(.*)$' rd='split sg ([0-9]+) smax ([0-9]+) grf ([0-9]+) kw8 ([0-9]+)' rl='len ([0-9]+)'
+  local l t route v sp
+  local re='gemm-layer plan: attention \| hpg ([0-9]+) hd ([0-9]+) \| T ([^ ]+) -> ([^ ]+)([^|]*)\| ([^|]*)'
+  # (key value pairs, not "work-group 512"; a key may hold digits after its first letter: "k4 1" was never read, so
+  #  the kit never offered k4, 2026-12-06)
+  local rv='(^|[^-a-z0-9])([a-z][a-z0-9]*) (-?[0-9]+)(.*)$' rd='split sg ([0-9]+) smax ([0-9]+) grf ([0-9]+) kw8 ([0-9]+)' rl='len ([0-9]+)'
   while IFS= read -r l; do
     [[ "$l" =~ $re ]] || continue
-    A_HPG="${BASH_REMATCH[1]}"; A_HD="${BASH_REMATCH[2]}"; t="${BASH_REMATCH[3]}"; route="${BASH_REMATCH[4]}"; v="${BASH_REMATCH[5]}"
-    if [ "$t" = ">=256" ] && [ "$route" != attn_dec ]; then
+    A_HPG="${BASH_REMATCH[1]}"; A_HD="${BASH_REMATCH[2]}"; t="${BASH_REMATCH[3]}"; route="${BASH_REMATCH[4]}"; v="${BASH_REMATCH[6]}"
+    sp=0; [[ "${BASH_REMATCH[5]}" == *"sparse masks"* ]] && sp=1
+    if [ "$t" = ">=256" ] && [ "$route" != attn_dec ] && [ "$sp" = "$qsa" ]; then
       A_ROUTE="$route"
       while [[ "$v" =~ $rv ]]; do A_V[${BASH_REMATCH[2]}]="${BASH_REMATCH[3]}"; v="${BASH_REMATCH[4]}"; done
     fi
@@ -641,7 +648,7 @@ E_N=0; declare -a E_M E_BASE E_LABEL E_QSA E_ROUTE E_PLAN E_CANDS E_H0 E_EST E_G
 kit_prep() {  # model base label qsa kind
   local i=$E_N k; E_N=$((E_N + 1))
   E_M[$i]="$1"; E_BASE[$i]="$2"; E_LABEL[$i]="$3"; E_QSA[$i]="$4"; E_CANDS[$i]=""; E_H0[$i]=""; E_GDN[$i]=0
-  attn_probe "$1" "$2"
+  attn_probe "$1" "$2" "$4"
   E_ROUTE[$i]="$A_ROUTE"; E_GDN[$i]="$A_GDN"
   E_EST[$i]="$(LC_ALL=C awk -v l="${A_LOAD:-0}" -v r="${A_RATE:-0}" -v g="${A_TG:-0}" 'BEGIN { printf "%.1f %.1f %.1f", l / 1000 + 3, (r > 0 ? 4096 / r : 60), (g > 0 ? 128 / g : 30) }')"
   E_PLAN[$i]="$A_HPG q heads a kv head, $A_HD dims; prompt chunks $A_ROUTE ($(for k in "${!A_V[@]}"; do echo "$k ${A_V[$k]}"; done | sort | paste -sd, - | sed 's/,/, /g'))"
@@ -752,7 +759,7 @@ attn_sweep() {  # model base label qsa
   local model="$1" base="$2" c x s i h lg secs=0 t0 dt saved=0 runs_per=1
   echo; echo "=== A. the attention at depth: $3"
   phase_start "A" 1
-  attn_probe "$model" "$base"
+  attn_probe "$model" "$base" "$4"
   if [ "$A_HPG" = 0 ] || [ -z "$A_ROUTE" ]; then echo "skipped: no attention plan lines (the model does not read ARC_ATTN_PLAN, or the build is older)"; return; fi
   ATTN_FA=0; [ "$A_ROUTE" = attn_fa ] && ATTN_FA=1
   attn_cands "$4"
