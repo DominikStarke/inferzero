@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: `ARC_XPREDICT=1` on a model it does not read ahead for (Qwen4) slowed generation by 2.6-4 %.** The engine
+  said it would not read ahead, but it still ran the guesses' statistics, which wait for each prediction on the CPU
+  (B60: tg256 43.5 -> 42.0; B580: -2.6 %). `=1` is now off on such a model, with a one-line note: nothing runs, the
+  same output and speed as without the switch. `ARC_XPREDICT=stats` still prints the statistics for any
+  standard-router MoE model.
 - **Qwen4-35B-A3B generates another 15-18 % faster: the mixers' up projections read 0.31 of their bytes.** Qwen4's
   file stores them as Q6_K, which the Q8_0 form below cannot hold exactly, so they were still f32. They are now kept
   in a form of their own: each 16 values' Q6_K scale as a float, and the values as int8. It holds the file's
