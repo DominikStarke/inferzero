@@ -698,7 +698,7 @@
       if ((int)ti.dims[0] != K || (int)ti.dims[1] != NI) throw std::runtime_error("unexpected tensor shape: " + inject);
       dequant_row(ti.type, ti.data, (int64_t)NI * K, v.data() + (size_t)LR * K);
     }
-    if (hc_bf16()) return hc_exact_weight(v, N, K);
+    if (hc_bf16()) return hc_mixer_weight(v, N, K);
     auto q8 = quantize_rows_q8_0(v.data(), N, K);
     return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, K);
   }
@@ -746,7 +746,7 @@
     return fn_precise() || env;
   }
   // Q8 and F32 GGUF rows need not be exactly representable as BF16 after dequantization.
-  // Preserve them in F32; BF16 source values retain the compact existing path.
+  // Preserve them in F32 (the mixers' Q8_0 rows: hc_mixer_weight below); BF16 source values retain the compact path.
   static bool hc_bf16_exact(const std::vector<float>& v) {
     for (float x : v) {
       uint32_t bits;
@@ -764,6 +764,26 @@
     w.raw = buf(v.size() * sizeof(float) + kRawSlack, nullptr);
     if (w.raw) CL_CHECK(clEnqueueWriteBuffer(cl_.queue, w.raw, CL_TRUE, 0, v.size() * sizeof(float), v.data(), 0, nullptr, nullptr));
     return w;
+  }
+  // The mixers' rows when hc_bf16() asks for the file's values (both of Qwen4's modes, Flash Next's default): BF16 rows
+  // as BF16; rows the engine's Q8_0 form holds exactly as Q8_0 (2026-12-07): a Q8_0 file's values (Qwen4-35B-A3B's
+  // mixers) requantize to the same blocks, checked here value by value. Q8_0 is a quarter of f32's bytes and the
+  // default form of hc_down1 / hc_up1 / hc_gemm_f32, still on f32 inputs (f32_mode follows hc_bf16(), not the rows'
+  // type). hc_gemm_f32 multiplies each value as d x q, the f32 form's products (prompt logits unchanged); hc_down1 /
+  // hc_up1 sum a lane's 16 q x x and then multiply by d, another rounding (decode KL 0.0039 -> 0.0013, precise mode,
+  // all of it rounding order: docs/before-after.md 2026-12-07). Qwen4 had them as
+  // f32, ~8.5 MB a mixer, 81 a token: 33-35 % of its generation's GPU time on the laptop. Else f32 as before.
+  // ARC_HC_Q8EXACT=0: f32 as before.
+  GpuWeight hc_mixer_weight(const std::vector<float>& v, int N, int K) {
+    static const bool q8x = !getenv("ARC_HC_Q8EXACT") || atoi(getenv("ARC_HC_Q8EXACT")) != 0;
+    if (q8x && !hc_bf16_exact(v)) {
+      const auto q8 = quantize_rows_q8_0(v.data(), N, K);
+      std::vector<float> back(v.size());
+      dequant_row(GGML_Q8_0, q8.data(), (int64_t)v.size(), back.data());
+      if (memcmp(back.data(), v.data(), v.size() * sizeof(float)) == 0)
+        return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, K);
+    }
+    return hc_exact_weight(v, N, K);
   }
   static std::string hc_weight_defs(const GpuWeight& w) {
     return w.type == GGML_F32 ? " -DHC_F32" : w.type == GGML_BF16 ? " -DHC_BF16" : "";
@@ -803,7 +823,7 @@
     std::vector<float> a((size_t)N * K), v((size_t)N * KP, 0.0f);
     dequant_row(t.type, t.data, (int64_t)N * K, a.data());
     for (int n = 0; n < N; ++n) memcpy(&v[(size_t)n * KP], &a[(size_t)n * K], (size_t)K * 4);
-    if (hc_bf16()) return hc_exact_weight(v, N, KP);
+    if (hc_bf16()) return hc_mixer_weight(v, N, KP);
     auto q8 = quantize_rows_q8_0(v.data(), N, KP);
     return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, KP);
   }
