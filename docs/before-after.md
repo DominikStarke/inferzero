@@ -116,6 +116,8 @@ That property is what every speed change is held to:
       `ARC_HC_RINV`;
     - fast (`ARC_FN_PRECISE=0`) 2A9B47FFF972F072: FLAT; CFUSE; CFUSE with the three;
     - `--mtp` F35D465720EDE7F4: FLAT; CFUSE; CFUSE with the three.
+    - After the rebase onto 2026.12.07.15 (the three on by default): precise C0E533341DACF524 with CFUSE off and on;
+      a model split over two GPUs, simulated on one (`ARC_TP_SIM=1 --gpus 2`), F5839CAAC0412AD9 with CFUSE off and on.
   - Spills: none in the forms the engine builds (ocloc 26.40 on mtl-h, arl-h, dg2-g10, bmg-g21, lnl-m, ptl-h, 1 and
     8 rows, Q8 and Q8S; and the laptop's driver in the runs above). `hc_up1` with the shape at 3-8 rows spilled
     1,056-4,224 bytes on the laptop's driver, so it gets the shape for one row only.
@@ -123,6 +125,12 @@ That property is what every speed change is held to:
     - `hc_down1` 134.6 -> 124.3 ms with FLAT;
     - `hc_up1` 246.8 -> 228.0 ms with FLAT;
     - `hc_combine` 15.7 -> 7.3 ms with CFUSE.
+  - Speed, laptop, generation with CFUSE, on 2026.12.07.15's defaults: golden prompt, 128 tokens with `--prof-gen`,
+    precise, two rounds of A B B A (A the defaults, B `ARC_HC_CFUSE=1`):
+    - A 13.74 / 14.43 / 14.91 / 15.13 t/s, mean 14.55; B 15.43 / 15.24 / 15.24 / 15.23, mean 15.29 (+5 %);
+    - per 128 tokens: `hc_combine_rms` ~88 -> ~47 ms, `hc_up1` ~739 -> ~718 ms, `hc_down1` ~492 -> ~489 ms;
+    - B is steadier than A (A's first run 13.74). The B60, which the forms are for, still has to measure them; they
+      stay opt-in until then.
   - Memory: 256 bytes (the streams' combine weights).
 
 - **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
