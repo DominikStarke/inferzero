@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **A new probe, `bin/gemv_grid`, in both packages.**
+  - Generation's matrix reads (the GEMVs) reach only part of a card's bandwidth. On a B60 the 27B's gate reads at
+    ~300 GB/s of 456, even with the decode taken out.
+  - The probe reads a matrix of the same shape with no decode at all. It compares a plain stream with the GEMV's way
+    of splitting the matrix (rows per sub-group, work-group size).
+  - That shows whether the split itself loses bandwidth or the GEMV's reads within a row do.
+  - Run: `bin\gemv_grid.exe` (Linux: `bin/gemv_grid`); `--rows` / `--row-bytes` for another matrix.
+
 - **Fixed: on Linux, `bench/gemv_probe.sh` couldn't measure the card's read rate or name the GPU.** `build.sh` and
   the Linux package now include `membw_probe` and `clinfo`, as the Windows package does. Without them the probe
   skipped its read-rate rows and its header said "GPU ?, driver ?, 0 EUs" (#121). `membw_probe` also compiles on Linux
