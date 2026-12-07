@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Shorter IQ3_S / IQ3_XXS / IQ2 GEMV loops on Alchemist (A-series) and Xe-LPG GPUs.** These GPUs need two
+  instructions for a 32-bit integer multiply. The codebook decode's sign multiply and the scale products now use
+  16-bit operands, one instruction each, with the same results. The A770's IQ3_S loop is 4.5 % shorter (798 -> 762
+  instructions), IQ2_XS / IQ2_XXS / IQ3_XXS 4-5 %. It is meant for the A770, whose IQ3_S GEMVs are limited by issuing
+  instructions; the laptop's iGPU waits on memory there, so its speed is unchanged. B-series, B390 and Lunar Lake:
+  the same code as before.
+  - The logits are bit for bit those of before on six model runs (4B, 9B, 27B, 35B-A3B, Qwen4 precise and fast).
+  - `docs/xe2-tuning.md` section 16b: the A770's one-token GEMVs, counted instruction by instruction against its
+    bandwidth.
+
 - **Fixed: `ARC_XPREDICT=1` on a model it does not read ahead for (Qwen4) slowed generation by 2.6-4 %.** The engine
   said it would not read ahead, but it still ran the guesses' statistics, which wait for each prediction on the CPU
   (B60: tg256 43.5 -> 42.0; B580: -2.6 %). `=1` is now off on such a model, with a one-line note: nothing runs, the

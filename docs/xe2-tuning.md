@@ -1348,6 +1348,56 @@ What it shows:
 (The counts come from ocloc's own compiler, which can differ slightly from the one in a user's driver. The B60's
 gdn_recur did not build for bmg-g21 offline: "backend compiler failed build", to look at.)
 
+## 16b. Instructions a byte in the one-token GEMVs (the 99 % row's A2, the A770, 2026-12-07)
+
+Generation reaches the card's bandwidth only if each GEMV issues its loop faster than the memory delivers the bytes.
+Counted offline, without a GPU, for the A770 (dg2-g10, ocloc 26.24).
+
+**Method.**
+- The forms are the ones the laptop's plan picks (`ARC_GEMM_PLAN=1` on the 27B, Qwen4 precise and the 35B): Alchemist
+  has the same one-token rules (no GEMV_DB / PF, no wave rows, IQ3T opt-in). The owners' plan lines on #125 confirm
+  or correct them.
+- Each form is compiled from `decode.cl` + `decode_moe.cl` with the engine's build options and
+  `tools\kernel_isa.ps1 -Loops`; its hot loop is the longest loop.
+- The bytes a loop pass reads: DP4a count x 64 weights x the block's bytes / 256 (half for `-DQ2F`, two passes).
+- **The budget.** 512 EUs x ~2.4 GHz, a 16-lane instruction 2 cycles on the 8-wide EU: ~614 G instructions a second,
+  so at the ~390 GB/s an A770 reaches, **~1.57 instructions a byte with perfect issue, ~1.1 at a realistic ~70 %**. A
+  form above ~1.1 is issue-bound; below it, memory-bound if its loads are in flight early enough.
+
+| Form (`-DQT`, rows a sub-group), the 27B / Qwen4 / 35B matrices | Hot loop | Bytes | Instructions a byte | With this section's change |
+|---|---|---|---|---|
+| gemv_v IQ1_M (29, 4): 27B gate | 1,058 | 448 | **2.36** | 1,060 (2.37) |
+| gemv_v IQ2_S (22, 4 / 1): gate, up, down, z / k | 683 / 199 | 704 / 176 | 0.97 / 1.13 | 680 / 199 |
+| gemv_v IQ2_XXS (16, 4) | 574 | 576 | 1.00 | 549 (0.95) |
+| gemv_v IQ2_XS (17, 4) | 614 | 640 | 0.96 | 581 (0.91) |
+| gemv IQ3_S (21, 4 / 2 / 1): qkv, gate, up / down, o / k, v | 798 / 411 / 225 | 896 / 448 / 224 | 0.89 / 0.92 / 1.00 | 762 / 400 / 219 (0.85 / 0.89 / 0.98) |
+| gemv_v IQ3_XXS (18, 4 / 1) | 636 / 192 | 832 / 208 | 0.76 / 0.92 | 606 / 185 (0.73 / 0.89) |
+| moe_gateup_q IQ3_S (21, 1): 35B experts | 474 | 448 | 1.06 | unchanged |
+| gemv_v / moe IQ4_XS (23) | 370-747 | | 0.68-0.80 | unchanged |
+| gemv Q2_K (10, 4 / 2) | 402 / 228 | 704 / 352 | 0.57 / 0.65 | unchanged |
+| gemv Q4_K (12, 1-4), moe_down_q Q4_K | 161-994 | | 0.42-0.56 | unchanged |
+| gemv Q5_K Q2F (13, 4): Qwen4 precise qkvz | 716 | 1,408 | 0.51, **36 spill messages** | unchanged |
+| gemv_v / moe Q6_K (14) | 238-626 | | 0.28-0.36 | 234 / 618 |
+| gemv Q8_0 (8, 1-4) | 101-310 | | 0.14-0.26 | unchanged |
+
+What it shows:
+- The codebook types (IQ1-IQ3) sit at or above the ~1.1 line: the 27B IQ3_S's GEMVs are issue-bound on an A770, and
+  IQ1_M far over it. The K-quants and Q8_0 are well under it: their limit is memory, so their 99 % needs loads in
+  flight, not fewer instructions.
+- Where the IQ3_S loop goes (GROWS 4): mov 109, mul 107, send 87, and 80, shl 75, add 56, mach 51 (42 of them vector),
+  sync 47. The `mach` come in pairs with `mul`: Xe-HPG and Xe-LPG have no 32 x 32 integer multiply, so each 32-bit
+  product is two instructions. Two sources: `apply_signs4`'s spread multiply (`s4 * 0x204081`) and the scale x
+  dot-sum products.
+- **The change (bit-identical): those multiplies on 16-bit operands on 8-lane GPUs.** Every sign nibble is <= 15 and
+  every scale and min at most 8 bits, so a 32 x 16 multiply (one instruction) gives the same product. IQ3_S GROWS 4
+  798 -> 762 (-4.5 %), IQ3_XXS 636 -> 606, IQ2_XS 614 -> 581, IQ2_XXS 574 -> 549; the laptop (mtl) and the Arc 140T
+  (arl-h) the same. Q2_K keeps its plain scale products (the casts cost it 3 instructions on dg2-g10). Not on Xe2 /
+  Xe3 (`-DNO_SG8`): they multiply 32 x 32 natively and the casts only added moves (bmg-g31 IQ3_S 849 -> 888), so
+  their kernels are unchanged, instruction for instruction (bmg-g31, ptl-h).
+- Tried and dropped: a shift-add form of the spread multiply (the compiler folds it back into the multiply), reading
+  IQ3_S's grid words instead of bytes (798 -> 835).
+- Next: the Q5_K Q2F spill on 8-lane GPUs (its own branch), then IQ1_M's loop.
+
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
 H8's int8 rounding of the rotated activations doubles the KL against f32 on every GPU where it runs (the laptop's 27B,

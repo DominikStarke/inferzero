@@ -80,6 +80,34 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, 16-bit multiplies in the codebook decode on 8-lane GPUs** (the 99 % row's step 2; `MUL16` / `IMUL16` in
+  `zero/kernels/decode.cl`, used in `apply_signs4`, the scale x dot-sum products of `gemv`, `gemv_v`, `gemv_mt`,
+  `gemv_mt_v` and `decode_moe.cl`'s expert sum). Xe-HPG and Xe-LPG have no 32 x 32 integer multiply: each 32-bit
+  product is `mul` + `mach`. The operands fit in 16 bits (a sign nibble <= 15, a scale or min at most 8 bits), so a
+  cast to `ushort` / `short` gives a 32 x 16 multiply, one instruction, and the same product. Not with `-DNO_SG8`
+  (Xe2 / Xe3 multiply 32 x 32 natively; there the casts added moves, bmg-g31 IQ3_S 849 -> 888). Not for Q2_K
+  (`-DQT=10`): the casts cost it 3 instructions on dg2-g10.
+  - Hot loop, instructions, ocloc 26.24, dg2-g10 (the A770), as the laptop's plan builds the forms (`docs/xe2-tuning.md`
+    16b): IQ3_S gemv 4 / 2 / 1 rows 798 / 411 / 225 -> 762 / 400 / 219; IQ3_XXS gemv_v 4 / 1 rows 636 / 192 -> 606 / 185;
+    IQ2_XS 614 -> 581; IQ2_XXS 574 -> 549; IQ2_S 683 -> 680; Q6_K moe_down 626 -> 618, gemv_v 238 -> 234; IQ1_M 1,058 ->
+    1,060; every other form the same. mtl and arl-h alike (IQ3_S 794 -> 757). bmg-g31 and ptl-h with `-DNO_SG8`: every
+    form the same code as before. No new spill on any of them.
+  - Accuracy: **bit-identical**: `--dump-logits` on the golden prompt (~1,100 tokens in chunks of 512, 16 generated),
+    the same runz with HEAD's kernels and the branch's: 4B 70906E39A9EE61BB, 9B 5E65E3BD605C2168, 27B 5C199FD26C0DEF20,
+    35B-A3B EF37993715CC7D39, Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, each equal.
+  - Speed, the laptop, the 27B IQ3_S, `--bench-pp 4096 --n 128`, A B B A (A HEAD's kernels), tok/s:
+
+    | Run | tg128 | median step | pp4096 (run 2) |
+    |---|---|---|---|
+    | A | 5.49 | 182.0 ms | 135.2 |
+    | B | 5.19 (its first step compiled the kernels: 1,203 ms) | 184.4 ms | 138.5 |
+    | B | 5.47 | 182.3 ms | 135.6 |
+    | A | 5.50 | 180.9 ms | 136.0 |
+
+    Flat on the laptop, as expected: its GEMVs read at 79 % of its bandwidth, so they wait on memory, not on issue.
+    The A770's IQ3_S GEMVs are at 0.89-1.00 instructions a byte against a budget of ~1.1 (16b): there the shorter
+    loop is what should count. Its owners to measure (#125).
+
 - **2026-12-07, fixed: `ARC_XPREDICT=1` refused (Qwen4) ran the statistics anyway** (`zero/engine_stream.h`
   `xpredict_ok`). Before, a refused `=1` still launched the next layer's router and read each prediction back on the
   CPU, blocking. Owners' Qwen4: a B60 tg256 43.5 -> 42.0 (-3.5 %, drift 0.3 %), the split path's "all hits ... to the
