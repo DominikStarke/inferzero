@@ -937,7 +937,10 @@ inline void* device_alloc(size_t n) {
 // an upper bound, the budget shrinks when the system is short of memory. Returns false without the numbers.
 // non_local: the shared (system-memory) segment instead, what Windows lets the GPU map of host memory: pinned host
 // memory a discrete card copies from counts against it (the RAM tier of MoE experts, engine_stream.h; issue #82)
-inline bool video_budget(uint64_t& budget, uint64_t& usage, bool non_local = false) {
+// cards: if given, how many Intel adapters have 1 GiB or more of memory of their own (the discrete cards; an iGPU's
+// dedicated memory is a small carve-out): the budget is this GPU's for certain only when there is one
+inline bool video_budget(uint64_t& budget, uint64_t& usage, bool non_local = false, int* cards = nullptr) {
+  if (cards) *cards = 0;
 #ifndef _WIN32
   (void)budget, (void)usage, (void)non_local;
   return false;  // (no WDDM budget on Linux: Level Zero Sysman later, docs/linux-port.md)
@@ -961,6 +964,7 @@ inline bool video_budget(uint64_t& budget, uint64_t& usage, bool non_local = fal
     if (SUCCEEDED(a1->GetDesc1(&d)) && d.VendorId == 0x8086 && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
         SUCCEEDED(a1->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3))) {
       const uint64_t ded = (uint64_t)d.DedicatedVideoMemory;
+      if (cards && ded >= (1ull << 30)) ++*cards;
       const bool better = !have || (want_dedicated ? ded > best : ded < best);
       DXGI_QUERY_VIDEO_MEMORY_INFO m{};
       if (better && SUCCEEDED(a3->QueryVideoMemoryInfo(0, non_local ? DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL : DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m))) {

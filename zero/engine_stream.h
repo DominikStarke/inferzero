@@ -293,8 +293,23 @@
       const uint64_t used = gpu_bytes + xc_->stage_bytes + (uint64_t)(0.1 * GiB) + snapshot_bytes() * std::max(opt.slots, 1) + opt.stream_reserve + tp_sums;
       want = limit > used ? limit - used : 0;
       xroom_ = xc_->stage_bytes + (uint64_t)(0.1 * GiB);  // (the room left beside the cache: the server's memory line)
-      zlog::eprintf("inferzero: memory limit %.2f GiB (GPU share %.2f - %.1f for the driver), model + buffers %.2f GiB\n",
-              limit / GiB, share / GiB, driver_slack() / GiB, used / GiB);
+      // (a discrete card on Windows, 2026-12-07, #125: the cache at most what the WDDM budget leaves now, after what this
+      //  process keeps on the card (the model's buffers, the driver's own; the engine's count if larger: a buffer not
+      //  yet written may not be resident yet), what is still to come beside the cache, and the driver's slack. Read here,
+      //  with the model's buffers allocated: device_mem's budget of the load's start knows the budget, not the use)
+      std::string wnote;
+      uint64_t wb = 0, wu = 0;
+      if (wddm_room(wb, wu)) {
+        const uint64_t need = std::max<uint64_t>(wu, gpu_bytes) + (used - gpu_bytes) + slack;
+        const uint64_t room = wb > need ? wb - need : 0;
+        char s[160];
+        snprintf(s, sizeof s, "; Windows budget %.2f GiB, in use %.2f GiB: the cache at most %.2f GiB", wb / GiB, wu / GiB,
+                 room / GiB);
+        wnote = s;
+        want = std::min(want, room);
+      }
+      zlog::eprintf("inferzero: memory limit %.2f GiB (GPU share %.2f - %.1f for the driver), model + buffers %.2f GiB%s\n",
+              limit / GiB, share / GiB, driver_slack() / GiB, used / GiB, wnote.c_str());
     }
     want = std::min(want, all);  // (a layer split's stage: all_bytes() counts its own layers' experts, open_experts)
     // at least one layer's worth of slots per pool (the experts of a few verification tokens must fit)
