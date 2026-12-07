@@ -62,9 +62,9 @@
       if (cmb && !hc_cw_) hc_cw_ = buf(64 * 4);
       cl_kernel k1 = kernel("ops", rt + hc_weight_defs(down) + (rinv_pre ? " -DHC_RINV" : "") + shp + cmbd, "hc_down1");
       set_args(k1, 0, x_, rr, normw, e, hc, eps, down.raw, n, hc_xn_, hc_rinv_);
-      if (cmb) {  // (the combine's operands, after hc_down1's 10 arguments: as hc_combine's)
-        int cl = cmb_ld, off = hp.hc_lr;
-        set_args(k1, 10, hco_, hc_lo_, cl, off, hc_cw_);
+      if (cmb) {  // (the combine's operands, after hc_down1's 10 arguments: hc_combine's but its ld, one row)
+        int off = hp.hc_lr;
+        set_args(k1, 10, hco_, hc_lo_, off, hc_cw_);
       }
       size_t g1[2] = {(size_t)256 * ((n + 15) / 16), 8}, l1[2] = {256, 1};  // (8 K slices: HC_KS)
       // (each launch's bytes for --prof-gen's rate, every array counted once: the weights, the residual rows and the

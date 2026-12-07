@@ -787,7 +787,7 @@ inline float q8ssb_dot_v(__global const uchar* p, __local const float* x, int nv
 #if HC_RT != 1 || defined(HC_RINV) || !defined(HC_SHAPE)
 #error "HC_CMB: one row, with HC_SHAPE (hc_up1 keeps the streams' values in registers), not with HC_RINV"
 #endif
-#define HC_CMB_ARG , __global const float* out, __global const float* inject, int ld, int off, __global float* cw
+#define HC_CMB_ARG , __global const float* out, __global const float* inject, int off, __global float* cw
 #else
 #define HC_CMB_ARG
 #endif
