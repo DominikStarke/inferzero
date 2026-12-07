@@ -93,11 +93,13 @@ ARC_G4_Q2MM	a model's own path: Gemma 4	yes	docs	registry row
 ARC_G4_RG_GU	the experts	yes	docs	catalog + tuner
 ARC_G4_RTILE	the experts	yes	docs	catalog + tuner
 ARC_GC_TRACE	logs, profiles and the KL tools	no	none	stays hidden: test / log / profile
+ARC_GDN_	DeltaNet	yes	sweep	catalog + tuner
 ARC_GDN_CHUNK	DeltaNet	yes	sweep,kind,test	catalog + tuner
 ARC_GDN_CONV_EPI	DeltaNet	yes	sweep,kind	opt-in everywhere: slower on Xe-LPG (2026-12-05); the B-series to measure (bit for bit)
 ARC_GDN_FUSE	DeltaNet	yes	test	stays hidden: test / log / profile
 ARC_GDN_FUSE2	DeltaNet	yes	kind,test	catalog + tuner
 ARC_GDN_L1PF	DeltaNet	yes	sweep,kind	catalog + tuner
+ARC_GDN_NORM_EPI	DeltaNet	yes	sweep,test	opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)
 ARC_GDN_PF	DeltaNet	yes	sweep,kind	catalog + tuner
 ARC_GDN_XEMU	tests	no	kind,test	stays hidden: test / log / profile
 ARC_GEMM_2D	the prompt GEMMs	yes	sweep,kind	catalog + tuner

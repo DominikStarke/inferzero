@@ -67,6 +67,14 @@
       if (npu) npu_qkv_finish(L, Mp);
     }
     const bool fuse = gdn_fuse_ && !spec_;  // (gates in gdn_recur, the conv history in gdn_conv for one token)
+    const int a_out = act32_for(true);
+    // (ARC_GDN_NORM_EPI=1, Phase 2 item 3 step 3: gated_norm_quant in gdn_recur's epilogue, -DGNORM_EPI, one generated
+    //  token: one launch fewer a DeltaNet layer. Where gated_norm_quant would run as itself, with its options (-DH8F,
+    //  -DGATE_SIGMOID): not H8's rows (gated_norm_h8r), not a split model, a batched or verification pass)
+    const bool h8out = !hp.hc && h8_out_ok(L.ssm_out, Di, Mp, T);
+    const bool norm_epi = gdn_norm_epi_on() && fuse && T == 1 && cur_T_ == 1 && batch_.empty() && !tp_on() && !h8out &&
+                          Di == nv * 128 && Di % 256 == 0 && wide_rows(T);  // (row 0 only, as its wide launch)
+    bool norm_done = false;
     if (!fuse) {
       int n = T * 2 * nv;
       set_args(k_gdn_gates_, 0, gbc, L.dt_bias, L.ssm_a, nv, n);
@@ -117,10 +125,23 @@
         // (ARC_GDN_SPLIT=2 / 4, 2 / 4 work-items a state column, bit for bit gdn_recur, was slower on the A770 it was
         //  made for: 27B 4K 1,712 -> 1,426 / 1,183 tok/s, gdn_recur 344 -> 861 / 1,455 ms, the shuffles costing more than
         //  the threads bought; skipzx-lab, #45; removed 2026-11-23)
-        cl_kernel k = fuse ? k_gdn_recur_g_ : k_gdn_recur_;
+        const bool epi = norm_epi && Tq == 1;
+        if (epi && !k_gdn_recur_n_) {
+          // (k_gnorm_'s options: engine_load.h)
+          k_gdn_recur_n_ = kernel("ops", gdn_recur_defs_ + " -DFUSE_GATES -DGNORM_EPI" +
+                                             (hp.hc ? std::string(" -DGATE_SIGMOID") : h8f_defs_), "gdn_recur");
+          const std::vector<int> z((size_t)Di / 256, 0);
+          gnorm_cnt_ = buf(z.size() * sizeof(int), z.data());
+        }
+        cl_kernel k = epi ? k_gdn_recur_n_ : fuse ? k_gdn_recur_g_ : k_gdn_recur_;
         set_args(k, 0, cq, C, gq, nk, nv, L.S, Tq, oq, spec_ ? L.S_next : L.S);
         if (fuse) set_args(k, 9, L.dt_bias, L.ssm_a);
-        size_t g1 = (size_t)nv * 128, l1 = 64;
+        if (epi) {
+          int mp = Mp, a32 = a_out;
+          set_args(k, 11, zc, L.ssm_norm, eps, mp, aq_, asc_, absum_, a32, gnorm_cnt_);
+          norm_done = true;
+        }
+        size_t g1 = (size_t)nv * 128, l1 = 64;  // (64: -DGNORM_EPI's 4 work-groups a superblock)
         launch_bytes(gdn_bytes(L.S, Tq, C, nv, Di));
         run("gdn_recur", k, 1, &g1, &l1);
       }
@@ -131,8 +152,7 @@
         point_to(q.slot);
         seq(q.row, q.n);
       }
-    const int a_out = act32_for(true);
-    if (!hp.hc && h8_out_ok(L.ssm_out, Di, Mp, T)) {  // (ARC_H8_OUT: the norm rotates its rows for ssm_out, engine_h8.h)
+    if (h8out) {  // (ARC_H8_OUT: the norm rotates its rows for ssm_out, engine_h8.h)
       H8Share sh(this);
       cl_kernel k = h8_out_kernel("gated_norm_h8r", Di, Mp, L.ssm_out.role);
       set_args(k, 0, o_, zc, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
@@ -140,7 +160,7 @@
       tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
       return;
     }
-    {
+    if (!norm_done) {
       set_args(k_gnorm_, 0, o_, zc, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
       if (wide_rows(T)) run_rows_wide("gated_norm_quant", k_gnorm_, Di, T);
