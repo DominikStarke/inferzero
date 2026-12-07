@@ -34,14 +34,15 @@
       //  ARC_HC_UPQ=0: the separate quant_rows as before)
       static const bool upq_env = !getenv("ARC_HC_UPQ") || atoi(getenv("ARC_HC_UPQ")) != 0;
       const bool upq = upq_env && E % 256 == 0;
-      // (ARC_HC_UPN=1, 2026-12-07, opt-in: hc_up1 with every stream's row loaded before the reductions, -DHC_UPN;
-      //  bit for bit. Single tokens only: with 8 rows and Q8S its HC x 8 sums spill on mtl / dg2-g10 (60 scratch
-      //  messages, ocloc 26.24); the verification passes keep the other form, the same sums)
-      static const bool upn_env = getenv("ARC_HC_UPN") && atoi(getenv("ARC_HC_UPN")) != 0;
+      // (ARC_HC_UPN, 2026-12-07: hc_up1 with every stream's row loaded before the reductions, -DHC_UPN; bit for bit.
+      //  Single tokens only: with 8 rows and Q8S its HC x 8 sums spill on mtl / dg2-g10 (60 scratch messages, ocloc
+      //  26.24); the verification passes keep the other form, the same sums. On by default since 2026-12-07 with
+      //  ARC_HC_UPQSG and ARC_HC_RINV (faster on the laptop's Xe-LPG, a B580 and a B390, see hc_combine); =0 off)
+      static const bool upn_env = !getenv("ARC_HC_UPN") || atoi(getenv("ARC_HC_UPN")) != 0;
       std::string upn = upn_env && HC <= 8 && T == 1 ? " -DHC_UPN=" + std::to_string(HC) : std::string();
-      // (ARC_HC_UPQSG=1, 2026-12-07, opt-in: the fused quantization's rows over the last work-group's sub-groups,
-      //  -DHC_UPQ_SG; bit for bit)
-      static const bool upqsg_env = getenv("ARC_HC_UPQSG") && atoi(getenv("ARC_HC_UPQSG")) != 0;
+      // (ARC_HC_UPQSG, 2026-12-07: the fused quantization's rows over the last work-group's sub-groups, -DHC_UPQ_SG;
+      //  bit for bit. On by default since 2026-12-07; =0 off)
+      static const bool upqsg_env = !getenv("ARC_HC_UPQSG") || atoi(getenv("ARC_HC_UPQSG")) != 0;
       if (upqsg_env && upq) upn += " -DHC_UPQ_SG";
       cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + upn + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()), "hc_up1");
       set_args(k2, 0, x_, rr, normw, hc_rinv_, hc_xn_, n, hc_lo_, lr, kp, e, hc, up.raw, hco_);
@@ -130,9 +131,12 @@
   // tag: 2 il + block, for the mixer after it (ARC_HC_RINV); -1 none
   void hc_combine(int ld, int T, int tag = -1) {
     int l = ld, off = hp.hc_lr, e = hp.n_embd, hc = hp.hc_n;
-    // (ARC_HC_RINV=1, 2026-12-07, opt-in: up to 8 rows, the next mixer's streams' 1 / rms computed here, hc_combine_rms,
-    //  as hc_down1's prologue computes them: bit for bit; the next hc_mix that names this tag uses them, -DHC_RINV)
-    static const bool rinv_env = getenv("ARC_HC_RINV") && atoi(getenv("ARC_HC_RINV")) != 0;
+    // (ARC_HC_RINV, 2026-12-07: up to 8 rows, the next mixer's streams' 1 / rms computed here, hc_combine_rms, as
+    //  hc_down1's prologue computes them: bit for bit; the next hc_mix that names this tag uses them, -DHC_RINV.
+    //  On by default since 2026-12-07, with ARC_HC_UPN and ARC_HC_UPQSG: the three together, the same tokens, measured
+    //  faster on three kinds: the laptop's Xe-LPG +3.6 % tok/s (Qwen4 precise, off / on / on / off); a B580 the mixer kernels' time
+    //  -23 % (#123); a B390 with slow RAM 14.7 -> 20.3 tok/s (#126). =0 turns each off)
+    static const bool rinv_env = !getenv("ARC_HC_RINV") || atoi(getenv("ARC_HC_RINV")) != 0;
     hc_rinv_tag_ = -1;
     if (rinv_env && tag >= 0 && T <= 8 && hc * T <= 64 && hp.hce() <= 10240 && hc_lr_pad() <= 1024) {
       if (!hc_rinv_) hc_rinv_ = buf(64 * 4);

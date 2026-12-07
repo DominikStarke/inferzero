@@ -2,6 +2,15 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Faster Qwen4 and Flash Next generation by default: the three mixer forms of 2026.12.07.12 are now on (same
+  results bit for bit).** These are `ARC_HC_UPQSG`, `ARC_HC_UPN` and `ARC_HC_RINV`. Owners measured them faster on
+  three kinds of GPU:
+  - an Arc B580: the mixer kernels' time 23 % lower (#123);
+  - a B390 with slow RAM: 14.7 to 20.3 tok/s (#126);
+  - the laptop's Core Ultra 125H: +3.6 %.
+
+  `=0` turns each one off.
+
 - **Two new opt-in forms of the generation GEMV, for the Arc Pro B60 (same results bit for bit).**
   - `ARC_GV_DEEP=D` (2-16): the kernel of the 27B's IQ3_XXS gate reads D blocks ahead instead of none.
   - `ARC_GEMV_WIDE=1` or `2`: the IQ3_S kernel (up / down) reads two steps of every row at once, with fewer and wider

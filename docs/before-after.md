@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the three hyper-connection mixer forms on by default (Qwen4 / Flash Next, one token and verification
+  passes), bit for bit** (`zero/engine_flashnext.h`: `ARC_HC_UPQSG`, `ARC_HC_UPN`, `ARC_HC_RINV` read as on unless
+  set to 0):
+  - Before: all three were opt-in (2026.12.07.12; what each does is in the row of that day below).
+  - After: on by default, each with `=0` to turn it off. The form for 2-8 rows and the spill limits are unchanged:
+    `ARC_HC_UPN` still applies to single tokens only.
+  - Speed, measured by owners with all three off, then all three on, same release, same session:
+    - Arc B580, Linux, 2026.12.07.12, Qwen4 35B-A3B UD-IQ4_XS, `--prof-gen` 128 tokens (cbetti, #123): `hc_up1`
+      255.28 -> 190.04 ms, `hc_down1` 137.90 -> 113.20 ms, the two -23 %; the greedy token ids equal.
+    - B390 with slow RAM, 2026.12.07.13, Qwen4 35B-A3B UD-IQ4_XS (gee456, #126): generation 14.7 -> 20.3 tok/s.
+    - The laptop (Core Ultra 5 125H), Qwen4 precise, runs off / on / on / off: 15.54 / 16.25 / 16.12 / 15.70 tok/s
+      (+3.6 %; the mixer kernels 1,586 -> 1,304 ms over 128 tokens).
+  - Accuracy: **bit-identical**, as each form was when added (Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3,
+    `--mtp` CCF812E58282EC91 with the switches off and on). The defaults' run is checked the same way at merge.
+  - Memory: none.
+
 - **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
   bit** (`zero/kernels/decode.cl` `gemv_v` -DGV_DEEP, `gemv` -DGEMV_WIDE; `zero/gemm/strategies/gemv.h`):
   - Before:
