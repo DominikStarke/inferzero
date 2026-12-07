@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: on Linux, `bench/gemv_probe.sh` couldn't measure the card's read rate or name the GPU.** `build.sh` and
+  the Linux package now include `membw_probe` and `clinfo`, as the Windows package does. Without them the probe
+  skipped its read-rate rows and its header said "GPU ?, driver ?, 0 EUs" (#121). `membw_probe` also compiles on Linux
+  now: it used a Windows-only aligned allocation.
+
 - **Linux integrated GPUs keep more RAM free, and the expert cache never takes RAM that isn't there (#127).**
   - On Linux, an integrated GPU's memory is system RAM. An Arc 140T lost the GPU twice with only 2 GiB of RAM left
     to the system.

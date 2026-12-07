@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds inferzero's Linux programs into bin/ with g++ (docs/linux-port.md): the CLI (runz), the headless server
 # (serverz), the multi-GPU link probe (mgpu_probe), the f32 CPU reference the KL checks compare with (ref_forward:
-# bench/website_bench.sh, runz --kl-ref) and the GPU's peak rates (gpu_bench). The Windows build is build.ps1; the
+# bench/website_bench.sh, runz --kl-ref), the GPU's peak rates (gpu_bench), its read rate (membw_probe) and its name,
+# driver and EUs (clinfo; both for bench/gemv_probe.sh). The Windows build is build.ps1; the
 # kernels are compiled at run time by Intel's driver, as on Windows.
 #   ./build.sh                 every program
 #   ./build.sh runz serverz    only these (./build.sh xw_peak: the XMX GEMM tile probe, bench/xw_peak.cpp;
@@ -17,11 +18,14 @@ cd "$(dirname "$0")"
 CXX="${CXX:-g++}"
 declare -A SRC=([runz]=zero/runz.cpp [serverz]=zero/serverz.cpp [mgpu_probe]=zero/mgpu_probe.cpp
                 [ref_forward]=tools/ref_forward.cpp [gpu_bench]=bench/gpu_bench.cpp [xw_peak]=bench/xw_peak.cpp
-                [gguf_dump]=tools/gguf_dump.cpp [replay_probe]=bench/replay_probe.cpp [gemm_check]=tools/gemm_check.cpp)
+                [gguf_dump]=tools/gguf_dump.cpp [replay_probe]=bench/replay_probe.cpp [gemm_check]=tools/gemm_check.cpp
+                [membw_probe]=bench/membw_probe.cpp [clinfo]=tools/clinfo.cpp)
 targets=("$@")
-[ ${#targets[@]} -eq 0 ] && targets=(runz serverz mgpu_probe ref_forward gpu_bench gguf_dump)
+# (membw_probe: the GPU's plain read rate; clinfo: the GPU, its driver and EUs. bench/gemv_probe.sh reads both, and a
+#  Linux build without them printed "GPU ?, driver ?, 0 EUs" and skipped the read-rate rows; #121, 2026-12-07)
+[ ${#targets[@]} -eq 0 ] && targets=(runz serverz mgpu_probe ref_forward gpu_bench gguf_dump membw_probe clinfo)
 for t in "${targets[@]}"; do
-  [ -n "${SRC[$t]:-}" ] || { echo "build.sh: unknown program '$t' (runz, serverz, mgpu_probe, ref_forward, gpu_bench, gguf_dump, xw_peak, replay_probe, gemm_check)" >&2; exit 2; }
+  [ -n "${SRC[$t]:-}" ] || { echo "build.sh: unknown program '$t' (runz, serverz, mgpu_probe, ref_forward, gpu_bench, gguf_dump, membw_probe, clinfo, xw_peak, replay_probe, gemm_check)" >&2; exit 2; }
 done
 command -v "$CXX" >/dev/null || { echo "build.sh: $CXX not found (sudo apt install g++)" >&2; exit 1; }
 mkdir -p bin
