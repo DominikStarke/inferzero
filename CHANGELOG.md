@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Faster Qwen4 prompts from Unsloth's UD files, opt-in: `ARC_MOE_RG_KQ=1`.**
+  - The UD files mix Q4_K / Q5_K into the experts (Qwen4 35B-A3B UD-IQ4_XS: the down projection is Q4_K). The
+    prompt's faster expert kernel (moe_rg) didn't take those types, so every layer fell back to the slower per-tile
+    kernels. Owners measured ~450 tok/s on a B60 against 818-1,085 for files whose experts it takes.
+  - With the switch, moe_rg takes Q4_K and Q5_K too, with their mins.
+  - The laptop's 125H, Qwen4 UD-IQ4_XS, 4K prompt: 157-162 -> 196-198 tok/s (+23 %). Generation unchanged.
+  - Accuracy: KL-checked, not bit for bit (another order of sums). Against the f32 reference over 480 tokens, precise
+    mode 0.0023 -> 0.0044 on prose and 0.0012 -> 0.0013 on code; fast mode stays at its level (0.018-0.021).
+  - Off by default until B60 / B580 / A770 owners measure it.
+
 - **A new probe, `bin/gemv_grid`, in both packages.**
   - Generation's matrix reads (the GEMVs) reach only part of a card's bandwidth. On a B60 the 27B's gate reads at
     ~300 GB/s of 456, even with the decode taken out.

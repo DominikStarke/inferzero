@@ -433,9 +433,18 @@ bool ink_moe_gemm_on() const {
   return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && (ink_disc4() || (hp.inkling && zrt::integrated())));
 }
 // moe_rg's types: no per-block mins, not requantized by decode_w8 (IQ1_M: its own scale layout)
+// (ARC_MOE_RG_KQ=1, opt-in since 2026-12-07: Q4_K / Q5_K too, with their mins, decode_moe.cl RG_MIN. Unsloth's UD
+//  files mix them in (Qwen4 35B-A3B UD-IQ4_XS: the down projection Q4_K), so their layers took no moe_rg: Qwen4's
+//  precise mode ran its prompt through the per-tile kernels, ~450 tok/s on a B60 against 818-1,085 for the files whose
+//  experts moe_rg takes)
+static bool moe_rg_kq_on() {
+  static const bool on = getenv("ARC_MOE_RG_KQ") && atoi(getenv("ARC_MOE_RG_KQ")) != 0;
+  return on;
+}
 static bool moe_rg_type(uint32_t t) {
   return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||
-         t == GGML_IQ2_XS || t == GGML_IQ2_S || t == GGML_Q6_K || t == GGML_Q3_K;
+         t == GGML_IQ2_XS || t == GGML_IQ2_S || t == GGML_Q6_K || t == GGML_Q3_K ||
+         ((t == GGML_Q4_K || t == GGML_Q5_K) && moe_rg_kq_on());
 }
 static bool moe_rg_layer_ok(const Layer& L) {
   for (int i = 0; i < 3; ++i)
