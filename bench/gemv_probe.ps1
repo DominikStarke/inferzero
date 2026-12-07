@@ -1,7 +1,9 @@
+# bench/gemv_probe.sh is the same script for Linux; the two must stay the same: change both together.
 # Is the single-token IQ3_S GEMV limited by reading the weights or by decoding them? (issue #12)
 #
 #   .\bench\gemv_probe.ps1 -Model C:\hf\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
 #
+# (each row's runz under bench\gpu_guard.ps1, as the .sh under bench/gpu_guard.sh)
 # Runs `runz <model> --bench-pp 128 --n 32 --prof-gen` once per row and prints GPU ms per launch of the FFN's gate /
 # up / down GEMVs, and the bandwidth that gives:
 #   normal   the shipped gemv (local-window path; ARC_GV_IQ3S is not set)
@@ -31,7 +33,10 @@ $names = @("ARC_GV_PROBE", "ARC_GV_IQ3S", "ARC_GV_WORDS", "ARC_GV_SGNMASK")
 function Run([hashtable]$envs) {
   foreach ($n in $names) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
   foreach ($e in $envs.GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
-  try { $o = & $runz $Model --bench-pp 128 --n 32 --prof-gen 2>&1 | Out-String }
+  try {
+    $o = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "gpu_guard.ps1") -TimeoutS 1500 -- `
+      $runz $Model --bench-pp 128 --n 32 --prof-gen 2>&1 | Out-String
+  }
   finally { foreach ($n in $names) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } }
   $r = @{ step = $null; gate_up = $null; gate = $null; up = $null; down = $null }
   if ($o -match 'tg steps: min [\d.]+, median ([\d.]+)') { $r.step = [double]::Parse($Matches[1], $inv) }

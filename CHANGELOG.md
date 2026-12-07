@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **`bench/gemv_probe.sh`: the one-token GEMV probe on Linux.** It does the same as `bench\gemv_probe.ps1`: the
+  normal / words / masks / masks_v / reads / decode rows, each a `runz --prof-gen` run, as microseconds per gate / up
+  / down launch. Both now run each row under the GPU watchdog (`gpu_guard`).
+
 - **New opt-in switch for any GPU: `ARC_GV_SGNMASK=1`, 15-35 % shorter one-token GEMV loops for IQ2_XXS / IQ2_XS /
   IQ2_S / IQ3_XXS / IQ3_S.** These GEMVs now take each block's sign masks from a small table in local memory instead
   of computing them. The results are the same. On a Pro B70 the 27B's IQ3_XXS gates drop from 178 to 134
