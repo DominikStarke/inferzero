@@ -96,6 +96,35 @@ That property is what every speed change is held to:
     `--mtp` CCF812E58282EC91 with the switches off and on). The defaults' run is checked the same way at merge.
   - Memory: none.
 
+- **2026-12-07, two opt-in forms of the one-token hyper-connection mixers for the B60 (#121): `ARC_HC_FLAT` and
+  `ARC_HC_CFUSE`, bit for bit** (`zero/kernels/ops_flashnext.cl` `hc_down1` / `hc_up1` -DHC_SHAPE, -DHC_CMB;
+  `zero/engine_flashnext.h` `hc_mix`, `zero/engine.h` the layer's attention combine):
+  - Before: a B60's `hc_up1` took 44.5 µs a launch and `hc_down1` 32.7 µs, for ~2.4 MB each. Each launch has 136 /
+    128 work-groups. Every work-group of `hc_down1` ran three loops of runtime length (the stream's RMS: 8 steps, its
+    slice: 4, its superblocks: 4), each step a memory latency. `hc_up1` read each stream's gate operands after that
+    stream's reduction. The combine after the attention block was a launch of its own.
+  - After, both off by default:
+    - `ARC_HC_FLAT=1` (-DHC_SHAPE): the shape (E, HC, N, KP, LR, work-groups of 256) as build constants. Every loop's
+      trip count is known and unrolled, and `hc_up1` loads all streams' gate operands before its dots. `hc_down1` at
+      any row count; `hc_up1` for one row only.
+    - `ARC_HC_CFUSE=1` (-DHC_CMB, implies FLAT): one row's combine after the attention block, done inside the FFN
+      mixer. `hc_down1` combines the values where it reads them and writes no stream. `hc_up1` combines each
+      (stream, value) it gates, its one reader, and writes it back. The combine launches halve (2,560 -> 1,280 over
+      the run below).
+  - Logits: the laptop's Qwen4 35B-A3B UD-IQ4_XS, golden prompt plus 32 generated tokens, all equal to the default:
+    - precise C0E533341DACF524: FLAT; CFUSE; FLAT + `ARC_HC_RINV`; CFUSE with `ARC_HC_UPN`, `ARC_HC_UPQSG` and
+      `ARC_HC_RINV`;
+    - fast (`ARC_FN_PRECISE=0`) 2A9B47FFF972F072: FLAT; CFUSE; CFUSE with the three;
+    - `--mtp` F35D465720EDE7F4: FLAT; CFUSE; CFUSE with the three.
+  - Spills: none in the forms the engine builds (ocloc 26.40 on mtl-h, arl-h, dg2-g10, bmg-g21, lnl-m, ptl-h, 1 and
+    8 rows, Q8 and Q8S; and the laptop's driver in the runs above). `hc_up1` with the shape at 3-8 rows spilled
+    1,056-4,224 bytes on the laptop's driver, so it gets the shape for one row only.
+  - Speed, laptop, one run each (indicative only, the B60 decides), `--prof-gen` over 32 tokens, precise:
+    - `hc_down1` 134.6 -> 124.3 ms with FLAT;
+    - `hc_up1` 246.8 -> 228.0 ms with FLAT;
+    - `hc_combine` 15.7 -> 7.3 ms with CFUSE.
+  - Memory: 256 bytes (the streams' combine weights).
+
 - **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
   bit** (`zero/kernels/decode.cl` `gemv_v` -DGV_DEEP, `gemv` -DGEMV_WIDE; `zero/gemm/strategies/gemv.h`):
   - Before:

@@ -766,21 +766,64 @@ inline float q8ssb_dot_v(__global const uchar* p, __local const float* x, int nv
 #ifndef HC_RT
 #define HC_RT 1  // rows (single tokens: 1; the 2-8 rows of a verification pass, each computed as a single token is)
 #endif
+// -DHC_SHAPE (ARC_HC_FLAT=1, 2026-12-07, opt-in): the mixer's shape as build constants (HC_SE = E, HC_SHC = HC,
+// HC_SN = N, and for hc_up1 HC_SKP = KP, HC_SLR = LR; work-groups of 256), so every loop's trip count is known and
+// unrolled: a work-item's loads of a step go out together instead of one loop step's at a time. hc_down1 had 8 + 4 + 4
+// such steps (the stream's RMS, the slice's activations, the slice's superblocks), each a memory latency on a GPU
+// whose many Xe-cores get few work-groups each (136 a launch: a B60's hc_down1 32.7 us for 2.4 MB). The same values
+// in the same order: bit for bit. The host passes the same values as the arguments and checks E % 256 == 0
+#ifdef HC_SHAPE
+#define HC_UNROLL _Pragma("unroll")
+#else
+#define HC_UNROLL
+#endif
+// -DHC_CMB (ARC_HC_CFUSE=1, 2026-12-07, opt-in; one row): the combine just before this mixer (hc_combine: res[c E + i]
+// += wc out[i], wc = 2 sigmoid(inject[off + c] / HC)) done inside it instead of in a launch of its own. hc_down1
+// computes the combined values where it reads the streams (its RMS and its slice), the same expression as
+// hc_combine's, and stores the streams' wc in cw; it writes no stream (other work-groups still read the old values).
+// hc_up1 reads each (c, i) it gates once, combines it the same way and writes it back: a value has one reader there.
+// out is the block output (hco_, which hc_up1 overwrites with the mixed row after its own reads). Bit for bit
+#ifdef HC_CMB
+#if HC_RT != 1 || defined(HC_RINV) || !defined(HC_SHAPE)
+#error "HC_CMB: one row, with HC_SHAPE (hc_up1 keeps the streams' values in registers), not with HC_RINV"
+#endif
+#define HC_CMB_ARG , __global const float* out, __global const float* inject, int ld, int off, __global float* cw
+#else
+#define HC_CMB_ARG
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hc_down1(__global const float* res, int r0, __global const float* w, int E, int HC, float eps,
-                       __global const uchar* wd, int N, __global float* part, __global float* rinv) {
+                       __global const uchar* wd, int N, __global float* part, __global float* rinv HC_CMB_ARG) {
+#ifdef HC_SHAPE
+  E = HC_SE, HC = HC_SHC, N = HC_SN;
+  const int ls = 256;
+#else
+  const int ls = get_local_size(0);
+#endif
   __local float xs[HC_RT][HCK / HC_KS];
   __local float rs[HC_RT];
-  const int li = get_local_id(0), ls = get_local_size(0), ks = get_group_id(1), SL = HC * E / HC_KS;
+  const int li = get_local_id(0), ks = get_group_id(1), SL = HC * E / HC_KS;
   const int k0 = ks * SL, c = k0 / E;  // (a slice lies in one stream: E is a multiple of SL)
+#ifdef HC_CMB
+  const float wc = 2.0f / (1.0f + exp(-inject[off + c] / (float)HC));
+#define HC_XV(xr, j) ((xr)[j] + wc * out[(j) - c * E])  // (stream c's value j after the combine)
+#else
+#define HC_XV(xr, j) ((xr)[j])
+#endif
   for (int r = 0; r < HC_RT; ++r) {
 #ifdef HC_RINV  // (hc_combine_rms computed them: the same values)
     if (li == 0) rs[r] = rinv[r * HC + c];
 #else
     __global const float* xr = res + (size_t)(r0 + r) * HC * E;
     float ss = 0.0f;
+#ifdef HC_SHAPE
+    HC_UNROLL
+    for (int t = 0; t < E / 256; ++t) {
+      const int i = li + 256 * t;
+#else
     for (int i = li; i < E; i += ls) {
-      const float v = xr[c * E + i];
+#endif
+      const float v = HC_XV(xr, c * E + i);
       ss += v * v;
     }
     ss = work_group_reduce_add(ss);
@@ -791,17 +834,32 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
   for (int r = 0; r < HC_RT; ++r) {
     __global const float* xr = res + (size_t)(r0 + r) * HC * E;
     const float rr = rs[r];
-    for (int i = li; i < SL; i += ls) xs[r][HC_XT(i)] = xr[k0 + i] * rr * w[k0 + i];
+#ifdef HC_SHAPE
+    HC_UNROLL
+    for (int t = 0; t < SL / 256; ++t) {
+      const int i = li + 256 * t;
+      xs[r][HC_XT(i)] = HC_XV(xr, k0 + i) * rr * w[k0 + i];
+    }
+#else
+    for (int i = li; i < SL; i += ls) xs[r][HC_XT(i)] = HC_XV(xr, k0 + i) * rr * w[k0 + i];
+#endif
 #ifndef HC_RINV
-    if (get_group_id(0) == 0 && li == 0 && (k0 % E) == 0) rinv[r * HC + c] = rr;
+    if (get_group_id(0) == 0 && li == 0 && (k0 % E) == 0) {
+      rinv[r * HC + c] = rr;
+#ifdef HC_CMB
+      cw[c] = wc;
+#endif
+    }
 #endif
   }
+#undef HC_XV
   barrier(CLK_LOCAL_MEM_FENCE);
   const int n = get_group_id(0) * 16 + get_sub_group_id(), nsb = HC * E / 256, s0 = k0 / 256;
   if (n >= N) return;
   float acc[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) acc[r] = 0.0f;
+  HC_UNROLL
   for (int sb = 0; sb < SL / 256; ++sb)
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r)
@@ -827,21 +885,39 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
 // cnt[superblock] once their values are written; the last to arrive quantizes the superblock (rows < HC_RT from
 // `mixed`, rows up to M as zeros, quant_store16 on the same floats: bit-identical) and sets the count back to 0. No
 // work-group waits for another. E a multiple of 256 (the host checks).
+#ifdef HC_CMB
+#define HC_RES_T __global float*  // (hc_up1 writes the combined streams back)
+#else
+#define HC_RES_T __global const float*
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hc_up1(__global const float* res, int r0, __global const float* w, __global const float* rinv,
+__kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global const float* rinv,
                      __global const float* part, int N, __global float* lo, int LR, int KP, int E, int HC,
                      __global const uchar* wu, __global float* mixed
 #ifdef HC_UPQ
                      , int M, __global char* aq, __global float* asc, __global ushort* absum, int act32,
                      __global volatile int* cnt
 #endif
+#ifdef HC_CMB
+                     , __global const float* cw
+#endif
                      ) {
+#ifdef HC_SHAPE
+  E = HC_SE, HC = HC_SHC, N = HC_SN, KP = HC_SKP, LR = HC_SLR;
+#endif
   __local float xs[HC_RT][1024];
   const int li = get_local_id(0);
   // (k up to N too: Qwen4's inject logits, rows 256..259, lie past its padded low rank KP = 256; Flash Next's N 336 is
   //  within its KP 512, so its loop is the same as before)
   for (int r = 0; r < HC_RT; ++r)
+#ifdef HC_SHAPE
+    HC_UNROLL
+    for (int t = 0; t < (max(KP, N) + 255) / 256; ++t) {
+      const int k = li + 256 * t;
+      if (k >= max(KP, N)) break;
+#else
     for (int k = li; k < max(KP, N); k += get_local_size(0)) {
+#endif
       float v = 0.0f;
       if (k < N)
         for (int q = 0; q < HC_KS; ++q) v += part[((size_t)r * HC_KS + q) * N + k];
@@ -869,6 +945,42 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
 #else
 #define HC_UP_DOT(n, sb, r) q8sb_dot_v(wu + ((size_t)(n) * nsb + (sb)) * 272, xs[r] + (sb) * 256, LR - (sb) * 256)
 #endif
+  // (the gate's operands: the stream value (combined first with -DHC_CMB, and written back), its 1 / rms and the norm
+  //  weight. -DHC_SHAPE loads them for every stream before the dots, so their loads overlap the weights'; the same
+  //  values either way)
+#ifdef HC_CMB
+  const float ocm = mixed[i];  // (the block output, read before this sub-group writes its mixed value there)
+#define HC_GX(n, c, r) (res[(size_t)(r0 + (r)) * HC * E + (n)] + cw[c] * ocm)
+#else
+#define HC_GX(n, c, r) (res[(size_t)(r0 + (r)) * HC * E + (n)])
+#endif
+  // (one row only: with the 2-8 rows of a verification pass these HC x rows values, the streams' loop unrolled with
+  //  them, spilled on mtl: 320 bytes a thread at 4 rows, 3,936 at 8; and the rest of the shape still spilled there,
+  //  so the host builds hc_up1 with -DHC_SHAPE for one row only)
+#if defined(HC_SHAPE) && HC_RT == 1
+#define HC_GPRE 1
+#define HC_UNROLL1 HC_UNROLL
+#else
+#define HC_UNROLL1
+#endif
+#ifdef HC_GPRE
+  float gx[HC_SHC][HC_RT], gr[HC_SHC][HC_RT], gw[HC_SHC];
+  HC_UNROLL
+  for (int c = 0; c < HC_SHC; ++c) {
+    gw[c] = w[c * E + i];
+#pragma unroll
+    for (int r = 0; r < HC_RT; ++r) gx[c][r] = HC_GX(c * E + i, c, r), gr[c][r] = rinv[r * HC + c];
+  }
+#define HC_GATE(n, c, r, g) (gx[c][r] * gr[c][r] * gw[c] / (1.0f + exp(-(g))))
+#else
+#define HC_GATE(n, c, r, g) (HC_GX(n, c, r) * rinv[(r) * HC + (c)] * w[n] / (1.0f + exp(-(g))))
+#endif
+#ifdef HC_CMB
+  if (get_sub_group_local_id() == 0) {  // (the combined streams: this sub-group is their one reader and writer)
+    HC_UNROLL
+    for (int c = 0; c < HC_SHC; ++c) res[(size_t)r0 * HC * E + c * E + i] = gx[c][0];
+  }
+#endif
 #ifdef HC_UPN
   // -DHC_UPN=HC (2026-12-07): every stream's dot first, then the reductions and gates in the same order: the loads of
   // all HC rows in flight at once instead of one row per reduction (the same sums: bit for bit)
@@ -887,28 +999,34 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) {
       const float g = sub_group_reduce_add(acc_c[c][r]);
-      __global const float* xr = res + (size_t)(r0 + r) * HC * E;
-      m[r] += xr[n] * rinv[r * HC + c] * w[n] / (1.0f + exp(-g));
+      m[r] += HC_GATE(n, c, r, g);
     }
   }
 #else
+  HC_UNROLL1
   for (int c = 0; c < HC; ++c) {
     const int n = c * E + i;
     float acc[HC_RT];
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) acc[r] = 0.0f;
+    HC_UNROLL1
     for (int sb = 0; sb < nsb; ++sb)
 #pragma unroll
       for (int r = 0; r < HC_RT; ++r) acc[r] += HC_UP_DOT(n, sb, r);
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) {
       const float g = sub_group_reduce_add(acc[r]);
-      __global const float* xr = res + (size_t)(r0 + r) * HC * E;
-      m[r] += xr[n] * rinv[r * HC + c] * w[n] / (1.0f + exp(-g));
+      m[r] += HC_GATE(n, c, r, g);
     }
   }
 #endif
 #undef HC_UP_DOT
+#undef HC_GATE
+#undef HC_GX
+#undef HC_UNROLL1
+#ifdef HC_GPRE
+#undef HC_GPRE
+#endif
   if (get_sub_group_local_id() == 0)
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) mixed[(size_t)r * E + i] = m[r] / (float)HC;

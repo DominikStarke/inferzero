@@ -1950,9 +1950,12 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
              L.il == hp.ple_layer ? -1 : 2 * L.il - 1);
       if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
       else layer_attn(L, T, Mp);
-      hc_combine(L.hc_down[0].N, T, 2 * L.il);
+      // (ARC_HC_CFUSE: one row's combine done inside the FFN mixer right after it, hc_mix's cmb_ld; not with the debug
+      //  rows, which read the streams between)
+      const bool cfuse = hc_cfuse_ok(T) && !dbg_rows;
+      if (!cfuse) hc_combine(L.hc_down[0].N, T, 2 * L.il);
       if (dbg_rows) dbg_row(T - 1);
-      hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], T, Mp, 1, 0, 2 * L.il);
+      hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], T, Mp, 1, 0, 2 * L.il, cfuse ? L.hc_down[0].N : -1);
       static const int dbg_mix = getenv("ARC_DBG_MOE") ? atoi(getenv("ARC_DBG_MOE")) : -1;
       if (L.il == dbg_mix && T > 1) {  // (debug: the FFN mixer's output and inject logits of the last row)
         const int E = hp.n_embd, LD = L.hc_down[1].N;

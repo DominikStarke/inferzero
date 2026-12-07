@@ -11,6 +11,15 @@
 
   `=0` turns each one off.
 
+- **Two new opt-in forms of Qwen4 and Flash Next's generation mixers, for the Arc Pro B60 (same results bit for
+  bit).**
+  - `ARC_HC_FLAT=1`: the mixer kernels are built for the model's exact shape. Their loops are unrolled, so each step's
+    reads from memory go out together instead of one after another.
+  - `ARC_HC_CFUSE=1`: the combine after each attention block is done inside the next mixer, one launch fewer a layer.
+
+  A B60 spends 33-45 µs a launch in these kernels for ~2.4 MB: few work-groups for its many cores, each waiting on
+  one read after another. Both are off until B60 owners measure them.
+
 - **Two new opt-in forms of the generation GEMV, for the Arc Pro B60 (same results bit for bit).**
   - `ARC_GV_DEEP=D` (2-16): the kernel of the 27B's IQ3_XXS gate reads D blocks ahead instead of none.
   - `ARC_GEMV_WIDE=1` or `2`: the IQ3_S kernel (up / down) reads two steps of every row at once, with fewer and wider
