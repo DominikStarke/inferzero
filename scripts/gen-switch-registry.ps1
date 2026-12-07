@@ -173,6 +173,9 @@ $overrides["INK_ATTN_OWN"] = $hid  # (fix/ink-buf-alias: the attention rows in b
 $overrides["GDN_CONV_EPI"] = "opt-in everywhere: slower on Xe-LPG (2026-12-05); the B-series to measure (bit for bit)"
 # (phase2/gdn-norm: gated_norm_quant in one token's gdn_recur, opt-in until measured per GPU kind)
 $overrides["GDN_NORM_EPI"] = "opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)"
+$overrides["HC_UPQSG"] = "opt-in everywhere (bit for bit): Xe-LPG hc_up1 -22 % (2026-12-07); the B60 / A770 / B70 to measure, then the default where it wins"
+$overrides["HC_UPN"] = "opt-in everywhere (bit for bit, single tokens): Xe-LPG hc_up1 -5 % (2026-12-07); the B-series / A770 to measure"
+$overrides["HC_RINV"] = "opt-in everywhere (bit for bit): Xe-LPG mixers -0.5 % (2026-12-07); the B-series / A770 to measure"
 # (phase2/gv-words: plain IQ3_S's GEMV decode reading words, 16-lane GPUs only, opt-in until a B70 / B60 measures it)
 $overrides["GV_WORDS"] = "opt-in (16-lane GPUs only, bit for bit): the B70 / B60 / B390 to measure (bench\gemv_probe.ps1's words row)"
 # (phase2/gv-sgnmask: the codebook types' sign masks from a local table in gemv_v / gemv_mt_v, opt-in until measured)

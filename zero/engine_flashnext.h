@@ -3,12 +3,18 @@
 // header of its own. Split out of engine.h unchanged on 2026-10-23 (QUEUE F26.3).
 
   // ---------------------------------------------------------------- Flash Next hyper-connections and PLE
+  // (ARC_HC_RINV: the last hc_combine_rms's tag (2 il + block), rows and residual buffer; -1: none since)
+  int hc_rinv_tag_ = -1, hc_rinv_T_ = 0;
+  cl_mem hc_rinv_x_ = nullptr;
   // The mixer of rows r0 .. r0 + T - 1 of the residual streams x_: per-stream norm, low-rank down (+ inject logits,
   // into hc_lo_), silu(lo / hc_n), up to the stream gates, then the gated mean over the streams = the block input
-  // (f32 in hco_, quantized in aq_ / asc_ / absum_ with Mp rows)
-  void hc_mix(cl_mem normw, const GpuWeight& down, const GpuWeight& up, int T, int Mp, int act32, int r0) {
+  // (f32 in hco_, quantized in aq_ / asc_ / absum_ with Mp rows). want: the tag of the combine just before it, whose
+  // streams' 1 / rms (ARC_HC_RINV) it may read instead of summing them (-1: none)
+  void hc_mix(cl_mem normw, const GpuWeight& down, const GpuWeight& up, int T, int Mp, int act32, int r0, int want = -1) {
     const int E = hp.n_embd, HC = hp.hc_n, W = hp.hce(), LD = down.N, LR = hp.hc_lr, KP = hc_lr_pad();
     float eps = hp.eps;
+    const bool rinv_pre = want >= 0 && hc_rinv_tag_ == want && hc_rinv_T_ == T && hc_rinv_x_ == x_ && r0 == 0;
+    hc_rinv_tag_ = -1;  // (used once at most)
     // single tokens and up to 8 rows (a verification pass: each row computed exactly as a single token, -DHC_RT): two
     // fused kernels with f32 activations (norm + down + inject, then silu + up + gated mean) and the block input's
     // quantization; prompt chunks below: int8 GEMMs
@@ -16,15 +22,28 @@
       if (!hc_rinv_) hc_rinv_ = buf(64 * 4);
       int rr = r0, e = E, hc = HC, n = down.N, lr = LR, kp = KP;
       const std::string rt = T > 1 ? "-DHC_RT=" + std::to_string(T) : std::string();
-      cl_kernel k1 = kernel("ops", rt + hc_weight_defs(down), "hc_down1");
+      cl_kernel k1 = kernel("ops", rt + hc_weight_defs(down) + (rinv_pre ? " -DHC_RINV" : ""), "hc_down1");
       set_args(k1, 0, x_, rr, normw, e, hc, eps, down.raw, n, hc_xn_, hc_rinv_);
       size_t g1[2] = {(size_t)256 * ((n + 15) / 16), 8}, l1[2] = {256, 1};  // (8 K slices: HC_KS)
+      // (each launch's bytes for --prof-gen's rate, every array counted once: the weights, the residual rows and the
+      //  norm's weights read, the partial sums written / read, the mixed rows and the block input's int8 rows written)
+      const uint64_t res_b = (uint64_t)4 * W * T, nw_b = (uint64_t)4 * W, part_b = (uint64_t)4 * 8 * n * T;
+      launch_bytes(raw_bytes(down) + res_b + nw_b + part_b);
       run("hc_down1", k1, 2, g1, l1);
       // (the block input's quantization inside hc_up1, -DHC_UPQ, 2026-11-18: one launch fewer a mixer, bit-identical;
       //  ARC_HC_UPQ=0: the separate quant_rows as before)
       static const bool upq_env = !getenv("ARC_HC_UPQ") || atoi(getenv("ARC_HC_UPQ")) != 0;
       const bool upq = upq_env && E % 256 == 0;
-      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()), "hc_up1");
+      // (ARC_HC_UPN=1, 2026-12-07, opt-in: hc_up1 with every stream's row loaded before the reductions, -DHC_UPN;
+      //  bit for bit. Single tokens only: with 8 rows and Q8S its HC x 8 sums spill on mtl / dg2-g10 (60 scratch
+      //  messages, ocloc 26.24); the verification passes keep the other form, the same sums)
+      static const bool upn_env = getenv("ARC_HC_UPN") && atoi(getenv("ARC_HC_UPN")) != 0;
+      std::string upn = upn_env && HC <= 8 && T == 1 ? " -DHC_UPN=" + std::to_string(HC) : std::string();
+      // (ARC_HC_UPQSG=1, 2026-12-07, opt-in: the fused quantization's rows over the last work-group's sub-groups,
+      //  -DHC_UPQ_SG; bit for bit)
+      static const bool upqsg_env = getenv("ARC_HC_UPQSG") && atoi(getenv("ARC_HC_UPQSG")) != 0;
+      if (upqsg_env && upq) upn += " -DHC_UPQ_SG";
+      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + upn + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()), "hc_up1");
       set_args(k2, 0, x_, rr, normw, hc_rinv_, hc_xn_, n, hc_lo_, lr, kp, e, hc, up.raw, hco_);
       if (upq) {
         if (!hc_cnt_) {
@@ -35,6 +54,7 @@
         set_args(k2, 13, mm, aq_, asc_, absum_, a32, hc_cnt_);  // (after hc_up1's 13 arguments)
       }
       size_t g2 = (size_t)256 * ((E + 15) / 16), l2 = 256;
+      launch_bytes(raw_bytes(up) + part_b + res_b + nw_b + (uint64_t)4 * E * T + (upq ? (uint64_t)Mp * E : 0));
       run("hc_up1", k2, 1, &g2, &l2);
       rd_bytes += raw_bytes(down) + raw_bytes(up);
       if (!upq) quant_rows(hco_, E, Mp, T, act32);
@@ -107,9 +127,27 @@
     }
   }
   // x_ streams += 2 sigmoid(inject / hc_n) * block output (hco_), inject = columns hc_lr.. of hc_lo_ (row stride ld)
-  void hc_combine(int ld, int T) {
-    cl_kernel k = kernel("ops", "", "hc_combine");
+  // tag: 2 il + block, for the mixer after it (ARC_HC_RINV); -1 none
+  void hc_combine(int ld, int T, int tag = -1) {
     int l = ld, off = hp.hc_lr, e = hp.n_embd, hc = hp.hc_n;
+    // (ARC_HC_RINV=1, 2026-12-07, opt-in: up to 8 rows, the next mixer's streams' 1 / rms computed here, hc_combine_rms,
+    //  as hc_down1's prologue computes them: bit for bit; the next hc_mix that names this tag uses them, -DHC_RINV)
+    static const bool rinv_env = getenv("ARC_HC_RINV") && atoi(getenv("ARC_HC_RINV")) != 0;
+    hc_rinv_tag_ = -1;
+    if (rinv_env && tag >= 0 && T <= 8 && hc * T <= 64 && hp.hce() <= 10240 && hc_lr_pad() <= 1024) {
+      if (!hc_rinv_) hc_rinv_ = buf(64 * 4);
+      cl_kernel k = kernel("ops", "", "hc_combine_rms");
+      float eps = hp.eps;
+      set_args(k, 0, x_, hco_, hc_lo_, l, off, e, hc, eps, hc_rinv_);
+      size_t gws[3] = {256, (size_t)hc, (size_t)T}, lws[3] = {256, 1, 1};
+      launch_bytes((uint64_t)4 * hp.hce() * T * 2 + (uint64_t)4 * e * T);
+      run("hc_combine_rms", k, 3, gws, lws);
+      hc_rinv_tag_ = tag;
+      hc_rinv_T_ = T;
+      hc_rinv_x_ = x_;
+      return;
+    }
+    cl_kernel k = kernel("ops", "", "hc_combine");
     set_args(k, 0, x_, hco_, hc_lo_, l, off, e, hc);
     size_t gws[2] = {(size_t)hp.hce(), (size_t)T};
     run("hc_combine", k, 2, gws, nullptr);

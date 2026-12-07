@@ -1943,13 +1943,16 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       return;
     }
     if (hp.hc) {  // Flash Next: each block reads the mixed streams and adds its output to every stream
+      // (ARC_HC_RINV: each combine tagged 2 il + block; a mixer takes the streams' 1 / rms from the combine just before
+      //  it, the tag it names: the previous layer's FFN combine, none before the first layer or the PLE layer's block)
       if (L.il == hp.ple_layer) ple_block(L, T, Mp);
-      hc_mix(L.hc_norm[0], L.hc_down[0], L.hc_up[0], T, Mp, act32_for(false), 0);
+      hc_mix(L.hc_norm[0], L.hc_down[0], L.hc_up[0], T, Mp, act32_for(false), 0,
+             L.il == hp.ple_layer ? -1 : 2 * L.il - 1);
       if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
       else layer_attn(L, T, Mp);
-      hc_combine(L.hc_down[0].N, T);
+      hc_combine(L.hc_down[0].N, T, 2 * L.il);
       if (dbg_rows) dbg_row(T - 1);
-      hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], T, Mp, 1, 0);
+      hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], T, Mp, 1, 0, 2 * L.il);
       static const int dbg_mix = getenv("ARC_DBG_MOE") ? atoi(getenv("ARC_DBG_MOE")) : -1;
       if (L.il == dbg_mix && T > 1) {  // (debug: the FFN mixer's output and inject logits of the last row)
         const int E = hp.n_embd, LD = L.hc_down[1].N;
@@ -1961,7 +1964,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         fclose(f);
       }
       layer_moe(L, T, Mp);
-      hc_combine(L.hc_down[1].N, T);
+      hc_combine(L.hc_down[1].N, T, 2 * L.il + 1);
       if (dbg_rows) dbg_row(T - 1);
       if (dfl_) dfl_capture(L, T, Mp);
       return;
@@ -2238,7 +2241,7 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
         const size_t W4 = (size_t)hp.hce() * 4;
         CL_CHECK(clEnqueueCopyBuffer(cl_.queue, x_, hout, (size_t)r0 * W4, 0, (size_t)n * W4, 0, nullptr, nullptr));
       }
-      hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0);
+      hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0, 2 * hp.n_layer - 1);  // (after the last FFN combine)
       linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;

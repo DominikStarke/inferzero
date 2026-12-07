@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Faster hyper-connection mixers for Qwen4 and Flash Next generation (three opt-in switches, same results).** On
+  the laptop the two mixer kernels took ~20 % of a Qwen4 token. Three switches, off by default until the discrete
+  cards measure them; each gives the same logits bit for bit:
+  - `ARC_HC_UPQSG=1`: the mixer's built-in quantization now spreads its rows over 16 sub-groups instead of one. The
+    biggest of the three: that kernel -22 % on the laptop.
+  - `ARC_HC_UPN=1`: the mixer reads its four stream rows at once instead of one after another (-5 %).
+  - `ARC_HC_RINV=1`: each stream's norm is computed once, while the block's output is added, instead of in every
+    work-group of the next mixer.
+
+  All three together: Qwen4 35B-A3B generation 15.6 -> 16.2 tok/s on the laptop (+3.6 %). `--prof-gen` now shows the
+  mixers' bytes and bandwidth.
+
 - **runz and serverz say which kernel folder they read.** At load, a line gives the folder's full path. A warning
   follows when it is not the `zero\kernels` next to the program (`bin\..\zero\kernels`, as in the packages and the
   build). A program started from another folder reads that folder's kernels, so a program built in one copy of the

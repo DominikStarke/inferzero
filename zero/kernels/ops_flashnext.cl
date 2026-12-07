@@ -347,6 +347,25 @@ __kernel void hc_combine(__global float* res, __global const float* out, __globa
   const float w = 2.0f / (1.0f + exp(-inject[(size_t)m * ld + off + c] / (float)HC));
   res[(size_t)m * HC * E + j] += w * out[(size_t)m * E + i];
 }
+// hc_combine and the next mixer's per-stream 1 / rms in one (ARC_HC_RINV, 2026-12-07): work-group (c, m) adds stream
+// c of row m as hc_combine does, and sums the squares of the new values as hc_down1's prologue sums them (the same
+// sub-group size, thread stride, order and work-group reduction: the same rinv bit for bit), so hc_down1 -DHC_RINV
+// reads rinv instead of 136 work-groups each summing a stream again. grid (256, HC, M_valid), local (256, 1, 1).
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void hc_combine_rms(__global float* res, __global const float* out, __global const float* inject, int ld,
+                             int off, int E, int HC, float eps, __global float* rinv) {
+  const int li = get_local_id(0), ls = get_local_size(0), c = get_group_id(1), m = get_group_id(2);
+  const float w = 2.0f / (1.0f + exp(-inject[(size_t)m * ld + off + c] / (float)HC));
+  __global float* xr = res + (size_t)m * HC * E;
+  float ss = 0.0f;
+  for (int i = li; i < E; i += ls) {
+    xr[c * E + i] += w * out[(size_t)m * E + i];
+    const float v = xr[c * E + i];
+    ss += v * v;
+  }
+  ss = work_group_reduce_add(ss);
+  if (li == 0) rinv[m * HC + c] = rsqrt(ss / E + eps);
+}
 
 // per-32 activation scales [K/32][M] -> [M][K/32] (the per-tile expert gate / up kernel, -DASCT, reads a token's
 // scales side by side). grid (K/32 rounded up to 16, M).
@@ -755,6 +774,9 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
   const int li = get_local_id(0), ls = get_local_size(0), ks = get_group_id(1), SL = HC * E / HC_KS;
   const int k0 = ks * SL, c = k0 / E;  // (a slice lies in one stream: E is a multiple of SL)
   for (int r = 0; r < HC_RT; ++r) {
+#ifdef HC_RINV  // (hc_combine_rms computed them: the same values)
+    if (li == 0) rs[r] = rinv[r * HC + c];
+#else
     __global const float* xr = res + (size_t)(r0 + r) * HC * E;
     float ss = 0.0f;
     for (int i = li; i < E; i += ls) {
@@ -763,13 +785,16 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
     }
     ss = work_group_reduce_add(ss);
     if (li == 0) rs[r] = rsqrt(ss / E + eps);
+#endif
   }
   barrier(CLK_LOCAL_MEM_FENCE);
   for (int r = 0; r < HC_RT; ++r) {
     __global const float* xr = res + (size_t)(r0 + r) * HC * E;
     const float rr = rs[r];
     for (int i = li; i < SL; i += ls) xs[r][HC_XT(i)] = xr[k0 + i] * rr * w[k0 + i];
+#ifndef HC_RINV
     if (get_group_id(0) == 0 && li == 0 && (k0 % E) == 0) rinv[r * HC + c] = rr;
+#endif
   }
   barrier(CLK_LOCAL_MEM_FENCE);
   const int n = get_group_id(0) * 16 + get_sub_group_id(), nsb = HC * E / 256, s0 = k0 / 256;
@@ -834,6 +859,39 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
   float m[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) m[r] = 0.0f;
+  // (one superblock's dot of stream row n with xs[r], by the weights' type)
+#if defined(HC_F32)
+#define HC_UP_DOT(n, sb, r) f32sb_dot((__global const float*)wu + ((size_t)(n) * nsb + (sb)) * 256, xs[r] + (sb) * 256, LR - (sb) * 256)
+#elif defined(HC_BF16)
+#define HC_UP_DOT(n, sb, r) bf16sb_dot_v((__global const ushort*)wu + ((size_t)(n) * nsb + (sb)) * 256, xs[r] + (sb) * 256, LR - (sb) * 256)
+#elif defined(HC_Q8S)
+#define HC_UP_DOT(n, sb, r) q8ssb_dot_v(wu + ((size_t)(n) * nsb + (sb)) * 320, xs[r] + (sb) * 256, LR - (sb) * 256)
+#else
+#define HC_UP_DOT(n, sb, r) q8sb_dot_v(wu + ((size_t)(n) * nsb + (sb)) * 272, xs[r] + (sb) * 256, LR - (sb) * 256)
+#endif
+#ifdef HC_UPN
+  // -DHC_UPN=HC (2026-12-07): every stream's dot first, then the reductions and gates in the same order: the loads of
+  // all HC rows in flight at once instead of one row per reduction (the same sums: bit for bit)
+  float acc_c[HC_UPN][HC_RT];
+#pragma unroll
+  for (int c = 0; c < HC_UPN; ++c) {
+#pragma unroll
+    for (int r = 0; r < HC_RT; ++r) acc_c[c][r] = 0.0f;
+    for (int sb = 0; sb < nsb; ++sb)
+#pragma unroll
+      for (int r = 0; r < HC_RT; ++r) acc_c[c][r] += HC_UP_DOT(c * E + i, sb, r);
+  }
+#pragma unroll
+  for (int c = 0; c < HC_UPN; ++c) {
+    const int n = c * E + i;
+#pragma unroll
+    for (int r = 0; r < HC_RT; ++r) {
+      const float g = sub_group_reduce_add(acc_c[c][r]);
+      __global const float* xr = res + (size_t)(r0 + r) * HC * E;
+      m[r] += xr[n] * rinv[r * HC + c] * w[n] / (1.0f + exp(-g));
+    }
+  }
+#else
   for (int c = 0; c < HC; ++c) {
     const int n = c * E + i;
     float acc[HC_RT];
@@ -841,16 +899,7 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
     for (int r = 0; r < HC_RT; ++r) acc[r] = 0.0f;
     for (int sb = 0; sb < nsb; ++sb)
 #pragma unroll
-      for (int r = 0; r < HC_RT; ++r)
-#if defined(HC_F32)
-        acc[r] += f32sb_dot((__global const float*)wu + ((size_t)n * nsb + sb) * 256, xs[r] + sb * 256, LR - sb * 256);
-#elif defined(HC_BF16)
-        acc[r] += bf16sb_dot_v((__global const ushort*)wu + ((size_t)n * nsb + sb) * 256, xs[r] + sb * 256, LR - sb * 256);
-#elif defined(HC_Q8S)
-        acc[r] += q8ssb_dot_v(wu + ((size_t)n * nsb + sb) * 320, xs[r] + sb * 256, LR - sb * 256);
-#else
-        acc[r] += q8sb_dot_v(wu + ((size_t)n * nsb + sb) * 272, xs[r] + sb * 256, LR - sb * 256);
-#endif
+      for (int r = 0; r < HC_RT; ++r) acc[r] += HC_UP_DOT(n, sb, r);
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) {
       const float g = sub_group_reduce_add(acc[r]);
@@ -858,6 +907,8 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
       m[r] += xr[n] * rinv[r * HC + c] * w[n] / (1.0f + exp(-g));
     }
   }
+#endif
+#undef HC_UP_DOT
   if (get_sub_group_local_id() == 0)
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r) mixed[(size_t)r * E + i] = m[r] / (float)HC;
@@ -872,6 +923,22 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
     last = atomic_inc(&cnt[sb]) == 15;
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#ifdef HC_UPQ_SG
+  // (-DHC_UPQ_SG, 2026-12-07: the superblock's M rows spread over the work-group's sub-groups, a row each, instead
+  //  of one sub-group doing all M in turn; each row quantized as before: bit for bit)
+  if (last) {
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
+    const int lane = get_sub_group_local_id();
+    for (int r = get_sub_group_id(); r < M; r += get_num_sub_groups()) {
+      float v[16];
+      __global volatile const float* src = (__global volatile const float*)mixed + (size_t)r * E + sb * 256 + 16 * lane;
+#pragma unroll
+      for (int q = 0; q < 16; ++q) v[q] = r < HC_RT ? src[q] : 0.0f;
+      quant_store16(v, sb, r, M, E, aq, asc, absum, act32);
+    }
+    if (get_local_id(0) == 0) cnt[sb] = 0;
+  }
+#else
   if (last && get_sub_group_id() == 0) {
     atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
     const int lane = get_sub_group_local_id();
@@ -884,5 +951,6 @@ __kernel void hc_up1(__global const float* res, int r0, __global const float* w,
     }
     if (lane == 0) cnt[sb] = 0;
   }
+#endif
 #endif
 }

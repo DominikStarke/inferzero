@@ -80,6 +80,35 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, three opt-in forms of the hyper-connection mixers (Qwen4 / Flash Next, one token and verification
+  passes), bit for bit** (`zero/kernels/ops_flashnext.cl`, `zero/engine_flashnext.h`; `--prof-gen` now counts both
+  mixer kernels' bytes):
+  - `ARC_HC_UPQSG=1`: `hc_up1`'s fused quantization (`-DHC_UPQ`, the default) spreads the superblock's 16 rows over
+    the last work-group's 16 sub-groups (`-DHC_UPQ_SG`) instead of one sub-group quantizing all 16 in turn at the
+    kernel's end.
+  - `ARC_HC_UPN=1`: `hc_up1` loads all four stream rows before any reduction (`-DHC_UPN=4`), one token only: with 8
+    rows and Q8S the 32 sums spill on mtl / dg2-g10 (ocloc 26.24), so the verification passes keep the other form.
+  - `ARC_HC_RINV=1`: `hc_combine_rms` replaces `hc_combine` for up to 8 rows, adds the block output and sums each
+    stream's squares as `hc_down1`'s prologue does (same 16-lane sub-groups, stride, order and work-group
+    reduction); the mixer right after it (tagged by layer and block) reads that `rinv` (`-DHC_RINV`) instead of its
+    136 work-groups each summing a stream again.
+  - Where the time went first (laptop, `ARC_HC_UPQ=0`, `--prof-gen` 128 tokens, a launch, with deliberately wrong
+    builds that change the tokens): `hc_down1` 52.6 µs, of it 29 µs reading its 2.37 MB weights (~80 GB/s) and
+    7.6 µs the per-work-group RMS; `hc_up1` 66.7 µs, of it 52 µs its 2.23 MB weights (~43 GB/s, one 272-byte row per
+    reduction), 9 µs the gates. With the default fused quantization `hc_up1` took 983 ms against 689 + 73 unfused:
+    the tail.
+  - Speed, laptop (Core Ultra 5 125H), Qwen4 35B-A3B UD-IQ4_XS precise, `--prof-gen`, 128 tokens, runs off / on /
+    on / off: `ARC_HC_UPQSG=1` `hc_up1` 981 / 766 / 753 / 978 ms, generation 15.66 / 16.07 / 16.10 / 15.60 tok/s;
+    `ARC_HC_UPN=1` `hc_up1` 985 / 936 / 933 / 982 ms; `ARC_HC_RINV=1` `hc_down1` 540 / 481 / 491 / 540 ms and the
+    combine 67 -> 82 ms; all three: the three mixer kernels 1,586 -> 1,304 ms (-18 %), generation 15.54 / 16.25 /
+    16.12 / 15.70 tok/s (+3.6 %).
+  - Accuracy: **bit-identical**: `--dump-logits` on the golden prompt (`--chunk 512 --n 16`), runz started from
+    the branch's worktree, each switch off and on, and all three together: Qwen4 precise A509AFA87F48CDF2, fast
+    4FC8EF7D8258DBA3, `--mtp` CCF812E58282EC91, each equal.
+  - Kernels: no spills on mtl, dg2-g10 or bmg-g31 for every form launched (ocloc 26.24; `hc_up1` 1 and 8 rows, Q8
+    and Q8S, `hc_down1 -DHC_RINV`, `hc_combine_rms`).
+  - Memory: none. Off by default until the B60 / A770 / B70 owners measure them.
+
 - **2026-12-07, the WDDM budget caps the automatic expert cache and the fit checks on a Windows discrete card**
   (#125; `Engine::wddm_room` in `zero/engine_slots.h`, `zrt::video_budget_this` in `zero/clrt.h`: the DXGI adapter
   whose LUID is the device's (Level Zero's `ZE_extension_device_luid`), or the only Intel card with 1 GiB or more of
