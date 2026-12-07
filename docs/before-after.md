@@ -80,6 +80,36 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, a Linux iGPU keeps more RAM for the system, and its expert cache is checked against the RAM available
+  when it is allocated** (#127; `src/igpu_share.h` `avail_floor` / `cache_room`, `Engine::igpu_cache_ram_check` in
+  `zero/engine_stream.h`, `Engine::igpu_share` in `zero/engine_slots.h`; `ARC_IGPU_RAM_CHECK=0` turns the check off):
+  - Before:
+    - The share counted at most the RAM available at load less max(2 GiB, 1/16 of the RAM).
+    - The cache filled what the plan left, whatever RAM was available when it was allocated.
+    - tof06's 140T (Linux xe, 30.8 GiB, `job_timeout_ms` 5000) ran Qwen4 IQ4_XS with f32 mixers (`ARC_HC_Q8EXACT=0`)
+      at a 20-GiB share. The engine allocated 19.1 GiB, and the device was lost during the first 4,096-token prompt
+      benchmark, twice. At the reset, the kernel's Mem-Info showed 0.27 GB free in the Normal zone and 21.06 GB
+      gpu_active.
+    - The default run (Q8 mixers, the same 19.1 GiB) passed. Its log printed only the `ARC_GPU_MEM_GB` share, not
+      what the available RAM allowed.
+  - After:
+    - The floor is max(4 GiB, 1/8 of the RAM). On his 140T with 22.28 GiB available, the share goes from 20.0 to
+      18.0 GiB.
+    - The cache takes at most the RAM available just before it is allocated, less the floor, less what is still to
+      come beside it, less the part of the model's buffers the RAM has not given yet. This holds for every way the
+      cache is sized, and the cache shrinks with a line saying so.
+    - A load where not even one layer's experts fit stops with the figures. This also covers a run started while a
+      run before still held its memory (his `free -g`: 10 GiB available until `drop_caches`).
+    - With `ARC_GPU_MEM_GB`, the share line also gives what the available RAM would allow.
+  - Speed: a smaller expert cache on Linux iGPUs, ~2 GiB less on his 140T (14.4 -> ~12.4 GiB, 86 -> ~74 % of Qwen4's
+    experts at 4K). Prompts read more experts from the SSD; generation at 4K was 100 % hits and keeps most of them.
+    The owner to measure.
+  - Accuracy: no change: the cache's size moves no logit. Windows unchanged: `tests/test_igpu_share.cpp` keeps the
+    125H's share.
+  - Memory: on Linux iGPUs the plans keep 2 GiB more RAM free (on machines over 32 GiB, 1/8 of the RAM instead of
+    1/16). The GPU's share shrinks by the same amount, and so does what `--ctx auto` and the expert cache get: a
+    16-GB machine with ~12 GiB available goes from a 10-GiB share to 8 GiB.
+
 - **2026-12-07, the three hyper-connection mixer forms on by default (Qwen4 / Flash Next, one token and verification
   passes), bit for bit** (`zero/engine_flashnext.h`: `ARC_HC_UPQSG`, `ARC_HC_UPN`, `ARC_HC_RINV` read as on unless
   set to 0):

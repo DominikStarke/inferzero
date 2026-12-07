@@ -96,7 +96,7 @@
     //  on a smaller card: to see here what a 16 GB card's user gets, or to keep room free on the GPU)
     static const double cap = getenv("ARC_GPU_MEM_GB") ? atof(getenv("ARC_GPU_MEM_GB")) : 0;
     if (cap > 0) v = std::min<cl_ulong>(v, (cl_ulong)(cap * 1073741824.0));
-    if (zrt::integrated()) return igpu_share(v);
+    if (zrt::integrated()) return igpu_share(v, cap > 0);
     // (a discrete card on Windows: at most what WDDM lets this process keep on it, read once a load; see wddm_room)
     if (wddm_cap_ == 0) {
       uint64_t b = 0, u = 0;
@@ -130,8 +130,9 @@
   // at most the RAM less max(4 GiB, 1/8 of it), the floor the host-weight plans keep too (engine_sessions.h).
   // That alone did not hold where other programs use RAM: the same 140T (30.8 GiB, 8.6 GiB used by services at boot)
   // got 434K tokens with a 26.80-GiB share and lost the GPU again (VM worker error -12). On Linux the share also
-  // counts at most the RAM available at load less max(2 GiB, 1/16 of the RAM): 22 GiB available there gives 20.0,
-  // under the 20.2 GiB his working --ctx 262144 used (src/igpu_share.h, tests/test_igpu_share.cpp). The available RAM
+  // counts at most the RAM available at load less max(4 GiB, 1/8 of the RAM) (max(2 GiB, 1/16) until 2026-12-07: a
+  // third loss with Qwen4's f32 mixers, #127), and the expert cache is held to the RAM available when it is allocated
+  // (igpu_cache_ram_check, engine_stream.h; src/igpu_share.h, tests/test_igpu_share.cpp). The available RAM
   // is read once a load (note_ram_available: the server before each model, runz at the engine's start), so a model
   // loaded after an unload counts the memory it freed, and every plan of one load sees the same figure. On Windows
   // the share is about half the RAM and pageable: neither cap binds there, so the 125H's (31.71 GiB, an 18.34-GiB
@@ -151,7 +152,10 @@
     share_said() = 0;
 #endif
   }
-  static uint64_t igpu_share(uint64_t v) {
+  // (capped: v is ARC_GPU_MEM_GB's. Since 2026-12-07 (#127) a Linux iGPU says what the RAM available at load allows
+  //  then too, once a load: the cap never counts above it, and tof06's log of a run with ARC_GPU_MEM_GB=20 did not
+  //  show which of the two bound)
+  static uint64_t igpu_share(uint64_t v, bool capped = false) {
 #ifdef _WIN32
     const bool use_avail = false;
 #else
@@ -160,11 +164,17 @@
 #endif
     const uint64_t ram = plat::ram_total(), avail = ram_at_load();
     const uint64_t lim = igpu::share(v, ram, avail, use_avail);
-    if (lim < v && share_said().exchange(1) == 0) {
-      const uint64_t ta = igpu::total_cap(ram), aa = use_avail ? igpu::avail_cap(ram, avail) : 0;
-      if (aa > 0 && (ta == 0 || aa < ta))
+    const uint64_t aa = use_avail ? igpu::avail_cap(ram, avail) : 0;
+    if ((lim < v || (capped && aa > 0)) && share_said().exchange(1) == 0) {
+      const uint64_t ta = igpu::total_cap(ram);
+      if (lim == v)
+        zlog::eprintf("inferzero: the integrated GPU's share counted as %.2f GiB (ARC_GPU_MEM_GB); the %.2f GiB of RAM "
+                      "available at load less %.2f GiB kept for the system would allow %.2f GiB\n", lim / 1073741824.0,
+                      avail / 1073741824.0, igpu::avail_floor(ram) / 1073741824.0, aa / 1073741824.0);
+      else if (aa > 0 && (ta == 0 || aa < ta))
         zlog::eprintf("inferzero: the integrated GPU's share %.2f GiB counted as %.2f GiB: the %.2f GiB of RAM available at "
-                      "load less %.2f GiB kept for the system (%.2f GiB of RAM; ARC_GPU_MEM_GB lowers it further)\n",
+                      "load less %.2f GiB kept for the system (%.2f GiB of RAM; ARC_GPU_MEM_GB lowers it further, never "
+                      "raises it)\n",
                       v / 1073741824.0, lim / 1073741824.0, avail / 1073741824.0, igpu::avail_floor(ram) / 1073741824.0,
                       ram / 1073741824.0);
       else

@@ -96,7 +96,7 @@ $rules = @(
   @('^(DS_)', 'a model''s own path: DeepSeek-V4.1', 'yes'),
   @('^(INK_)', 'a model''s own path: Inkling 2', 'yes'),
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
-  @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET)', 'memory and the memory plan', 'no'),
+  @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
   @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)

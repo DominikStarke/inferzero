@@ -260,6 +260,44 @@
       zlog::eprintf("inferzero: expert file %.1f GiB, GPU cache + RAM tier %.1f GiB, free RAM %.1f GiB: %s (ARC_XBUF=%d: %s)\n",
                     all * (double)N / GiB, held * (double)N / GiB, free_ram / GiB, how, on ? 0 : 1, on ? "off" : "on");
   }
+  // A Linux iGPU's expert cache within the RAM available when it is allocated (2026-12-07, #127). The share counts the
+  // RAM available at load (igpu_share); this reads it again with the model's buffers allocated, so RAM that other
+  // programs took since, or that the driver still keeps from a run before, shrinks the cache instead of leaving the
+  // system short while it fills. tof06's 140T lost the GPU twice with the cache filling the share. Every way the
+  // cache is sized (--expert-cache-gb / -pct, ARC_XCACHE_GB, automatic) is held to it, and a load where not even one
+  // layer's experts fit stops with the figures. Linux iGPUs only (Windows' share is pageable and stays as it was);
+  // ARC_IGPU_RAM_CHECK=0 turns it off.
+  uint64_t igpu_cache_ram_check(uint64_t want) {
+#ifdef _WIN32
+    return want;
+#else
+    static const bool on = !getenv("ARC_IGPU_RAM_CHECK") || atoi(getenv("ARC_IGPU_RAM_CHECK")) != 0;
+    if (!on || !zrt::integrated() || opt.dry || tp_on() || opt.pp_size > 1) return want;
+    const double GiB = 1073741824.0;
+    const uint64_t ram = plat::ram_total(), at_load = ram_at_load(), now = plat::ram_available();
+    // (what comes beside the cache: its staging, the 0.1 GiB of kernels and host side, the server's snapshots, the
+    //  caller's encoder room, as the automatic plan counts them)
+    const uint64_t beside = xc_->stage_bytes + (uint64_t)(0.1 * GiB) + snapshot_bytes() * std::max(opt.slots, 1) +
+                            opt.stream_reserve;
+    const uint64_t room = igpu::cache_room(ram, at_load, now, gpu_bytes, beside);
+    if (room == 0 || want <= room) return want;
+    const uint64_t least = xc_->min_bytes();
+    if (room < least) {
+      char s[600];
+      snprintf(s, sizeof s,
+               "not enough RAM for the expert cache on this integrated GPU: %.2f GiB of RAM available now (%.2f at load), "
+               "%.2f GiB kept for the system, the model's buffers %.2f GiB; the cache needs at least %.2f GiB. Close other "
+               "programs, or run echo 2 | sudo tee /proc/sys/vm/drop_caches if a run before kept its memory, or lower "
+               "--ctx (ARC_IGPU_RAM_CHECK=0 skips this check)",
+               now / GiB, at_load / GiB, igpu::avail_floor(ram) / GiB, gpu_bytes / GiB, least / GiB);
+      throw std::runtime_error(s);
+    }
+    zlog::eprintf("inferzero: expert cache %.2f -> %.2f GiB: %.2f GiB of RAM available now (%.2f at load), less %.2f GiB "
+                  "kept for the system (ARC_IGPU_RAM_CHECK=0: as planned)\n", want / GiB, room / GiB, now / GiB,
+                  at_load / GiB, igpu::avail_floor(ram) / GiB);
+    return room;
+#endif
+  }
   void size_expert_cache() {
     const double GiB = 1073741824.0;
     const uint64_t all = xc_->all_bytes();
@@ -312,6 +350,7 @@
               limit / GiB, share / GiB, driver_slack() / GiB, used / GiB, wnote.c_str());
     }
     want = std::min(want, all);  // (a layer split's stage: all_bytes() counts its own layers' experts, open_experts)
+    want = igpu_cache_ram_check(want);
     // at least one layer's worth of slots per pool (the experts of a few verification tokens must fit)
     want = std::max<uint64_t>(want, xc_->min_bytes());
     xc_->set_cache(want);
