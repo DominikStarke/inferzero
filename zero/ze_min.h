@@ -182,6 +182,16 @@ struct ze_pci_ext_properties_t {
 };
 typedef ze_result_t(__stdcall* PFN_zeDevicePciGetPropertiesExt)(ze_device_handle_t, ze_pci_ext_properties_t*);
 inline PFN_zeDevicePciGetPropertiesExt zeDevicePciGetPropertiesExt = nullptr;
+// (a device's LUID, chained on zeDeviceGetProperties: the LUID of its DXGI adapter on Windows, zrt::video_budget_this;
+//  ze_api.h's ze_device_luid_ext_properties_t, ZE_STRUCTURE_TYPE_DEVICE_LUID_EXT_PROPERTIES, extension
+//  "ZE_extension_device_luid")
+#define ZE_STYPE_DEVICE_LUID_EXT_PROPERTIES 0x1000du
+struct ze_device_luid_ext_properties_t {
+  ze_structure_type_t stype;
+  void* pNext;
+  uint8_t luid[8];  // (ze_device_luid_ext_t, ZE_MAX_DEVICE_LUID_SIZE_EXT)
+  uint32_t nodeMask;
+};
 // (optional too: the driver's version, a key of the GPU order's cache, ClRt::link_order; ze_api.h's
 //  ze_driver_properties_t, ZE_STRUCTURE_TYPE_DRIVER_PROPERTIES)
 #define ZE_STYPE_DRIVER_PROPERTIES 0x1u

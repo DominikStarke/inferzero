@@ -976,6 +976,66 @@ inline bool video_budget(uint64_t& budget, uint64_t& usage, bool non_local = fal
   return ok;
 #endif
 }
+// The WDDM budget and use (the card's own memory) of this thread's GPU for certain, and the adapter's name: the adapter
+// whose LUID is the device's (Level Zero's ZE_extension_device_luid, DXGI_ADAPTER_DESC1::AdapterLuid), so a machine with
+// two cards reads the one the engine runs on (#125: hansong80 and lact-lab run two A770s, one per run). Without the
+// device's LUID (a driver without the extension): the one Intel adapter with 1 GiB or more of memory of its own, if
+// there is only one (an iGPU's dedicated memory is a small carve-out); false otherwise, and on Linux
+// (2026-12-07, fix/xcache-budget, the Researcher's review)
+inline bool video_budget_this(uint64_t& budget, uint64_t& usage, std::string& name) {
+  name.clear();
+#ifndef _WIN32
+  (void)budget, (void)usage;
+  return false;
+#else
+  uint8_t luid[8] = {};
+  bool have_luid = false;
+  {
+    ze_device_luid_ext_properties_t lp{};
+    lp.stype = ZE_STYPE_DEVICE_LUID_EXT_PROPERTIES;
+    ze_device_properties_t dp{};
+    dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
+    dp.pNext = &lp;
+    if (zeDeviceGetProperties(D().dev, &dp) == 0) {
+      memcpy(luid, lp.luid, 8);
+      for (uint8_t b : luid) have_luid = have_luid || b != 0;
+    }
+  }
+  IDXGIFactory4* f = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void**)&f))) return false;
+  int matched = 0, cards = 0;
+  for (UINT i = 0;; ++i) {
+    IDXGIAdapter1* a1 = nullptr;
+    if (f->EnumAdapters1(i, &a1) != S_OK || !a1) break;
+    DXGI_ADAPTER_DESC1 d{};
+    IDXGIAdapter3* a3 = nullptr;
+    if (SUCCEEDED(a1->GetDesc1(&d)) && d.VendorId == 0x8086 && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+      uint8_t al[8];
+      memcpy(al, &d.AdapterLuid.LowPart, 4);
+      memcpy(al + 4, &d.AdapterLuid.HighPart, 4);
+      const bool card = (uint64_t)d.DedicatedVideoMemory >= (1ull << 30);
+      cards += card;
+      // (by LUID; without one, every card is a candidate and the count decides below)
+      const bool pick = have_luid ? memcmp(al, luid, 8) == 0 : card;
+      DXGI_QUERY_VIDEO_MEMORY_INFO m{};
+      if (pick && SUCCEEDED(a1->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3))) {
+        if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m))) {
+          budget = m.Budget;
+          usage = m.CurrentUsage;
+          char s[256] = "";
+          WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, s, (int)sizeof s, nullptr, nullptr);
+          name = s;
+          ++matched;
+        }
+        a3->Release();
+      }
+    }
+    a1->Release();
+  }
+  f->Release();
+  return have_luid ? matched == 1 : matched == 1 && cards == 1;
+#endif
+}
 inline int note_layer = -1, note_T = -1;  // (diagnostics: the layer and rows the engine is working on)
 inline void print_memory(int lvl = zlog::INF) {
   if (note_layer >= 0) zlog::log(lvl, "  (layer %d, %d rows)\n", note_layer, note_T);

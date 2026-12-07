@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the WDDM budget caps the automatic expert cache and the fit checks on a Windows discrete card**
+  (#125; `Engine::wddm_room` in `zero/engine_slots.h`, `zrt::video_budget_this` in `zero/clrt.h`: the DXGI adapter
+  whose LUID is the device's (Level Zero's `ZE_extension_device_luid`), or the only Intel card with 1 GiB or more of
+  its own when the driver gives no LUID, so hansong80's and lact-lab's two A770s are covered; a one-GPU engine;
+  `ARC_WDDM_BUDGET=0` off).
+  - The automatic cache is at most the budget less what the process keeps on the card (the larger of Windows' figure
+    and the engine's own count), what is still to come beside the cache, and the driver's slack, read just before
+    `set_cache`. `device_mem()` counts at most the budget, read once at load, for `--ctx auto`, the `--ctx` check,
+    the host-weight plans and the server's memory line. The options and `ARC_XCACHE_GB` are unchanged.
+  - Before (hansong80's desktop A770, Windows, Qwen4 IQ4_XS, package .04): "1 of the model's 60 large buffers (0.40
+    of 1.98 GiB) are in system memory". That buffer is the output head: 17.9 GB/s, 45.7 % of generation, ~23 ms of a
+    ~34 ms token (the same head on Qwen3.6: 393 GB/s).
+  - After: not measured yet (the laptop's iGPU takes the old path). The owners of Windows A770 / B580 / B60 cards
+    measure it: the `memory limit` line, no placement warning, the head's rate in `--prof-gen`.
+  - Accuracy: bit-identical on the laptop: `--dump-logits` on the golden prompt, main's runz against the branch's:
+    Qwen4 precise A509AFA87F48CDF2, 27B 5C199FD26C0DEF20, each equal; its `memory limit` line as before. The cache's
+    size changes no logit. The Linux build compiles (g++, runz and serverz).
+  - Memory: on a card whose budget is below its size, a smaller automatic cache (fewer expert hits) and possibly a
+    shorter `--ctx auto`, in exchange for the model's buffers staying on the card.
+
 - **2026-12-07, `ARC_GV_SGNMASK=1` extended to `gemv`, the window path, for plain IQ3_S** (opt-in; decode32's two IQ3_S
   branches apply signs through `IQ3S_SIGNS`: with `-DSGN_MASKS` the masks from a 256 x 2 table every decode32 kernel
   stages (`MASK3_STAGE`, 2 KB a work-group), without it `apply_signs4` as before; `gv_mask_def` passes it for plain

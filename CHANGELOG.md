@@ -2,6 +2,20 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed (Windows, discrete cards): the automatic expert cache no longer pushes the model's own buffers into system
+  memory.** The cache was sized from the card's full memory. On a card that also drives the displays, Windows lets a
+  program keep less than that on the card, and it quietly placed part of the model in system memory. On a desktop
+  A770 with Qwen4 IQ4_XS that was the output head, read over PCIe at 18 GB/s: nearly half of each token's time
+  (#125). Now, on Windows, for a model on one GPU (on a machine with two cards too: the budget is read from the card the
+  model runs on):
+  - The automatic cache takes at most what Windows' budget for the program leaves, measured just before the cache is
+    allocated. The `memory limit` line shows the budget, the memory in use, the card it was read from and the cache's
+    ceiling.
+  - `--ctx auto` and the other memory checks count at most that budget, not the card's full memory. A line at load
+    says so, with the card's name, when the budget is the smaller.
+  - `--expert-cache-gb`, `--expert-cache-pct` and `ARC_XCACHE_GB` still set the cache as before. `ARC_WDDM_BUDGET=0`
+    turns the new limit off. Linux and integrated GPUs are unchanged; the logits are bit for bit those of before.
+
 - **`ARC_GV_SGNMASK=1` now also shortens the default IQ3_S GEMV (opt-in, any GPU).** The switch's sign-mask table
   now also serves the window form that IQ3_S takes by default for one token, with the same results. On a Pro B70
   that loop drops from 240 to 207 instructions at 1 row a sub-group and from 860 to 725 at 4; the A770's 788 -> 669.
