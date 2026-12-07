@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next generation a little faster on every GPU: `ARC_HC_CFUSE` is now on by default.**
+  - The combine after each attention block runs inside the next mixer, one launch fewer a layer.
+  - A B60: 52.54 -> 53.21 tok/s (+1.3 %); the laptop: +5 %. Same output bit for bit.
+  - `ARC_HC_CFUSE=0` turns it off.
+
 - **Faster Qwen4 prompts from Unsloth's UD files, opt-in: `ARC_MOE_RG_KQ=1`.**
   - The UD files mix Q4_K / Q5_K into the experts (Qwen4 35B-A3B UD-IQ4_XS: the down projection is Q4_K). The
     prompt's faster expert kernel (moe_rg) didn't take those types, so every layer fell back to the slower per-tile
