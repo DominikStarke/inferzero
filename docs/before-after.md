@@ -123,7 +123,7 @@ That property is what every speed change is held to:
     - The laptop (Core Ultra 5 125H), Qwen4 precise, runs off / on / on / off: 15.54 / 16.25 / 16.12 / 15.70 tok/s
       (+3.6 %; the mixer kernels 1,586 -> 1,304 ms over 128 tokens).
   - Accuracy: **bit-identical**, as each form was when added (Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3,
-    `--mtp` CCF812E58282EC91 with the switches off and on). The defaults' run is checked the same way at merge.
+    `--mtp` CCF812E58282EC91 with the switches off and on). At merge, the defaults and all three `=0` gave the same three hashes.
   - Memory: none.
 
 - **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
