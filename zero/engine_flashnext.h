@@ -10,10 +10,46 @@
   // into hc_lo_), silu(lo / hc_n), up to the stream gates, then the gated mean over the streams = the block input
   // (f32 in hco_, quantized in aq_ / asc_ / absum_ with Mp rows). want: the tag of the combine just before it, whose
   // streams' 1 / rms (ARC_HC_RINV) it may read instead of summing them (-1: none)
-  void hc_mix(cl_mem normw, const GpuWeight& down, const GpuWeight& up, int T, int Mp, int act32, int r0, int want = -1) {
+  // ARC_HC_FLAT=1 (2026-12-07, opt-in): the single-token and verification mixers (hc_down1 / hc_up1) built with their
+  // shape as constants (-DHC_SHAPE), every loop unrolled and hc_up1's gate operands loaded before its dots; bit for
+  // bit. ARC_HC_CFUSE=1 (implies it): the combine after the attention block done inside the FFN mixer of one row
+  // (-DHC_CMB, hc_cfuse_ok), one launch fewer a layer; bit for bit. For the B60 (#121), whose mixers take 33-45 us a
+  // launch for ~2.3 MB: few work-groups for its 20 Xe-cores, each a chain of memory latencies
+  bool hc_shape_ok() const {
+    const int E = hp.n_embd, HC = hp.hc_n;
+    return E % 256 == 0 && (HC * E / 8) % 256 == 0 && HC <= 8;
+  }
+  bool hc_flat_on() const {
+    static const bool flat = getenv("ARC_HC_FLAT") && atoi(getenv("ARC_HC_FLAT")) != 0;
+    return (flat || hc_cfuse_on()) && hc_shape_ok();
+  }
+  static bool hc_cfuse_on() {
+    static const bool on = getenv("ARC_HC_CFUSE") && atoi(getenv("ARC_HC_CFUSE")) != 0;
+    return on;
+  }
+  // (whether hc_mix may take the combine before it: one row, the fused path's shape, and nothing reading the streams
+  //  between (the debug rows off))
+  bool hc_cfuse_ok(int T) const {
+    return hc_cfuse_on() && T == 1 && hc_shape_ok() && hp.hce() <= 10240 && hc_lr_pad() <= 1024;
+  }
+  std::string hc_shape_defs(int N) const {
+    if (!hc_flat_on()) return std::string();
+    return " -DHC_SHAPE -DHC_SE=" + std::to_string(hp.n_embd) + " -DHC_SHC=" + std::to_string(hp.hc_n) +
+           " -DHC_SN=" + std::to_string(N) + " -DHC_SKP=" + std::to_string(hc_lr_pad()) +
+           " -DHC_SLR=" + std::to_string(hp.hc_lr);
+  }
+  // cmb_ld >= 0: the combine before this mixer (hc_combine(cmb_ld, T)) is still to do; done inside the mixer where it
+  // can be (ARC_HC_CFUSE), else first, as hc_combine
+  void hc_mix(cl_mem normw, const GpuWeight& down, const GpuWeight& up, int T, int Mp, int act32, int r0, int want = -1,
+              int cmb_ld = -1) {
     const int E = hp.n_embd, HC = hp.hc_n, W = hp.hce(), LD = down.N, LR = hp.hc_lr, KP = hc_lr_pad();
     float eps = hp.eps;
-    const bool rinv_pre = want >= 0 && hc_rinv_tag_ == want && hc_rinv_T_ == T && hc_rinv_x_ == x_ && r0 == 0;
+    if (cmb_ld >= 0 && !(hc_cfuse_ok(T) && r0 == 0)) {
+      hc_combine(cmb_ld, T, want);
+      cmb_ld = -1;
+    }
+    const bool cmb = cmb_ld >= 0;
+    const bool rinv_pre = !cmb && want >= 0 && hc_rinv_tag_ == want && hc_rinv_T_ == T && hc_rinv_x_ == x_ && r0 == 0;
     hc_rinv_tag_ = -1;  // (used once at most)
     // single tokens and up to 8 rows (a verification pass: each row computed exactly as a single token, -DHC_RT): two
     // fused kernels with f32 activations (norm + down + inject, then silu + up + gated mean) and the block input's
@@ -22,13 +58,20 @@
       if (!hc_rinv_) hc_rinv_ = buf(64 * 4);
       int rr = r0, e = E, hc = HC, n = down.N, lr = LR, kp = KP;
       const std::string rt = T > 1 ? "-DHC_RT=" + std::to_string(T) : std::string();
-      cl_kernel k1 = kernel("ops", rt + hc_weight_defs(down) + (rinv_pre ? " -DHC_RINV" : ""), "hc_down1");
+      const std::string shp = hc_shape_defs(n), cmbd = cmb ? " -DHC_CMB" : "";
+      if (cmb && !hc_cw_) hc_cw_ = buf(64 * 4);
+      cl_kernel k1 = kernel("ops", rt + hc_weight_defs(down) + (rinv_pre ? " -DHC_RINV" : "") + shp + cmbd, "hc_down1");
       set_args(k1, 0, x_, rr, normw, e, hc, eps, down.raw, n, hc_xn_, hc_rinv_);
+      if (cmb) {  // (the combine's operands, after hc_down1's 10 arguments: hc_combine's but its ld, one row)
+        int off = hp.hc_lr;
+        set_args(k1, 10, hco_, hc_lo_, off, hc_cw_);
+      }
       size_t g1[2] = {(size_t)256 * ((n + 15) / 16), 8}, l1[2] = {256, 1};  // (8 K slices: HC_KS)
       // (each launch's bytes for --prof-gen's rate, every array counted once: the weights, the residual rows and the
-      //  norm's weights read, the partial sums written / read, the mixed rows and the block input's int8 rows written)
+      //  norm's weights read, the partial sums written / read, the mixed rows and the block input's int8 rows written;
+      //  with the combine inside, the block output read too and the streams written by hc_up1)
       const uint64_t res_b = (uint64_t)4 * W * T, nw_b = (uint64_t)4 * W, part_b = (uint64_t)4 * 8 * n * T;
-      launch_bytes(raw_bytes(down) + res_b + nw_b + part_b);
+      launch_bytes(raw_bytes(down) + res_b + nw_b + part_b + (cmb ? (uint64_t)4 * E : 0));
       run("hc_down1", k1, 2, g1, l1);
       // (the block input's quantization inside hc_up1, -DHC_UPQ, 2026-11-18: one launch fewer a mixer, bit-identical;
       //  ARC_HC_UPQ=0: the separate quant_rows as before)
@@ -44,7 +87,10 @@
       //  bit for bit. On by default since 2026-12-07; =0 off)
       static const bool upqsg_env = !getenv("ARC_HC_UPQSG") || atoi(getenv("ARC_HC_UPQSG")) != 0;
       if (upqsg_env && upq) upn += " -DHC_UPQ_SG";
-      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + upn + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()), "hc_up1");
+      // (hc_up1 with the shape for one row only: built so for 3-8 rows it spilled on the laptop's driver, 1,056-4,224
+      //  bytes a thread, F32 and Q8S alike; hc_down1 did not at any row count)
+      cl_kernel k2 = kernel("ops", rt + hc_weight_defs(up) + upn + (upq ? " -DHC_UPQ " + h8f_defs_ : std::string()) +
+                                       (T == 1 ? shp : std::string()) + cmbd, "hc_up1");
       set_args(k2, 0, x_, rr, normw, hc_rinv_, hc_xn_, n, hc_lo_, lr, kp, e, hc, up.raw, hco_);
       if (upq) {
         if (!hc_cnt_) {
@@ -54,8 +100,10 @@
         int mm = Mp, a32 = act32;
         set_args(k2, 13, mm, aq_, asc_, absum_, a32, hc_cnt_);  // (after hc_up1's 13 arguments)
       }
+      if (cmb) set_args(k2, upq ? 19 : 13, hc_cw_);  // (the streams' combine weights, hc_down1 wrote them)
       size_t g2 = (size_t)256 * ((E + 15) / 16), l2 = 256;
-      launch_bytes(raw_bytes(up) + part_b + res_b + nw_b + (uint64_t)4 * E * T + (upq ? (uint64_t)Mp * E : 0));
+      launch_bytes(raw_bytes(up) + part_b + res_b + nw_b + (uint64_t)4 * E * T + (upq ? (uint64_t)Mp * E : 0) +
+                   (cmb ? res_b : 0));
       run("hc_up1", k2, 1, &g2, &l2);
       rd_bytes += raw_bytes(down) + raw_bytes(up);
       if (!upq) quant_rows(hco_, E, Mp, T, act32);
