@@ -217,9 +217,13 @@ inline uint ksigns(const uint* aux, uint i) { return ((const uchar*)aux)[i]; }
 #define IMUL16(x) ((int)(short)(x))
 #endif
 #endif
+// (2026-12-07: b holds a 1 in each byte to negate; its 0xFF mask is (b << 8) - b, which is b * 0xFF modulo 2^32, so
+//  the same mask with a shift and a subtract in place of a multiply. ocloc 26.24, hot loops: bmg-g31 IQ3_S gemv
+//  -DGV_WORDS 224 -> 214 at 1 row, 790 -> 750 at 4; IQ3_XXS gemv_v 185 -> 178, 632 -> 602; IQ2_XXS / IQ2_S -8;
+//  dg2-g10 IQ3_XXS 606 -> 586 at 4 rows. Spreading s4's bits with shifts instead of the first multiply cost more)
 inline uint apply_signs4(uint g, uint s4) {
-  const uint m = ((MUL16(s4) * 0x00204081u) & 0x01010101u) * 0xFFu;
-  return (g ^ m) + (m & 0x01010101u);
+  const uint b = (MUL16(s4) * 0x00204081u) & 0x01010101u;
+  return (g ^ ((b << 8) - b)) + b;
 }
 // Per-byte (q - 1) for 2-bit unsigned values, without cross-byte borrows.
 inline uint sub1_bytes(uint q) { return ((q | 0x80808080u) - 0x01010101u) ^ 0x80808080u; }

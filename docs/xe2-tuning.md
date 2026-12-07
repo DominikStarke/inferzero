@@ -1476,6 +1476,25 @@ $env:GB_TYPE = "21"; $env:GB_CMP = "gemv:-DNO_SG8 -DGROWS=1 -DGEMV_DB"
 bin\gemv_bench.exe <27B.gguf> "blk.%d.ffn_up.weight" "-DNO_SG8 -DGROWS=1 -DGEMV_DB -DGV_WORDS" gemv 16 20
 ```
 
+**The sign masks without the second multiply (every GPU, 2026-12-07).** `apply_signs4` (the codebook types' signs)
+made its 0xFF byte masks as `b * 0xFF`; it now makes them as `(b << 8) - b`, the same value modulo 2^32, so the same
+code's results. Hot loops, ocloc 26.24, spills 0 in every form; every other one-token form the same code:
+
+| Form, rows a sub-group | bmg-g31 | ptl-h | dg2-g10 | mtl |
+|---|---|---|---|---|
+| gemv IQ3_S, 1 / 4 | 235 / 849 -> 227 / 810 | 235 / 850 -> 228 / 816 | 219 / 762 -> 208 / 752 | 220 / 757 -> 210 / 745 |
+| gemv IQ3_S `-DGV_WORDS`, 1 / 4 | 224 / 790 -> 214 / 750 | | | |
+| gemv_v IQ3_XXS, 1 / 4 | 185 / 632 -> 178 / 602 | 187 / 630 -> 179 / 600 | 185 / 606 -> 179 / 586 | 186 / 606 -> 179 / 585 |
+| gemv_v IQ2_XXS, 4 | 592 -> 559 | 594 -> 558 | 549 -> 520 | 546 -> 521 |
+| gemv_v IQ2_XS, 4 | 612 -> 578 | 612 -> 578 | 581 -> 547 | 574 -> 549 |
+| gemv_v IQ2_S, 1 / 4 | 173 / 584 -> 165 / 553 | 173 / 584 -> 165 / 553 | 199 / 680 -> 194 / 650 | 200 / 676 -> 194 / 649 |
+| moe_gateup_q IQ3_S | 344 -> 326 | 343 -> 326 | 474 -> 468 | 477 -> 468 |
+
+(The gemv IQ3_S rows here are the laptop's plan forms, without `-DGEMV_DB`, so they differ from the table above.)
+On the B70's 27B that is IQ3_XXS gemv_v at 1 row 0.89 -> 0.86 instructions a byte, and with `ARC_GV_WORDS=1` IQ3_S
+gemv 1.00 -> 0.96 at 1 row, 0.88 -> 0.84 at 4. Writing the first multiply as shifts (bit k of s4 to bit 8k) cost
+30-40 instructions more: it stays.
+
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
 H8's int8 rounding of the rotated activations doubles the KL against f32 on every GPU where it runs (the laptop's 27B,

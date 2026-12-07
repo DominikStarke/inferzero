@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the codebook sign masks without the second multiply, every GPU** (the 99 % row's B70 tg step;
+  `apply_signs4` in `zero/kernels/decode.cl`: the 0xFF byte masks as `(b << 8) - b` instead of `b * 0xFF`, equal
+  modulo 2^32; used by the IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S decodes of `gemv`, `gemv_v`, `gemv_mt(_v)` and
+  `decode_moe.cl`).
+  - Hot loop, instructions, ocloc 26.24, every one-token form of the 27B, Qwen4 and the 35B plans (34 forms on each
+    of bmg-g31 with `-DNO_SG8`, ptl-h with `-DNO_SG8`, dg2-g10, mtl; `gemv_bf16` is in another file): the 10 that use the signs shorter on all four,
+    the rest the same code; spills 0 (`docs/xe2-tuning.md` 16c). bmg-g31: IQ3_S gemv 1 / 2 / 4 rows 235 / 439 / 849
+    -> 227 / 423 / 810, with `-DGV_WORDS -DGEMV_DB` 224 / 790 -> 214 / 750; IQ3_XXS gemv_v 185 / 632 -> 178 / 602;
+    IQ2_XS / IQ2_XXS / IQ2_S at 4 rows 612 / 592 / 584 -> 578 / 559 / 553; moe_gateup_q IQ3_S 344 -> 326. dg2-g10:
+    IQ3_S 219 / 400 / 762 -> 208 / 385 / 752; IQ3_XXS 185 / 606 -> 179 / 586; IQ2 4 rows -5 %; mtl alike.
+  - Tried and dropped: s4's bits spread with shifts instead of the first multiply, +30-40 instructions.
+  - Accuracy: **bit-identical**: `--dump-logits` on the golden prompt, the same runz with main's kernels and the
+    branch's: 4B 70906E39A9EE61BB, 9B 5E65E3BD605C2168, 27B 5C199FD26C0DEF20, 35B-A3B EF37993715CC7D39, Qwen4 precise
+    A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, each equal; the 27B with `ARC_NO_SG8=1` (the 16-lane kernels), with and
+    without `ARC_GV_WORDS=1`, 5C199FD26C0DEF20; `bench/gemv_bench` `GB_CMP` against main's `decode.cl` on the 27B's
+    21 IQ3_XXS gates (16 lanes 1 row, 8 lanes 4 rows) and 25 IQ3_S up matrices (`-DGV_WORDS`): identical.
+  - Speed: not measured on the laptop (its GEMVs wait on memory, as with the 16-bit multiplies above). The B70 and
+    the A770, where the IQ3 GEMVs are at their issue limit, to measure (#122, #125).
+
 - **2026-12-07, `ARC_GV_WORDS=1`, opt-in: plain IQ3_S's one-token `gemv` decodes from words, 16-lane GPUs only** (the
   99 % row's B70 tg step; `zero/kernels/decode.cl` decode32 `-DGV_WORDS`, `gv_words_def` in
   `zero/gemm/strategies/gemv.h` for `gemv` and `gemv -DGU2`; several tokens take `gemv_mt_v` for plain IQ3_S). The branch reads the superblock from the
