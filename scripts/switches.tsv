@@ -99,7 +99,7 @@ ARC_GDN_CONV_EPI	DeltaNet	yes	sweep,kind	opt-in everywhere: slower on Xe-LPG (20
 ARC_GDN_FUSE	DeltaNet	yes	test	stays hidden: test / log / profile
 ARC_GDN_FUSE2	DeltaNet	yes	kind,test	catalog + tuner
 ARC_GDN_L1PF	DeltaNet	yes	sweep,kind	catalog + tuner
-ARC_GDN_NORM_EPI	DeltaNet	yes	sweep,test	opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)
+ARC_GDN_NORM_EPI	DeltaNet	yes	sweep,kind,test	opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)
 ARC_GDN_PF	DeltaNet	yes	sweep,kind	catalog + tuner
 ARC_GDN_XEMU	tests	no	kind,test	stays hidden: test / log / profile
 ARC_GEMM_2D	the prompt GEMMs	yes	sweep,kind	catalog + tuner
@@ -171,6 +171,7 @@ ARC_GV_PROBE	tests	no	kind	stays hidden: test / log / profile
 ARC_GV_SGNPOP	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GV_SMALL	the generation GEMVs and the head	yes	docs	catalog + tuner
 ARC_GV_SMALL_ANY	the generation GEMVs and the head	yes	docs	catalog + tuner
+ARC_GV_WORDS	the generation GEMVs and the head	yes	kind	opt-in (16-lane GPUs only, bit for bit): the B70 / B60 / B390 to measure (bench\gemv_probe.ps1's words row)
 ARC_GV4	the generation GEMVs and the head	yes	docs	catalog + tuner
 ARC_GVROWS	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_H8	H8 (rotated int8 prompt GEMMs)	yes	user,sweep,kind,test	stays: a user option

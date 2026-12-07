@@ -80,6 +80,24 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, `ARC_GV_WORDS=1`, opt-in: plain IQ3_S's one-token `gemv` decodes from words, 16-lane GPUs only** (the
+  99 % row's B70 tg step; `zero/kernels/decode.cl` decode32 `-DGV_WORDS`, `gv_words_def` in
+  `zero/gemm/strategies/gemv.h` for `gemv` and `gemv -DGU2`; several tokens take `gemv_mt_v` for plain IQ3_S). The branch reads the superblock from the
+  local window as 32-bit words (qs, signs, qh, scales, d) and takes the bytes with shifts, in place of byte reads
+  widened one by one: the same bytes, the same values. Not on 8-lane GPUs, not with `ARC_IQ3S_TILE` (an `#error`
+  guards both layouts).
+  - Hot loop, instructions, ocloc 26.24, spills 0 everywhere (`docs/xe2-tuning.md` 16c): bmg-g31 / g21 gemv 1 / 4
+    rows 250 / 900 -> 224 / 790 (1.12 / 1.00 -> 1.00 / 0.88 instructions a byte; moves 67 -> 31 at 1 row), gate + up
+    2 rows 468 -> 413; ptl-h 246 / 883 -> 224 / 782; dg2-g10 and mtl longer (228 / 808 -> 244 / 880), so never passed
+    there; gemv_v and gemv_mt_v unchanged (their own reads).
+  - Tried first and dropped: the window's block reads kept in registers and handed out with per-lane
+    `sub_group_shuffle`, the form 16c proposed: bmg-g31 250 -> 348, 900 -> 1,270 (each shuffle a loop with branches).
+  - Accuracy: **bit-identical**: `bench/gemv_bench` `GB_CMP` on the 27B's 25 IQ3_S `ffn_up` matrices, 1 and 4 rows,
+    identical; `--dump-logits` on the golden prompt with the 16-lane kernels forced (`ARC_NO_SG8=1`), off and on:
+    5C199FD26C0DEF20 both, the default path's hash; the default 8-lane path with `ARC_GV_WORDS=1` the same (the switch is not passed there).
+  - Speed: not measured; the laptop's iGPU has 8-lane sub-groups and waits on memory. B70 / B60 / B390 owners:
+    `bench\gemv_probe.ps1`'s `words` row (A B against `normal`).
+
 - **2026-12-07, 16-bit multiplies in the codebook decode on 8-lane GPUs** (the 99 % row's step 2; `MUL16` / `IMUL16` in
   `zero/kernels/decode.cl`, used in `apply_signs4`, the scale x dot-sum products of `gemv`, `gemv_v`, `gemv_mt`,
   `gemv_mt_v` and `decode_moe.cl`'s expert sum). Xe-HPG and Xe-LPG have no 32 x 32 integer multiply: each 32-bit

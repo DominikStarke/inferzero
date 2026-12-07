@@ -68,6 +68,13 @@ static const std::string& gv_sgn_def() {
   static const std::string s = getenv("ARC_GV_SGNPOP") && atoi(getenv("ARC_GV_SGNPOP")) != 0 ? " -DGV_SGNPOP" : "";
   return s;
 }
+// ARC_GV_WORDS=1 (2026-12-07, opt-in): plain IQ3_S's decode reads its superblock as 32-bit words, not bytes
+// (decode.cl -DGV_WORDS); bit-identical. GPUs with 16-lane sub-groups only (Xe2 / Xe3: gemv's hot loop 250 -> 224
+// instructions at 1 row, 900 -> 790 at 4 with ocloc 26.24; it costs on the 8-lane GPUs, so it is not passed there)
+std::string gv_words_def(const GpuWeight& w) const {
+  static const bool on = getenv("ARC_GV_WORDS") && atoi(getenv("ARC_GV_WORDS")) != 0;
+  return on && !cl_.sg8 && w.type == GGML_IQ3_S && !w.iq3t ? " -DGV_WORDS" : "";
+}
 // ARC_GEMV_WAVE (2026-11-15): the single-token GEMV's rows per sub-group (gemv and gemv_v) by the GPU's thread
 // count T (EUs x threads per EU: a Pro B70 2,048, a B60 1,280) instead of by type: a matrix of T < N <= 4T rows takes
 // 4 rows a sub-group (its N / 4 sub-groups in one round of the GPU's threads), N > 4T one row (many rounds, so the
@@ -253,7 +260,8 @@ bool gemv_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C,
     g.guvk = vk;
     if (g.N % grows) return false;  // (the up rows must start a sub-group of their own: never kernel'd)
     g.guk = kernel("decode", gemv_grf_opt() + "-DQT=" + std::to_string(g.type) + " -DGROWS=" + std::to_string(grows) +
-                                 head_defs(false) + (vk ? std::string() : gemv_pf_opt()) + " -DGU2" + iq3t_def(g) + gv_sgn_def(),
+                                 head_defs(false) + (vk ? std::string() : gemv_pf_opt()) + " -DGU2" + iq3t_def(g) +
+                                 gv_words_def(g) + gv_sgn_def(),
                    vk ? "gemv_v" : "gemv");
   }
   const int grows = g.gurows;
@@ -430,7 +438,7 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
     const std::string defs = std::string(g.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
                              std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) + head_defs(g.head) + am_def +
                              probe_def + split_def + (g.fused ? " -DQ2F" + q2_defs_ : std::string()) +
-                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_sgn_def();
+                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_words_def(w) + gv_sgn_def();
     if (!w.g1k[fz]) w.g1k[fz] = kernel("decode", defs, vk ? "gemv_v" : "gemv");
     // (the same kernel with the DeltaNet conv in its epilogue: gdn_epi_, decode.cl -DGDN_CONV)
     if (g.gdn_conv && !w.g1kc) w.g1kc = kernel("decode", defs + " -DGDN_CONV", vk ? "gemv_v" : "gemv");

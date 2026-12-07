@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **New opt-in switch for B-series cards, Lunar Lake and Panther Lake: `ARC_GV_WORDS=1`, a shorter IQ3_S GEMV loop
+  for generation.** The one-token IQ3_S GEMV decodes each block from 32-bit words instead of byte by byte, with the
+  same results. Its loop on a Pro B70 is 10-12 % shorter (250 -> 224 instructions at 1 row a sub-group, 900 -> 790
+  at 4). The B70's IQ3_S GEMV was at its issue limit: 1.12 instructions a byte, against ~1.19 at perfect issue.
+  Off by default until a B70 / B60 / B390 measures it. 8-lane GPUs (Alchemist, Meteor / Arrow Lake) never take it:
+  there it costs instructions.
+  - The logits are bit for bit those of before (the laptop with the 16-lane kernels forced, the 27B).
+  - `bench\gemv_probe.ps1` has a `words` row; `docs/xe2-tuning.md` section 16c has the counts per GPU and a
+    one-tensor `gemv_bench` check.
+  - The first form tried, sub-group shuffles in place of the local window, made the loop longer (250 -> 348) and
+    was dropped.
+
 - **Shorter IQ3_S / IQ3_XXS / IQ2 GEMV loops on Alchemist (A-series) and Xe-LPG GPUs.** These GPUs need two
   instructions for a 32-bit integer multiply. The codebook decode's sign multiply and the scale products now use
   16-bit operands, one instruction each, with the same results. The A770's IQ3_S loop is 4.5 % shorter (798 -> 762
