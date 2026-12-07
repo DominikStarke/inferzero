@@ -103,25 +103,27 @@
       wddm_cap_ = wddm_room(b, u) ? b : UINT64_MAX;
       static std::atomic<int> said{0};
       if (wddm_cap_ < v && said.exchange(1) == 0)
-        zlog::eprintf("inferzero: Windows lets this process keep %.2f GiB on the GPU (its WDDM budget), less than the card's "
-                      "%.2f GiB: the memory plans count %.2f (ARC_WDDM_BUDGET=0: the card's)\n",
-                      wddm_cap_ / 1073741824.0, v / 1073741824.0, wddm_cap_ / 1073741824.0);
+        zlog::eprintf("inferzero: Windows lets this process keep %.2f GiB on the GPU (its WDDM budget, read from \"%s\"), "
+                      "less than the card's %.2f GiB: the memory plans count %.2f (ARC_WDDM_BUDGET=0: the card's)\n",
+                      wddm_cap_ / 1073741824.0, wddm_name_.c_str(), v / 1073741824.0, wddm_cap_ / 1073741824.0);
     }
     return std::min<uint64_t>(v, wddm_cap_);
   }
   // What Windows lets this process keep resident on a discrete card (the WDDM budget) and what it keeps there now
   // (2026-12-07, #125: hansong80's desktop A770, which drives the displays, Qwen4 IQ4_XS: the expert cache, sized from
   // CL_DEVICE_GLOBAL_MEM_SIZE, took the room the displays use, and WDDM placed the output head (0.40 GiB) in system
-  // memory without an error: read at 17.9 GB/s, 45.7 % of a token's time). Only on Windows, a one-GPU engine (not a
-  // split model or a layer split's stage) and one Intel card with memory of its own, so the budget is this GPU's for
-  // certain; false otherwise, and with ARC_WDDM_BUDGET=0 (the card's memory as before)
+  // memory without an error: read at 17.9 GB/s, 45.7 % of a token's time). Only on Windows and a one-GPU engine (not a
+  // split model or a layer split's stage), from this GPU's adapter (zrt::video_budget_this: matched by LUID, or the
+  // only card); false otherwise, and with ARC_WDDM_BUDGET=0 (the card's memory as before)
   bool wddm_room(uint64_t& budget, uint64_t& usage) const {
     static const bool on = !getenv("ARC_WDDM_BUDGET") || atoi(getenv("ARC_WDDM_BUDGET")) != 0;
     if (!on || zrt::integrated() || tp_on() || opt.pp_size > 1) return false;
-    int cards = 0;
-    return zrt::video_budget(budget, usage, false, &cards) && cards == 1 && budget > 0;
+    return zrt::video_budget_this(budget, usage, wddm_name_) && budget > 0;
   }
-  mutable uint64_t wddm_cap_ = 0;  // (device_mem's WDDM budget of this load; 0 not read yet, UINT64_MAX none)
+  // (device_mem's WDDM budget, read at its first call: once a load, as an Engine is one load (the server makes a new
+  //  one for each model, server_load.h); 0 not read yet, UINT64_MAX none. wddm_name_: the adapter it was read from)
+  mutable uint64_t wddm_cap_ = 0;
+  mutable std::string wddm_name_;
   // An integrated GPU's share is system RAM, and on Linux the driver reports nearly all of it: every plan that fills
   // the share left the system almost nothing. tof06's Arc 140T (31 GB of RAM, a 28.51-GiB share) got Inkling at
   // 487,424 tokens with 0.00 GiB left and lost the GPU at its first prompt (ENOMEM, #127). So an iGPU's share counts

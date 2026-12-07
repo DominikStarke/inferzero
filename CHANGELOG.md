@@ -6,11 +6,13 @@
   memory.** The cache was sized from the card's full memory. On a card that also drives the displays, Windows lets a
   program keep less than that on the card, and it quietly placed part of the model in system memory. On a desktop
   A770 with Qwen4 IQ4_XS that was the output head, read over PCIe at 18 GB/s: nearly half of each token's time
-  (#125). Now, on Windows with one Intel card and a model on one GPU:
+  (#125). Now, on Windows, for a model on one GPU (on a machine with two cards too: the budget is read from the card the
+  model runs on):
   - The automatic cache takes at most what Windows' budget for the program leaves, measured just before the cache is
-    allocated. The `memory limit` line shows the budget, the memory in use and the cache's ceiling.
+    allocated. The `memory limit` line shows the budget, the memory in use, the card it was read from and the cache's
+    ceiling.
   - `--ctx auto` and the other memory checks count at most that budget, not the card's full memory. A line at load
-    says so when the budget is the smaller.
+    says so, with the card's name, when the budget is the smaller.
   - `--expert-cache-gb`, `--expert-cache-pct` and `ARC_XCACHE_GB` still set the cache as before. `ARC_WDDM_BUDGET=0`
     turns the new limit off. Linux and integrated GPUs are unchanged; the logits are bit for bit those of before.
 

@@ -81,8 +81,10 @@ That property is what every speed change is held to:
 ## Changes, newest first
 
 - **2026-12-07, the WDDM budget caps the automatic expert cache and the fit checks on a Windows discrete card**
-  (#125; `Engine::wddm_room` in `zero/engine_slots.h`, `zrt::video_budget`'s count of cards with memory of their own;
-  one Intel card, a one-GPU engine; `ARC_WDDM_BUDGET=0` off).
+  (#125; `Engine::wddm_room` in `zero/engine_slots.h`, `zrt::video_budget_this` in `zero/clrt.h`: the DXGI adapter
+  whose LUID is the device's (Level Zero's `ZE_extension_device_luid`), or the only Intel card with 1 GiB or more of
+  its own when the driver gives no LUID, so hansong80's and lact-lab's two A770s are covered; a one-GPU engine;
+  `ARC_WDDM_BUDGET=0` off).
   - The automatic cache is at most the budget less what the process keeps on the card (the larger of Windows' figure
     and the engine's own count), what is still to come beside the cache, and the driver's slack, read just before
     `set_cache`. `device_mem()` counts at most the budget, read once at load, for `--ctx auto`, the `--ctx` check,

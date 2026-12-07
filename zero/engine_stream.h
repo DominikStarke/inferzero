@@ -302,9 +302,9 @@
       if (wddm_room(wb, wu)) {
         const uint64_t need = std::max<uint64_t>(wu, gpu_bytes) + (used - gpu_bytes) + slack;
         const uint64_t room = wb > need ? wb - need : 0;
-        char s[160];
-        snprintf(s, sizeof s, "; Windows budget %.2f GiB, in use %.2f GiB: the cache at most %.2f GiB", wb / GiB, wu / GiB,
-                 room / GiB);
+        char s[400];
+        snprintf(s, sizeof s, "; Windows budget %.2f GiB, in use %.2f GiB (\"%s\"): the cache at most %.2f GiB", wb / GiB,
+                 wu / GiB, wddm_name_.c_str(), room / GiB);
         wnote = s;
         want = std::min(want, room);
       }
