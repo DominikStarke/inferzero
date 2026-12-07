@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **New opt-in switch for any GPU: `ARC_GV_SGNMASK=1`, 15-35 % shorter one-token GEMV loops for IQ2_XXS / IQ2_XS /
+  IQ2_S / IQ3_XXS / IQ3_S.** These GEMVs now take each block's sign masks from a small table in local memory instead
+  of computing them. The results are the same. On a Pro B70 the 27B's IQ3_XXS gates drop from 178 to 134
+  instructions per loop, below what the card can issue at full bandwidth. The A770's IQ3_XXS GEMV at 4 rows drops
+  586 -> 426. It costs 1-2 KB more local memory per work-group. On the laptop's iGPU, whose GEMVs wait on memory,
+  it is ~2 % slower, so it is off by default until B70 / B60 / A770 owners measure it.
+  - The logits are bit for bit those of before (27B with and without `--mtp`, 35B-A3B, Qwen4 precise and fast).
+  - With `ARC_GV_IQ3S=1`, IQ3_S also takes this path. On the B70 that loop is shorter than `ARC_GV_WORDS=1`'s.
+  - `bench\gemv_probe.ps1` has `masks` and `masks_v` rows; `docs/xe2-tuning.md` section 16c has the counts.
+
 - **Shorter one-token GEMV loops for the IQ2 / IQ3 types on every GPU.** Applying a codebook block's signs took two
   multiplies; one of them is now a shift and a subtract, with the same results. Loops are 3-6 % shorter: on a Pro B70
   IQ3_XXS 185 -> 178 instructions (1 row a sub-group), IQ3_S 849 -> 810 (4 rows), IQ2 types 5 %; the A770 and Meteor

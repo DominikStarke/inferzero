@@ -75,6 +75,18 @@ std::string gv_words_def(const GpuWeight& w) const {
   static const bool on = getenv("ARC_GV_WORDS") && atoi(getenv("ARC_GV_WORDS")) != 0;
   return on && !cl_.sg8 && w.type == GGML_IQ3_S && !w.iq3t ? " -DGV_WORDS" : "";
 }
+// ARC_GV_SGNMASK=1 (2026-12-07, opt-in): gemv_v / gemv_mt_v of the codebook types with signs (IQ2_XXS / IQ2_XS / IQ2_S /
+// IQ3_XXS / IQ3_S) take each 32-block's byte masks from a table in local memory (decode.cl -DSGN_MASKS: 128 or 256
+// entries of two words, built with the codebook) instead of making them with multiplies; the same masks, so
+// bit-identical. ocloc 26.24, hot loops: bmg-g31 IQ3_XXS 178 -> 134 instructions at 1 row, 602 -> 424 at 4, IQ2_XXS
+// 559 -> 379, IQ3_S 189 -> 170; dg2-g10 and mtl IQ3_XXS 179 -> 146, IQ3_S 221 -> 179. Costs 1-2 KB more local memory
+// a work-group. gemv (the window path) has no such form: not passed there
+std::string gv_mask_def(const GpuWeight& w, bool vk) const {
+  static const bool on = getenv("ARC_GV_SGNMASK") && atoi(getenv("ARC_GV_SGNMASK")) != 0;
+  const bool t = w.type == GGML_IQ2_XXS || w.type == GGML_IQ2_XS || w.type == GGML_IQ2_S || w.type == GGML_IQ3_XXS ||
+                 w.type == GGML_IQ3_S;
+  return on && vk && t ? " -DSGN_MASKS" : "";
+}
 // ARC_GEMV_WAVE (2026-11-15): the single-token GEMV's rows per sub-group (gemv and gemv_v) by the GPU's thread
 // count T (EUs x threads per EU: a Pro B70 2,048, a B60 1,280) instead of by type: a matrix of T < N <= 4T rows takes
 // 4 rows a sub-group (its N / 4 sub-groups in one round of the GPU's threads), N > 4T one row (many rounds, so the
@@ -261,7 +273,7 @@ bool gemv_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C,
     if (g.N % grows) return false;  // (the up rows must start a sub-group of their own: never kernel'd)
     g.guk = kernel("decode", gemv_grf_opt() + "-DQT=" + std::to_string(g.type) + " -DGROWS=" + std::to_string(grows) +
                                  head_defs(false) + (vk ? std::string() : gemv_pf_opt()) + " -DGU2" + iq3t_def(g) +
-                                 gv_words_def(g) + gv_sgn_def(),
+                                 gv_words_def(g) + gv_mask_def(g, vk) + gv_sgn_def(),
                    vk ? "gemv_v" : "gemv");
   }
   const int grows = g.gurows;
@@ -438,7 +450,8 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
     const std::string defs = std::string(g.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
                              std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) + head_defs(g.head) + am_def +
                              probe_def + split_def + (g.fused ? " -DQ2F" + q2_defs_ : std::string()) +
-                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_words_def(w) + gv_sgn_def();
+                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_words_def(w) + gv_mask_def(w, vk) +
+                             gv_sgn_def();
     if (!w.g1k[fz]) w.g1k[fz] = kernel("decode", defs, vk ? "gemv_v" : "gemv");
     // (the same kernel with the DeltaNet conv in its epilogue: gdn_epi_, decode.cl -DGDN_CONV)
     if (g.gdn_conv && !w.g1kc) w.g1kc = kernel("decode", defs + " -DGDN_CONV", vk ? "gemv_v" : "gemv");
@@ -520,7 +533,8 @@ void mm_gemv_mt(const char* name, const GpuWeight& w, const gemm::GemvMtParams& 
   cl_kernel k = kernel("decode", std::string(m.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
                                      std::to_string(w.type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
                                      std::to_string(m.tb) + head_defs(m.head) +
-                                     (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + gv_sgn_def(),
+                                     (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + gv_mask_def(w, vk) +
+                                     gv_sgn_def(),
                        vk ? "gemv_mt_v" : "gemv_mt");
   q2_fused_ = fuse;
   int N = w.N, K = w.K, M = Mp, T = cur_T_;

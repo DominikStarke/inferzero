@@ -80,6 +80,32 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, `ARC_GV_SGNMASK=1`, opt-in: the codebook types' sign masks from a local table in `gemv_v` /
+  `gemv_mt_v`** (the 99 % row's B70 / A770 tg step; `gv_mask_def` in `zero/gemm/strategies/gemv.h` passes
+  `decode.cl`'s `-DSGN_MASKS`, a form written 2026-10-16 that no plan took, for IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS /
+  IQ3_S when the plan takes `gemv_v` / `gemv_mt_v`). Each sign byte's two 0xFF masks are staged with the codebook (128
+  or 256 entries of two words: 1-2 KB more local memory a work-group) and read with one 8-byte local load, in place of
+  the sign-table byte read and the multiplies of `apply_signs4`.
+  - Hot loop, instructions, ocloc 26.24, spills 0 everywhere (`docs/xe2-tuning.md` 16c): bmg-g31 IQ3_XXS gemv_v 1 / 4
+    rows 178 / 602 -> 134 / 424 (0.86 -> 0.64 instructions a byte at 1 row), IQ3_S gemv_v 189 / 651 -> 170 / 559,
+    IQ2_XXS 166 / 559 -> 124 / 379, IQ2_XS 578 -> 398, IQ2_S 165 / 553 -> 139 / 452, gemv_mt_v IQ3_XXS 188 / 400 ->
+    143 / 310; ptl-h alike; dg2-g10 IQ3_XXS 179 / 586 -> 146 / 426, IQ3_S 221 / 774 -> 179 / 572; mtl alike.
+  - Accuracy: **bit-identical**: `--dump-logits` on the golden prompt, the branch's runz off and on: 27B
+    5C199FD26C0DEF20 (8 lanes and `ARC_NO_SG8=1`), 27B `--mtp` 7124CD2145DB132D (`gemv_mt_v` with the masks, TB 3-8),
+    35B-A3B EF37993715CC7D39, Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, each equal.
+  - Speed, the laptop, the 27B, `--bench-pp 512 --n 128 --prof-gen`, two rounds (A B B A, then B A A B; A off):
+
+    | Run | off | on |
+    |---|---|---|
+    | round 1, step ms | 186.8 (cold) / 202.7 | 202.8 / 208.3 |
+    | round 2, step ms | 200.3 / 199.8 | 204.5 / 204.2 |
+    | round 2, the IQ3_XXS gates (8,192 launches) | 5,108 / 5,112 ms, 60.0 GB/s | 5,361 / 5,331 ms, 57.2-57.5 GB/s |
+
+    ~2 % slower on the laptop: its GEMVs wait on memory (the gates at 85-87 % of its bandwidth), so the shorter loop
+    gains nothing, and each work-group stages twice the table. Hence opt-in: for the cards whose IQ2 / IQ3 GEMVs are
+    bound by issuing instructions (the B70's IQ3, 16c; the A770's, 16b), to measure with `bench\gemv_probe.ps1`'s
+    `masks` / `masks_v` rows.
+
 - **2026-12-07, the codebook sign masks without the second multiply, every GPU** (the 99 % row's B70 tg step;
   `apply_signs4` in `zero/kernels/decode.cl`: the 0xFF byte masks as `(b << 8) - b` instead of `b * 0xFF`, equal
   modulo 2^32; used by the IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S decodes of `gemv`, `gemv_v`, `gemv_mt(_v)` and
