@@ -413,7 +413,34 @@
     linear("gemm_o", L.wo, Mp, x_, E, 0, 1, a_out);
   }
 
+  // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the B-series measure
+  // it): ARC_QSA_FX16=1 on GPUs with 16-lane XMX, =2 with the DPAS emulated on any GPU (the laptop's check, slow);
+  // ARC_QSA_FX16_WG="NT,NH" token groups of 8 x q heads a work-group (default 4 x 1). Chunks of more than 8 tokens only
+  cl_kernel qsa_fx16_kernel(int& nt, int& nhw) {
+    static const int mode = getenv("ARC_QSA_FX16") ? atoi(getenv("ARC_QSA_FX16")) : 0;
+    if (mode != 1 && mode != 2) return nullptr;
+    if (mode == 1 && (!cl_.xmx || cl_.sg8)) return nullptr;
+    const int hpg = hp.n_head / hp.n_head_kv;
+    nt = 4, nhw = 1;
+    if (const char* w = getenv("ARC_QSA_FX16_WG")) sscanf(w, "%d,%d", &nt, &nhw);
+    if (nt < 1 || nhw < 1 || hpg % nhw || nt * nhw > 32) nt = 4, nhw = 1;
+    const std::string defs = "-cl-intel-256-GRF-per-thread -DHD=256 -DHPG=" + std::to_string(hpg) + " -DNT=" +
+                             std::to_string(nt) + " -DNH=" + std::to_string(nhw) + (mode == 2 ? " -DATTN_XMX_EMU" : "");
+    return kernel("attnfx16", defs, "attn_fx16");
+  }
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
+    if (T > 8) {
+      int nt = 0, nhw = 0;
+      if (cl_kernel k = qsa_fx16_kernel(nt, nhw)) {
+        int cap = ctx, nh = hp.n_head, pp = pos0, tt = T;
+        int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
+        set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, pp, tt, o_, qsa_mask_, qmw, qr);
+        const int hpg = hp.n_head / hp.n_head_kv, tq = 8 * nt, lsz = 16 * nt * nhw;
+        size_t gws[2] = {(size_t)(T + tq - 1) / tq * lsz, (size_t)hp.n_head_kv * (hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+        run("attention", k, 2, gws, lws);
+        return;
+      }
+    }
     const bool split = T <= 8 && pos0 + T > 128;
     const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "") + attn_fa_defs();

@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next precise mode: prompt attention on XMX, opt-in: `ARC_QSA_FX16=1`.**
+  - Precise mode's prompt attention ran in f32 without XMX on every GPU. With the switch, discrete Arc B-series cards
+    and 16-lane XMX iGPUs run it as flash attention in f16 on XMX (f32 sums).
+  - Accuracy stays well inside the limit: KL 0.0035 prose / 0.0013 code against f32 (0.0023 / 0.0012 without it).
+  - Speed to be measured on a B60 / B70. `ARC_QSA_FX16=2` runs it emulated on any GPU (checks only, slow).
+
 - **Fixed: a register spill in Qwen4 / Flash Next's precise-mode attention on the Arc 140T, the A770 and DG1.**
   - The 140T printed "kernel attn_fa spills 2592 bytes per thread" (#127).
   - The kernel now takes 2 query heads at a time on these GPUs (1 on DG1) instead of 4: no spills there.
