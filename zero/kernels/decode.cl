@@ -147,6 +147,11 @@ inline void ar4_unpack(uint4 q, uint* w) {
 #if defined(IQ3T) && (QT != IQ3_S || BBP != 112)
 #error "IQ3T: IQ3_S only"
 #endif
+// (-DGV_WORDS: decode32's IQ3_S branch reads its superblock as 32-bit words, not bytes; the same bytes, so the same
+//  values. Needs the padded rows (112 bytes a superblock: every superblock 4-byte aligned) and the plain layout)
+#if defined(GV_WORDS) && (QT != IQ3_S || BBP != 112 || defined(IQ3T))
+#error "GV_WORDS: plain IQ3_S only"
+#endif
 // a superblock s's 32-block ib as decode32 takes it: (the superblock's bytes, ib), or with IQ3T (its pair's first
 // byte, 8 x (s % 2) + ib); p the superblock's own address in a row that starts at an even superblock
 #ifdef IQ3T
@@ -596,6 +601,29 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
       const uint g1 = qb[2 * l] | ((h << (8 - 2 * l)) & 256);
       const uint g2 = qb[2 * l + 1] | ((h << (7 - 2 * l)) & 256);
       const uint sg = p[128 + 4 * L + l];
+      w[2 * l] = apply_signs4(grid4w(grid, g1), sg & 0xF);
+      w[2 * l + 1] = apply_signs4(grid4w(grid, g2), sg >> 4);
+    }
+  }
+#elif QT == IQ3_S && defined(GV_WORDS)
+  // -DGV_WORDS (ARC_GV_WORDS=1, 2026-12-07, the 99 % row's B70 tg step; GPUs with 16-lane sub-groups only): the branch
+  // below with the superblock read as words: qs bytes 8 ib .. 8 ib + 7 are words 2 ib and 2 ib + 1, qh byte 64 + ib
+  // in word 16 + ib / 4, the signs of block ib word 18 + ib, the scales word 26, d the low half of word 27. The same
+  // bytes, so the same w, sc and d, bit for bit. ocloc 26.24, gemv's hot loop (IQ3_S, -DGEMV_DB): bmg-g31 / g21 250
+  // -> 224 instructions at 1 row a sub-group, 900 -> 790 at 4 (moves 67 -> 31: no bytes widened one by one after the
+  // local window); ptl-h 246 -> 224, 883 -> 782. On 8-lane GPUs it costs (dg2-g10 228 -> 244, 808 -> 880): not there
+  {
+    const uint* pw = (const uint*)p;
+    const uint q0 = pw[2 * ib], q1 = pw[2 * ib + 1], sgw = pw[18 + ib], hw = pw[16 + ib / 4], scw = pw[26];
+    d = f16(pw[27] & 0xFFFFu);
+    sc0 = sc1 = 1 + 2 * (int)(((scw >> (8 * (ib >> 1))) >> (4 * (ib & 1))) & 0xFu);
+    const uint h = (hw >> (8 * (ib & 3))) & 0xFFu;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      const uint qw = l < 2 ? q0 : q1;
+      const uint g1 = ((qw >> (16 * (l & 1))) & 0xFFu) | ((h << (8 - 2 * l)) & 256);
+      const uint g2 = ((qw >> (16 * (l & 1) + 8)) & 0xFFu) | ((h << (7 - 2 * l)) & 256);
+      const uint sg = (sgw >> (8 * l)) & 0xFFu;
       w[2 * l] = apply_signs4(grid4w(grid, g1), sg & 0xF);
       w[2 * l + 1] = apply_signs4(grid4w(grid, g2), sg >> 4);
     }

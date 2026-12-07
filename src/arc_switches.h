@@ -177,6 +177,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_GV_SGNPOP",
     "ARC_GV_SMALL",
     "ARC_GV_SMALL_ANY",
+    "ARC_GV_WORDS",
     "ARC_H8",
     "ARC_H8N_FORM",
     "ARC_H8_D",

@@ -1448,6 +1448,34 @@ What it shows:
 - The rest of the B70's step (G6's 5.7 of 9.6 ms to the target): the 5,120-row matrices run 1,280 sub-groups (4 rows)
   on 2,048 threads, 5 of 8 threads an EU, at ~53 % of the bandwidth; their forms are the 4-row column above.
 
+**The shuffle form, counted (2026-12-07): rejected.** Built as above (the window's 4 block reads kept in registers,
+each lane's bytes taken with `sub_group_shuffle` at its own index), bmg-g31's loop grew 250 -> 348 at 1 row and
+900 -> 1,270 at 4: a shuffle whose index differs per lane compiles into a loop with branches on Xe2 (56 / 206 of them).
+
+**What does pay: the same window read as words (`ARC_GV_WORDS=1`, opt-in, 2026-12-07).** decode32's IQ3_S branch
+takes the superblock from the local window as 32-bit words (qs words 2 ib and 2 ib + 1, signs word 18 + ib, qh word
+16 + ib / 4, scales word 26, d the low half of word 27) instead of byte by byte: the same bytes, so the same values,
+bit for bit. `gemv`'s block reads and window stay as they are. Hot loop, ocloc 26.24, spills 0 in every row:
+
+| Form | bmg-g31 / g21 | ptl-h | dg2-g10 | mtl |
+|---|---|---|---|---|
+| gemv, 1 row | 250 -> **224** (1.00 a byte) | 246 -> **224** | 228 -> 244 | 228 -> 244 |
+| gemv, 4 rows | 900 -> **790** (0.88 a byte) | 883 -> **782** | 808 -> 880 | 806 -> 880 |
+| gemv -DGU2 (gate + up), 2 rows | 468 -> **413** | 463 -> **408** | 466 -> 498 | 466 -> 498 |
+| gemv_v (`ARC_GV_IQ3S=1`) / gemv_mt_v (several tokens) | unchanged: their own IQ3_S read | unchanged | unchanged | unchanged |
+
+The moves fall 67 -> 31 at 1 row on bmg-g31: the bytes are no longer widened one by one after the window. On the
+8-lane GPUs the word extracts cost more than they save, so the switch applies only where the sub-group has 16 lanes
+(Battlemage, Lunar Lake, Panther Lake; `zero/gemm/strategies/gemv.h` `gv_words_def`). It is a step toward the
+budget, not past it: 1.00 instructions a byte at 1 row is still over ~0.83. Whether it pays on a card (the loop is
+also bound by the window's barriers and reads) is for a B70 / B60 / B390 to measure: `bench\gemv_probe.ps1`'s
+`words` row, or `bench\gemv_bench` with `GB_CMP` on one tensor:
+
+```
+$env:GB_TYPE = "21"; $env:GB_CMP = "gemv:-DNO_SG8 -DGROWS=1 -DGEMV_DB"
+bin\gemv_bench.exe <27B.gguf> "blk.%d.ffn_up.weight" "-DNO_SG8 -DGROWS=1 -DGEMV_DB -DGV_WORDS" gemv 16 20
+```
+
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
 H8's int8 rounding of the rotated activations doubles the KL against f32 on every GPU where it runs (the laptop's 27B,
@@ -1569,6 +1597,7 @@ user's log could not show whether it ran).
 | `ARC_XCPU_KCOPY=1` | `ARC_XCPU`: the CPU's expert rows copied into the GPU's sum by a kernel reading host memory, not an appended copy (no cut a miss; opt-in until a B60 / B70 hashes it bit for bit against `=0`) |
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
 | `ARC_GV_SGNPOP=1` | the GEMVs' sign table computed, not read (IQ2_XXS / IQ2_XS / IQ3_XXS); bit-identical |
+| `ARC_GV_WORDS=1` | plain IQ3_S's one-token `gemv` decodes its superblock from the window as 32-bit words, not bytes (16-lane GPUs only: B-series, Lunar / Panther Lake; 16c); bit-identical |
 | `ARC_GPU_MEM_GB=N` | the fit checks (`--ctx auto`, the `--ctx` check, the expert cache's share) count at most N GiB, as on a smaller card. On an integrated GPU they count at most the RAM less max(4 GiB, 1/8 of it) in any case (since 2026-12-04, #127). On Linux they also count at most the RAM available at load less max(2 GiB, 1/16 of the RAM), read once per load, in steps of 0.5 GiB (`src/igpu_share.h`). A line at load says so when either binds. N lowers that further, never raises it |
 | `ARC_LOG_ROLL_KB=n` | the server log's roll within a run at n KB instead of 256 MB (a test, [logging.md](logging.md)) |
 | `ARC_TIGHT_SMALL=0` | a small spill to RAM kept as weights in RAM, not traded for 512-token chunks (the tight plan, 2026-11-23) |
