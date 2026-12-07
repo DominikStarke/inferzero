@@ -199,8 +199,8 @@ inline uint ksigns(const uint* aux, uint i) { return ((const uchar*)aux)[i]; }
 // (2026-12-07, the 99 % row: on 8-lane GPUs (Xe-HPG, Xe-LPG: no 32 x 32 integer multiply) s4 and the scales as
 //  16-bit values, so the multiplies are one 32 x 16 mul each instead of mul + mach pairs. Every caller passes a sign
 //  byte's nibble (<= 15), and every scale here is at most 8 bits: the same products, bit-identical. ocloc 26.24,
-//  IQ3_S gemv GROWS 4, its hot loop: dg2-g10 798 -> 762 instructions, mtl 794 -> 757. Xe2 multiplies 32 x 32
-//  natively, and there the casts only added moves (bmg-g31 849 -> 888): unchanged with -DNO_SG8)
+//  IQ3_S gemv GROWS 4, its hot loop: dg2-g10 798 -> 762 instructions, mtl 794 -> 757. On Xe2 the casts only added
+//  moves (bmg-g31 849 -> 888; its loop still pairs some multiplies with macl): unchanged with -DNO_SG8)
 #ifdef NO_SG8
 #define MUL16(x) (x)
 #define IMUL16(x) (x)

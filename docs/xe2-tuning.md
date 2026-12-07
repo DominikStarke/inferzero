@@ -1392,11 +1392,61 @@ What it shows:
   every scale and min at most 8 bits, so a 32 x 16 multiply (one instruction) gives the same product. IQ3_S GROWS 4
   798 -> 762 (-4.5 %), IQ3_XXS 636 -> 606, IQ2_XS 614 -> 581, IQ2_XXS 574 -> 549; the laptop (mtl) and the Arc 140T
   (arl-h) the same. Q2_K keeps its plain scale products (the casts cost it 3 instructions on dg2-g10). Not on Xe2 /
-  Xe3 (`-DNO_SG8`): they multiply 32 x 32 natively and the casts only added moves (bmg-g31 IQ3_S 849 -> 888), so
-  their kernels are unchanged, instruction for instruction (bmg-g31, ptl-h).
+  Xe3 (`-DNO_SG8`): there the casts only added moves (bmg-g31 IQ3_S 849 -> 888), so their kernels are unchanged,
+  instruction for instruction (bmg-g31, ptl-h). (Corrected 2026-12-07: this said Xe2 multiplies 32 x 32 natively;
+  its IQ3_S loop still pairs 11 of 24 multiplies with `macl`, 16c.)
 - Tried and dropped: a shift-add form of the spread multiply (the compiler folds it back into the multiply), reading
   IQ3_S's grid words instead of bytes (798 -> 835).
 - Next: the Q5_K Q2F spill on 8-lane GPUs (its own branch), then IQ1_M's loop.
+
+## 16c. Instructions a byte in the one-token GEMVs on a Pro B70 (the 99 % row's B70 tg step, 2026-12-07)
+
+The same count as 16b, for bmg-g31 (ocloc 26.24), the forms as a B70 builds them for the 27B: `-DNO_SG8`, the dense
+GEMV with its window read one ahead (`gemv -DGEMV_DB`), rows by the thread count (2,048: N <= 2,048 by type, 2,048 <
+N <= 8,192 four rows, more one row). So the 27B's qkv, q, gate and up (10,240-17,408 rows) take 1 row a sub-group,
+down, o, z and ssm_out (5,120) 4 rows, k and v (1,024) 1 row. IQ3_S tiling (`ARC_IQ3S_TILE`) is off by default.
+
+**The budget.** 32 Xe-cores x 8 EUs = 256, one 16-lane instruction a clock each at ~2.8 GHz: ~717 G instructions a
+second, so at the B70's measured 603 GB/s **~1.19 instructions a byte with perfect issue, ~0.83 at ~70 %**. (Sends and
+syncs count as instructions; whether an Xe2 EU issues two instructions of different threads in one clock is not
+counted here.)
+
+| Form, rows a sub-group | Hot loop | Bytes | Instructions a byte | Sends (local) / syncs / moves |
+|---|---|---|---|---|
+| **gemv IQ3_S**, 1 (qkv, q, gate, up) / 4 (down, o, z) | 250 / 900 | 224 / 896 | **1.12 / 1.00** | 23 (17) / 13 / 67; 86 (68) / 56 / 201 |
+| gemv IQ3_S tiled (`ARC_IQ3S_TILE=1`), 1 / 4 | 214 / 747 | 224 / 896 | 0.96 / 0.83 | 14 (8) / 0 / 43; 50 (32) / 9 / 141 |
+| gemv_v IQ3_S (`ARC_GV_IQ3S=1`), 1 / 4 | 197 / 680 | 224 / 896 | 0.88 / 0.76 | 15 (8) / 0 / 21; 54 (32) / 5 / 46 |
+| **gemv_v IQ3_XXS**, 1 / 4 | 185 / 632 | 208 / 832 | **0.89 / 0.76** | 17 (12) / 0 / 33; 62 (48) / 5 / 94 |
+| gemv_v IQ2_XXS, 1 / 4 | 174 / 592 | 144 / 576 | 1.21 / 1.03 | |
+| gemv_v IQ2_XS, 1 / 4 | 179 / 612 | 160 / 640 | 1.12 / 0.96 | |
+| gemv_v IQ2_S, 1 / 4 | 173 / 584 | 176 / 704 | 0.98 / 0.83 | |
+| gemv_v IQ1_M, 1 / 4 | 304 / 1,093 | 112 / 448 | **2.71 / 2.44** | |
+| gemv_v IQ4_XS, 1 / 4 | 195 / 690 | 272 / 1,088 | 0.72 / 0.63 | |
+| gemv Q4_K, 1 / 4 | 184 / 568 | 288 / 1,152 | 0.64 / 0.49 | |
+| gemv Q2_K, 1 / 4 | 167 / 508 | 176 / 704 | 0.95 / 0.72 | |
+| gemv Q8_0, 1 / 4 | 125 / 400 | 544 / 2,176 | 0.23 / 0.18 | |
+
+What it shows:
+- **The default IQ3_S GEMV is at the B70's issue ceiling at 1 row:** 1.12 instructions a byte against ~1.19 with
+  perfect issue, so it cannot reach 603 GB/s by streaming alone; at a realistic issue rate it is bound near 70-75 %.
+  That fits the FFN GEMVs' measured ~76 % (QUEUE's G6 row, 2026-11-19). IQ3_XXS at 1 row (0.89) and the IQ2 types
+  (0.98-1.21) are close behind; IQ1_M is far over. The K-quants and Q8_0 have room: there the reads decide.
+- The step 2 change (16b) does not apply here: the B-series builds the same code. Its loop still pairs 11 of 24
+  multiplies with `macl` (`apply_signs4`'s `s4 * 0x204081` among them), but taking the masks from a sub-group shuffle
+  instead saved only 3 instructions (250 -> 247; 900 -> 891), not worth a form.
+- **Where `gemv` loses to `gemv_v`:** 67 moves against 21 at 1 row, mostly bytes widened to dwords and packed back
+  after the window's round trip through local memory, plus the two barriers a row. `gemv_v` and the tiled form avoid
+  the round trip (-21 % / -14 % instructions) but read differently: `gemv_v` each lane its own blocks, the tiled form
+  4 smaller block reads a row. Both lost on B-series cards before: `ARC_GV_IQ3S=1` a B60 23.0 -> 16.3 tok/s
+  (2026-11-14, before the rows by thread count); `ARC_IQ3S_TILE=1` a B70 35.24 -> 32.7 (v1, 2026-11-18) and a B65
+  -6 % (v2). Neither has been measured on a B70 since the rows by thread count, `GEMV_DB` and the v2 loads.
+- So on the B70 the IQ3_S GEMV needs both fewer instructions and `gemv`'s wide block reads. The next form to build
+  (bit-identical): `gemv`'s block reads kept in registers (`GEMV_DB` holds them already) and handed to the lanes with
+  sub-group shuffles instead of the local-memory window, so no barriers and no byte round trip. Before building it:
+  `ARC_IQ3S_TILE=1` and `ARC_GV_IQ3S=1` on a B70 on today's release, against the default, show whether the
+  instruction count or the access pattern binds there now.
+- The rest of the B70's step (G6's 5.7 of 9.6 ms to the target): the 5,120-row matrices run 1,280 sub-groups (4 rows)
+  on 2,048 threads, 5 of 8 threads an EU, at ~53 % of the bandwidth; their forms are the 4-row column above.
 
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
