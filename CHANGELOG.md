@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **`ARC_GV_SGNMASK=1` now also shortens the default IQ3_S GEMV (opt-in, any GPU).** The switch's sign-mask table
+  now also serves the window form that IQ3_S takes by default for one token, with the same results. On a Pro B70
+  that loop drops from 240 to 207 instructions at 1 row a sub-group and from 860 to 725 at 4; the A770's 788 -> 669.
+  With it, one switch covers every IQ3 matrix of the 27B: its IQ3_XXS gates and its IQ3_S up / down / attention
+  matrices. Still off by default until owners measure it; `bench/gemv_probe`'s `masks` row now shows it on the up and
+  down columns too.
+
 - **`bench/gemv_probe.sh`: the one-token GEMV probe on Linux.** It does the same as `bench\gemv_probe.ps1`: the
   normal / words / masks / masks_v / reads / decode rows, each a `runz --prof-gen` run, as microseconds per gate / up
   / down launch. Both now run each row under the GPU watchdog (`gpu_guard`).

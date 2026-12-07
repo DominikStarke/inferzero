@@ -225,6 +225,33 @@ inline uint apply_signs4(uint g, uint s4) {
   const uint b = (MUL16(s4) * 0x00204081u) & 0x01010101u;
   return (g ^ ((b << 8) - b)) + b;
 }
+// A sign byte sg applied to two grid words a / b (low nibble to a, high to b) in decode32's plain IQ3_S branches. With
+// -DSGN_MASKS (ARC_GV_SGNMASK=1, 2026-12-07: gemv, the window path) decode32's aux is gemv's table of sg's two 0xFF
+// masks (MASK3_STAGE below, 256 x 2 words in local memory) instead of apply_signs4's multiplies: the same masks, so
+// bit-identical. ocloc 26.24, gemv's hot loop -DGEMV_DB: bmg-g31 240 -> 207 at 1 row, 860 -> 725 at 4 (with
+// -DGV_WORDS 214 / 750 -> 198 / 689); ptl-h alike; dg2-g10 220 / 788 -> 196 / 669; mtl alike. Every kernel that
+// stages decode32's tables stages this one in such a build (the engine passes SGN_MASKS to gemv / gemv_v / gemv_mt_v
+// builds only; never with -DIQ3T, whose branch keeps apply_signs4)
+#if defined(SGN_MASKS) && QT == IQ3_S
+#define IQ3S_SIGNS(w0, w1, a, b, sg)                       \
+  {                                                         \
+    const uint m0_ = aux[2 * (sg)], m1_ = aux[2 * (sg) + 1]; \
+    w0 = ((a) ^ m0_) + (m0_ & 0x01010101u);                  \
+    w1 = ((b) ^ m1_) + (m1_ & 0x01010101u);                  \
+  }
+#define MASK3_STAGE(t)                                                                                     \
+  for (int i = get_local_id(0); i < 256; i += get_local_size(0)) {                                         \
+    const uint b0 = (((uint)i & 0xFu) * 0x00204081u) & 0x01010101u, b1 = (((uint)i >> 4) * 0x00204081u) & 0x01010101u; \
+    t[2 * i] = (b0 << 8) - b0;                                                                             \
+    t[2 * i + 1] = (b1 << 8) - b1;                                                                         \
+  }
+#else
+#define IQ3S_SIGNS(w0, w1, a, b, sg)    \
+  {                                      \
+    w0 = apply_signs4(a, (sg) & 0xF);    \
+    w1 = apply_signs4(b, (sg) >> 4);     \
+  }
+#endif
 // Per-byte (q - 1) for 2-bit unsigned values, without cross-byte borrows.
 inline uint sub1_bytes(uint q) { return ((q | 0x80808080u) - 0x01010101u) ^ 0x80808080u; }
 // The four 2-bit codes of byte b (element i in bits 2i) as packed bytes q0..q3, each minus 1 (Q2_0: -1..2).
@@ -628,8 +655,7 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
       const uint g1 = ((qw >> (16 * (l & 1))) & 0xFFu) | ((h << (8 - 2 * l)) & 256);
       const uint g2 = ((qw >> (16 * (l & 1) + 8)) & 0xFFu) | ((h << (7 - 2 * l)) & 256);
       const uint sg = (sgw >> (8 * l)) & 0xFFu;
-      w[2 * l] = apply_signs4(grid4w(grid, g1), sg & 0xF);
-      w[2 * l + 1] = apply_signs4(grid4w(grid, g2), sg >> 4);
+      IQ3S_SIGNS(w[2 * l], w[2 * l + 1], grid4w(grid, g1), grid4w(grid, g2), sg)
     }
   }
 #elif QT == IQ3_S
@@ -642,8 +668,7 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
       const uint g1 = p[8 * ib + 2 * l] | ((h << (8 - 2 * l)) & 256);
       const uint g2 = p[8 * ib + 2 * l + 1] | ((h << (7 - 2 * l)) & 256);
       const uint sg = p[72 + 4 * ib + l];
-      w[2 * l] = apply_signs4(grid4w(grid, g1), sg & 0xF);
-      w[2 * l + 1] = apply_signs4(grid4w(grid, g2), sg >> 4);
+      IQ3S_SIGNS(w[2 * l], w[2 * l + 1], grid4w(grid, g1), grid4w(grid, g2), sg)
     }
   }
 #elif QT == IQ1_S
@@ -750,6 +775,10 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
   __local uint laux[AUX_N];
   for (int i = get_local_id(0); i < AUX_N; i += get_local_size(0)) laux[i] = tabs[AUX_OFF + i];
   const uint* aux = laux;
+#elif defined(SGN_MASKS) && QT == IQ3_S
+  __local uint lmask3[512];
+  MASK3_STAGE(lmask3)
+  const uint* aux = lmask3;
 #else
   const uint* aux = tabs;
 #endif
@@ -945,6 +974,10 @@ __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const
   __local uint laux[AUX_N];
   for (int i = get_local_id(0); i < AUX_N; i += get_local_size(0)) laux[i] = tabs[AUX_OFF + i];
   const uint* aux = laux;
+#elif defined(SGN_MASKS) && QT == IQ3_S
+  __local uint lmask3[512];
+  MASK3_STAGE(lmask3)
+  const uint* aux = lmask3;
 #else
   const uint* aux = tabs;
 #endif
@@ -1075,6 +1108,10 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
   __local uint laux[AUX_N];
   for (int i = get_local_id(0); i < AUX_N; i += get_local_size(0)) laux[i] = tabs[AUX_OFF + i];
   const uint* aux = laux;
+#elif defined(SGN_MASKS) && QT == IQ3_S
+  __local uint lmask3[512];
+  MASK3_STAGE(lmask3)
+  const uint* aux = lmask3;
 #else
   const uint* aux = tabs;
 #endif
@@ -1307,6 +1344,10 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
   __local uint laux[AUX_N];
   for (int i = get_local_id(0); i < AUX_N; i += get_local_size(0)) laux[i] = tabs[AUX_OFF + i];
   const uint* aux = laux;
+#elif defined(SGN_MASKS) && QT == IQ3_S
+  __local uint lmask3[512];
+  MASK3_STAGE(lmask3)
+  const uint* aux = lmask3;
 #else
   const uint* aux = tabs;
 #endif
@@ -2282,6 +2323,10 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   __local uint laux[AUX_N];
   for (int i = get_local_id(0); i < AUX_N; i += get_local_size(0)) laux[i] = tabs[AUX_OFF + i];
   const uint* aux = laux;
+#elif defined(SGN_MASKS) && QT == IQ3_S
+  __local uint lmask3[512];
+  MASK3_STAGE(lmask3)
+  const uint* aux = lmask3;
 #else
   const uint* aux = tabs;
 #endif

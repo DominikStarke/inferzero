@@ -9,8 +9,8 @@
 #   normal   the shipped gemv (local-window path; ARC_GV_IQ3S is not set)
 #   words    ARC_GV_WORDS=1: the same gemv with IQ3_S's superblock read as 32-bit words (bit-identical; GPUs with
 #            16-lane sub-groups only: Battlemage, Lunar / Panther Lake; elsewhere it is the normal row again)
-#   masks    ARC_GV_SGNMASK=1: gemv_v's codebook signs as byte masks from a local table (bit-identical; any GPU). The
-#            27B's gates (IQ3_XXS) take gemv_v, so the gate column moves
+#   masks    ARC_GV_SGNMASK=1: the codebook signs as byte masks from a local table, in gemv_v and in IQ3_S's gemv
+#            (bit-identical; any GPU): the gate (IQ3_XXS), up and down (IQ3_S) columns all move
 #   masks_v  ARC_GV_SGNMASK=1 ARC_GV_IQ3S=1: also IQ3_S (up / down) through gemv_v with the masks (bit-identical)
 #   reads    ARC_GV_PROBE=1: same reads, no decode (the weights' bytes used as they are)
 #   decode   ARC_GV_PROBE=2: full decode, but of the same two superblocks over and over (no streaming)
