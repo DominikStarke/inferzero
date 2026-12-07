@@ -2,17 +2,20 @@
 #
 #   .\bench\gemv_probe.ps1 -Model C:\hf\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
 #
-# Runs `runz <model> --bench-pp 128 --n 32 --prof-gen` four times and prints GPU ms per launch of the FFN's gate /
+# Runs `runz <model> --bench-pp 128 --n 32 --prof-gen` once per row and prints GPU ms per launch of the FFN's gate /
 # up / down GEMVs, and the bandwidth that gives:
 #   normal   the shipped gemv (local-window path; ARC_GV_IQ3S is not set)
 #   words    ARC_GV_WORDS=1: the same gemv with IQ3_S's superblock read as 32-bit words (bit-identical; GPUs with
 #            16-lane sub-groups only: Battlemage, Lunar / Panther Lake; elsewhere it is the normal row again)
+#   masks    ARC_GV_SGNMASK=1: gemv_v's codebook signs as byte masks from a local table (bit-identical; any GPU). The
+#            27B's gates (IQ3_XXS) take gemv_v, so the gate column moves
+#   masks_v  ARC_GV_SGNMASK=1 ARC_GV_IQ3S=1: also IQ3_S (up / down) through gemv_v with the masks (bit-identical)
 #   reads    ARC_GV_PROBE=1: same reads, no decode (the weights' bytes used as they are)
 #   decode   ARC_GV_PROBE=2: full decode, but of the same two superblocks over and over (no streaming)
 # The outputs of the probes are wrong on purpose (garbage tokens): only the times count.
 # Reading: reads close to ~540 GB/s and normal at ~400 -> the decode is the limit (QUEUE steps 1 / 2 of issue #12);
 # reads also at ~400 -> the access pattern is (step 3). decode ms per launch near the normal one -> ALU-bound.
-# words below normal on up / down (the 27B's IQ3_S matrices; its gates are IQ3_XXS) -> fewer decode instructions pay.
+# words / masks / masks_v below normal on a column -> fewer decode instructions pay on that matrix.
 param(
   [Parameter(Mandatory = $true)][string]$Model,
   [double]$PeakGBs = 0   # the card's measured GB/s (runz prints it); 0 = only ms
@@ -23,18 +26,13 @@ $runz = Join-Path $root "bin\runz.exe"
 if (-not (Test-Path $runz)) { throw "bin\runz.exe not found" }
 if (Get-Process serverz, runz -ErrorAction SilentlyContinue) { Write-Warning "a serverz / runz is running: stop it first (device-lost risk)" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
+$names = @("ARC_GV_PROBE", "ARC_GV_IQ3S", "ARC_GV_WORDS", "ARC_GV_SGNMASK")
 
-function Run([string]$probe, [string]$words) {
-  Remove-Item Env:ARC_GV_PROBE -ErrorAction SilentlyContinue
-  Remove-Item Env:ARC_GV_IQ3S -ErrorAction SilentlyContinue
-  Remove-Item Env:ARC_GV_WORDS -ErrorAction SilentlyContinue
-  if ($probe) { $env:ARC_GV_PROBE = $probe }
-  if ($words) { $env:ARC_GV_WORDS = $words }
+function Run([hashtable]$envs) {
+  foreach ($n in $names) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+  foreach ($e in $envs.GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
   try { $o = & $runz $Model --bench-pp 128 --n 32 --prof-gen 2>&1 | Out-String }
-  finally {
-    Remove-Item Env:ARC_GV_PROBE -ErrorAction SilentlyContinue
-    Remove-Item Env:ARC_GV_WORDS -ErrorAction SilentlyContinue
-  }
+  finally { foreach ($n in $names) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } }
   $r = @{ step = $null; gate_up = $null; gate = $null; up = $null; down = $null }
   if ($o -match 'tg steps: min [\d.]+, median ([\d.]+)') { $r.step = [double]::Parse($Matches[1], $inv) }
   # (gate_up: gate and up in one launch, where both have the same type; gate / up: the separate launches)
@@ -46,11 +44,12 @@ function Run([string]$probe, [string]$words) {
   return $r
 }
 
-# (name, ARC_GV_PROBE, ARC_GV_WORDS)
-$rows = @(@("normal", "", ""), @("words", "", "1"), @("reads", "1", ""), @("decode", "2", ""))
+$rows = @(
+  @("normal", @{}), @("words", @{ ARC_GV_WORDS = "1" }), @("masks", @{ ARC_GV_SGNMASK = "1" }),
+  @("masks_v", @{ ARC_GV_SGNMASK = "1"; ARC_GV_IQ3S = "1" }), @("reads", @{ ARC_GV_PROBE = "1" }), @("decode", @{ ARC_GV_PROBE = "2" }))
 Write-Host ("{0,-8} {1,10} {2,10} {3,10} {4,10} {5,10}" -f "variant", "step ms", "gate_up us", "gate us", "up us", "down us")
 foreach ($row in $rows) {
-  $r = Run $row[1] $row[2]
+  $r = Run $row[1]
   Write-Host ("{0,-8} {1,10:F2} {2,10:F1} {3,10:F1} {4,10:F1} {5,10:F1}" -f $row[0], $r.step, $r.gate_up, $r.gate, $r.up, $r.down)
 }
 Write-Host ""

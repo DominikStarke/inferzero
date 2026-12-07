@@ -1495,6 +1495,29 @@ On the B70's 27B that is IQ3_XXS gemv_v at 1 row 0.89 -> 0.86 instructions a byt
 gemv 1.00 -> 0.96 at 1 row, 0.88 -> 0.84 at 4. Writing the first multiply as shifts (bit k of s4 to bit 8k) cost
 30-40 instructions more: it stays.
 
+**The sign masks from a table (`ARC_GV_SGNMASK=1`, opt-in, every GPU, 2026-12-07).** `gemv_v` / `gemv_mt_v` had a
+form, `-DSGN_MASKS`, since 2026-10-16 that no plan took: each sign byte's two 0xFF masks staged once a work-group in
+local memory beside the codebook (128 entries for the types with a sign table, 256 for IQ3_S / IQ2_S, two words
+each: 1-2 KB more a work-group), so a 32-block's signs cost one 8-byte local read per 8 weights in place of the
+sign-table byte read and the multiplies. The same masks, so bit-identical. Hot loops, ocloc 26.24, spills 0:
+
+| Form, rows a sub-group | bmg-g31 | ptl-h | dg2-g10 | mtl |
+|---|---|---|---|---|
+| gemv_v IQ3_XXS, 1 / 4 | 178 / 602 -> **134 / 424** | 179 / 600 -> 139 / 427 | 179 / 586 -> **146 / 426** | 179 / 585 -> 146 / 441 |
+| gemv_v IQ3_S, 1 / 4 (`ARC_GV_IQ3S=1`) | 189 / 651 -> **170 / 559** | 190 / 651 -> 170 / 559 | 221 / 774 -> 179 / 572 | 222 / 767 -> 180 / 581 |
+| gemv_v IQ2_XXS, 1 / 4 | 166 / 559 -> 124 / 379 | 168 / 558 -> 124 / 379 | 163 / 520 -> 128 / 376 | 164 / 521 -> 127 / 381 |
+| gemv_v IQ2_XS, 4 | 578 -> 398 | 578 -> 398 | 547 -> 397 | 549 -> 404 |
+| gemv_v IQ2_S, 1 / 4 | 165 / 553 -> 139 / 452 | 165 / 553 -> 140 / 454 | 194 / 650 -> 147 / 473 | 194 / 649 -> 145 / 474 |
+| gemv_mt_v IQ3_XXS, 1 / 2 | 188 / 400 -> 143 / 310 | 186 / 401 -> 141 / 311 | 175 / 380 -> 144 / 310 | 183 / 387 -> 140 / 314 |
+| gemv_mt_v IQ3_S, 1 | 196 -> 177 | 197 -> 174 | 222 -> 171 | 221 -> 177 |
+| gemv_v IQ3_XXS `-DQ2F`, 4 | 671 -> 500 | 671 -> 498 | 661 -> 507 | 669 -> 526 |
+
+On the B70's 27B: the IQ3_XXS gates 0.86 -> **0.64 instructions a byte** at 1 row, under the ~0.83 budget, and IQ3_S
+through `gemv_v` (`ARC_GV_IQ3S=1`) 0.73 -> 0.62 at 4 rows, 0.84 -> 0.76 at 1: below `ARC_GV_WORDS`' 0.96 / 0.84. If
+the B70 is bound by issue, `ARC_GV_SGNMASK=1 ARC_GV_IQ3S=1` is the form to measure; `gemv_v` lost to `gemv` on
+B-series cards before (the reads), which the calibration on #122 and `bench\gemv_probe.ps1`'s `masks_v` row show.
+On the A770 the IQ3_XXS gemv_v at 4 rows drops 27 %.
+
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
 H8's int8 rounding of the rotated activations doubles the KL against f32 on every GPU where it runs (the laptop's 27B,
@@ -1617,6 +1640,7 @@ user's log could not show whether it ran).
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
 | `ARC_GV_SGNPOP=1` | the GEMVs' sign table computed, not read (IQ2_XXS / IQ2_XS / IQ3_XXS); bit-identical |
 | `ARC_GV_WORDS=1` | plain IQ3_S's one-token `gemv` decodes its superblock from the window as 32-bit words, not bytes (16-lane GPUs only: B-series, Lunar / Panther Lake; 16c); bit-identical |
+| `ARC_GV_SGNMASK=1` | `gemv_v` / `gemv_mt_v` of IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S take their sign masks from a local table, not multiplies (every GPU; 15-35 % shorter loops, 16c); bit-identical |
 | `ARC_GPU_MEM_GB=N` | the fit checks (`--ctx auto`, the `--ctx` check, the expert cache's share) count at most N GiB, as on a smaller card. On an integrated GPU they count at most the RAM less max(4 GiB, 1/8 of it) in any case (since 2026-12-04, #127). On Linux they also count at most the RAM available at load less max(2 GiB, 1/16 of the RAM), read once per load, in steps of 0.5 GiB (`src/igpu_share.h`). A line at load says so when either binds. N lowers that further, never raises it |
 | `ARC_LOG_ROLL_KB=n` | the server log's roll within a run at n KB instead of 256 MB (a test, [logging.md](logging.md)) |
 | `ARC_TIGHT_SMALL=0` | a small spill to RAM kept as weights in RAM, not traded for 512-token chunks (the tight plan, 2026-11-23) |
