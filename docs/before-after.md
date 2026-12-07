@@ -158,6 +158,43 @@ That property is what every speed change is held to:
   - Not measured on discrete cards: the A770's Q4_K / Q5_K forms spilled too; the B-series' did not, and theirs
     change only in the register file asked for.
 
+- **2026-12-08, Flash Next's mixers of prompt chunks as int8 GEMMs, `ARC_HC_W8=1` (opt-in)**
+  (`zero/engine_flashnext.h` `hc_mix`, `zero/kernels/ops_flashnext.cl` `hc_gemm_q8s` / `hc_xn_quant_res`):
+  - Before: Qwen4's mixers take f32 in both modes (`hc_bf16()`), so every prompt chunk ran `hc_down` (K = 8,192,
+    N = 265) and `hc_up` (K = 256, N = 8,192) as `hc_gemm_f32`, f32 FMAs from the exact int8 rows
+    (`ARC_HC_Q8EXACT`'s Q8_0 down, Q8S up).
+  - After: both as int8 GEMMs. The inputs are quantized per 256 values and stored twice, the int8 values and their
+    rounding residual quantized again (the two-pass layout Qwen4's other GEMMs use, `Q2_AQ`), and summed. The down
+    projection goes through `linear` (Q8_0, both passes); the up projection's Q8S rows (an f32 scale per 16 values)
+    through a new kernel, `hc_gemm_q8s`, DP4a per 16 values times their scale. A model without the two-pass layout
+    quantizes the residual separately (`hc_xn_quant_res` / `hc_lo_quant_res`) and adds a second pass.
+  - How the precision was chosen: the f32 path with its inputs rounded as P int8 passes per G values (a test form,
+    removed again), KL against the f32 reference, Qwen4 35B-A3B UD-IQ4_XS, 480 positions (mean / max / the same top
+    token without the reference's near-ties):
+
+    | Inputs | Prose | Code |
+    |---|---|---|
+    | f32 (before) | 0.00232 / 0.171 / 99.8 % | 0.00121 / 0.021 / 100 % |
+    | 1 pass, per 32 | 0.0171 / – / 94.4 % | 0.0202 / – / 95.7 % |
+    | 2 passes, per 32 | 0.00540 / 0.307 / 98.7 % | 0.00134 / – / 99.8 % |
+    | 2 passes, per 256 | 0.00469 / 0.090 / 99.1 % | 0.00166 / – / 100 % |
+    | 3 passes, per 32 | 0.00359 | 0.00130 |
+    | 4 passes (the rounding's floor) | 0.00390 / 0.137 / 98.9 % | 0.00130 |
+
+    Two passes per 256 sit inside the noise of any change to the mixers' rounding (about +-0.0015 on prose); one pass
+    does not.
+  - Accuracy of the kernels, the same set: precise 0.00380 / 0.190 / 99.1 % prose, 0.00171 / 0.041 / 100 % code;
+    fast mode (`ARC_FN_PRECISE=0`) 0.01850 / 96.6 % and 0.01890 / 95.0 % (0.02027 / 94.4 % and 0.01998 / 96.1 %
+    without it). With the other opt-ins: `ARC_MOE_RG_KQ=1` 0.00350 / 99.8 % and 0.00176 / 100 %; all three
+    (`ARC_MOE_RG_KQ=1 ARC_QSA_FX16=2`) 0.00391 / 0.214 / 99.6 % and 0.00155 / 0.054 / 99.6 %; KQ and fx16 without it
+    0.00401 / 98.9 % and 0.00183 / 100 %.
+  - Speed, the laptop (Core Ultra 5 125H), Qwen4 precise, `--bench-pp 4096 --n 1 --prof`, off / on / on / off: 168.1 /
+    178.0 / 180.0 / 166.3 tok/s (+7 %). The profile: `hc_gemm_f32` 3,346 ms -> `hc_down` 699 + `hc_up` 640 + 209 ms
+    left in `hc_gemm_f32` (2 launches: the output head's mixer after the last layer, not on the int8 path yet).
+  - Memory: none (the int8 rows were resident already; the activations use the chunk's int8 buffers).
+  - Off by default: bit for bit the same logits (precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, `--mtp`
+    CCF812E58282EC91). Discrete cards not measured: the B60 / B70 owners to measure.
+
 - **2026-12-08, precise QSA's prompt attention in f16 on XMX, `ARC_QSA_FX16=1` (opt-in)** (`zero/kernels/attn_fx16.cl`,
   `zero/engine_qwen.h` `qsa_fx16_kernel`):
   - Before: Qwen4 / Flash Next's precise mode ran its prompt attention through `attn_fa` on every GPU, f32 FMAs, one

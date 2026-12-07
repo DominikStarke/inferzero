@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next precise mode: the mixers of a prompt chunk as int8 GEMMs, opt-in: `ARC_HC_W8=1`.**
+  - Precise mode ran the mixers (`hc_down` / `hc_up`, 160 GEMMs a 4K prompt) with f32 FMAs: 14 % of a 4K prompt's
+    time on the laptop. With the switch they run as int8 dot products on the exact int8 rows the model already keeps,
+    the inputs in two passes (their int8 values, then their rounding error).
+  - The laptop (Core Ultra 5 125H), pp4096: 167 -> 179 tok/s (+7 %); the mixers 3.35 s -> 1.55 s.
+  - Accuracy stays inside the limit: KL 0.0038 prose / 0.0017 code against f32 (0.0023 / 0.0012 without it), the
+    same top token 99.1 % / 100 %. Off by default: the same output bit for bit without it.
+
 - **Qwen4 / Flash Next precise mode: prompt attention on XMX, opt-in: `ARC_QSA_FX16=1`.**
   - Precise mode's prompt attention ran in f32 without XMX on every GPU. With the switch, discrete Arc B-series cards
     and 16-lane XMX iGPUs run it as flash attention in f16 on XMX (f32 sums).
