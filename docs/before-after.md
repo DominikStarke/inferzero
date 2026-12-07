@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the W8 tile's layouts with mins (QTYPE 102 / 103) at fewer tokens a step on the 32-byte-register
+  kinds: their spill gone, bit for bit** (`zero/kernels/gemm.cl` TP, `zero/gemm/kind_defaults.h`
+  `GpuDefaults::w8min_tp_keep`, `zero/engine_setup.h` `gemm_kernel`):
+  - Before: W8 took TP 16 tokens a step with per-32 scales at TM 16, else 8, mins or not. With mins (Q4_K / Q5_K kept
+    as their own values, scales and mins) the min sums came on top. The laptop printed "kernel gemm spills 1920 bytes
+    per thread (... 256-GRF -DQTYPE=103 -DACT32)"; tof06's 140T on Linux printed 2,080 (#127).
+  - Now: 103 takes TP 8, and 102 takes 4 with `-DACT32` and 8 without. The kinds with 64-byte registers (the kind
+    entry's `lanes16`: Battlemage, Lunar Lake, Panther Lake, the Max) never spilled there; they get `-DW8M_TP_KEEP`
+    and keep the former TP, so nothing changes for them.
+  - Scratch messages at 256 registers, before → after:
+    - the laptop's driver 32.0.101.9175 (mtl): 103 `-DACT32` 86 → 0, 103 46 → 0, 102 `-DACT32` 89 → 0;
+    - ocloc 26.40: 103 `-DACT32` 75 → 0, 103 43 → 0, 102 `-DACT32` 105 → 0 on mtl-h, arl-h and dg2-g10;
+    - bmg-g21, bmg-g31, lnl-m and ptl-h: 0 before; with `-DW8M_TP_KEEP` 0 on bmg-g21;
+    - 100 / 101 `-DACT32` unchanged and 0 everywhere.
+  - Accuracy: **bit-identical**. `--dump-logits` on the golden prompt (`--chunk 512 --n 16`), main 6d2bc6c0 against
+    the branch, each runz from its own worktree: Qwen3.5-9B UD-Q4_K_XL 5E65E3BD605C2168, Qwen4 35B-A3B UD-IQ4_XS
+    precise A509AFA87F48CDF2, each equal. The spill warning is gone.
+  - Speed, laptop (Core Ultra 5 125H), `--bench-pp 4096 --n 0`, runs before / after / after / before, the last two
+    of three each:
+    - Qwen4 precise: 158.4 / 159.0, 159.5 / 159.3, 161.0 / 160.9, 159.9 / 160.0 tok/s, about +0.5 %. `--prof`:
+      `gemm_qkv` 1,487 → 1,339 ms (-10 %), `gemm_z` 748 → 669 ms (-10.5 %), the two GEMMs that took 103;
+    - Qwen3.5-9B: 492.5 / 492.3, 502.0 / 502.5, 499.9 / 498.7, 501.5 / 501.8 tok/s, within the drift. Its GEMMs never
+      built the spilling form (no warning before either).
+  - Memory: none.
+
 - **2026-12-07, the per-tile MoE gate / up kernel's 16-slot prompt tile at 256 registers, Q2F or not: its spill
   gone, bit for bit** (`zero/gemm/strategies/expert.h`, `x.gu_grf256`):
   - Before: `moe_gateup_q` took 256 registers only with Q2F (precise mode) or `ARC_MOE_GRF=256`. Fast mode's prompt

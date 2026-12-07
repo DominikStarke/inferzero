@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: a register spill in the prompt GEMM of Q4_K / Q5_K weights on iGPUs and Alchemist.** The prompt GEMM's
+  form for weights kept with their mins printed "kernel gemm spills 1920 bytes per thread" on the laptop (2,080 on a
+  140T). It now handles 8 tokens a step instead of 16 (4 instead of 8 for the per-16 form). Results are the same bit
+  for bit. On the laptop, Qwen4 35B-A3B's two GEMMs that used it run 10 % faster; the whole prompt is about the same.
+  Battlemage, Lunar Lake, Panther Lake and the Max never spilled there and keep the old form.
+
 - **Fixed: a register spill in a MoE kernel in Qwen4 / Flash Next fast mode.** The per-tile gate / up kernel built its
   16-token prompt tile with 128 registers. Outside precise mode, the laptop printed "kernel moe_gateup_q spills 1152
   bytes per thread". It now takes 256 registers, as precise mode's tiles already did, and spills nothing on any GPU

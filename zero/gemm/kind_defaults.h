@@ -115,6 +115,11 @@ struct GpuDefaults {
   int moe_gr_gu = 1, moe_gr_dn = 4, moe_cg = 1;  // the experts' (KindEntry's)
   int moe_rl_gu = 1, moe_rl_dn = 1;  // one token's row groups a sub-group (ARC_MOE_RL_GU / _DN; 1 on every kind until measured)
   bool moe_grf128 = false;  // moe_gemm's tiles in 128 registers: the entry's, where DPAS is offered
+  // the W8 tile's layouts with mins (gemm.cl QTYPE 102 / 103) at their former tokens a step (TP 16 / 8): the kinds with
+  // 64-byte registers (the entry's lanes16), where those forms never spilled (ocloc 26.40, bmg-g21 / bmg-g31 / lnl-m /
+  // ptl-h), so the smaller TP that removes the 32-byte-register kinds' spill (2026-12-07) would only be an unmeasured
+  // speed change there; gemm.cl -DW8M_TP_KEEP
+  bool w8min_tp_keep = false;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -131,6 +136,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.tile_wgy_max = e.tile_wgy_max;
   d.moe_gr_gu = e.moe_gr_gu, d.moe_gr_dn = e.moe_gr_dn, d.moe_cg = e.moe_cg;
   d.moe_grf128 = e.moe_grf128 && dpas;
+  d.w8min_tp_keep = e.lanes16;
   return d;
 }
 

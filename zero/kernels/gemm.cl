@@ -105,7 +105,20 @@
 #endif
 
 #ifndef TP  // tokens per step of the dot-product loop (divides TM)
-#if defined(W8)
+#if defined(W8) && HAS_MIN && !defined(W8M_TP_KEEP)
+// (the layouts with mins, 102 / 103, carry the min sums too (tmn[TM], the per-16 activation sums): at TP 16 103 spilled
+//  86 scratch messages with -DACT32 and 46 without, at 256 registers (the laptop's driver 32.0.101.9175; a Q4_K / Q5_K
+//  prompt chunk, 2026-12-07), and 102 -DACT32 at TP 8 89. TP 8 / 4 spill nothing. Each token's sums keep their terms
+//  and order, so the results are the same bit for bit. -DW8M_TP_KEEP (the host, on the kinds with 64-byte registers,
+//  where they never spilled): the former TP below)
+#if SC32
+#define TP 8
+#elif defined(ACT32)
+#define TP 4
+#else
+#define TP 8
+#endif
+#elif defined(W8)
 #define TP (SC32 && TM >= 16 ? 16 : 8)  // 27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills)
 #else
 #define TP 1  // native types: Q8_0 is already scheduled well, the K types spill with TP > 1

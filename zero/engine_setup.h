@@ -576,9 +576,11 @@
       }
       xmx = 0;
     }
+    // (the layouts with mins at their former tokens a step on the 64-byte-register kinds: gemm::GpuDefaults::w8min_tp_keep)
+    const bool tp_keep = (qtype == 102 || qtype == 103) && gemm_defaults().w8min_tp_keep;
     return kernel("gemm", grf + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
-                              xe2_cg_defs(cg) + gemm_extra() +
+                              (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +
                               ((xmx < 0 ? xmx_ : xmx != 0) ? xmx_defs() + xe2_x2d() + xe2_wpf() : std::string()),
                   "gemm");
   }
