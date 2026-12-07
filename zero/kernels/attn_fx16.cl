@@ -85,7 +85,8 @@ __kernel void attn_fx16(__global const float* q, __global const half* kc, __glob
     if (!sub_group_any(any(sel))) continue;  // (no row selects this tile: its K / V are not read)
 
     // scores: lane = key, its K row's 16-dim slices as the B operand
-    __global const uint* krow = (__global const uint*)(kbase + (size_t)key * HD);
+    // (a key past plast reads plast's row: inside the buffer whatever ctx is; its score is masked below)
+    __global const uint* krow = (__global const uint*)(kbase + (size_t)min(key, plast) * HD);
     float8 s = (float8)0.0f;
 #pragma unroll
     for (int kb = 0; kb < F16_KB; ++kb) s = tile_f16_r8(qa[kb][lane], as_int8(vload8(0, krow + kb * 8)), s);
@@ -103,15 +104,20 @@ __kernel void attn_fx16(__global const float* q, __global const half* kc, __glob
     lp += p;
     const short8 pa = as_short8(convert_half8_rte(p));  // P as the A operand: lane = key, component r = row r
 
-    // P . V per 16-dim group i: for key k a block read gives lane n the dim 16 i + n; keys paired into the B operand
+    // P . V per 16-dim group i: for key k a block read gives lane n the dim 16 i + n; keys paired into the B operand.
+    // Keys past plast are not read (zero): this pass wrote no row there, so it may hold anything (in a DPAS 0 x NaN is
+    // NaN) or lie past the buffer's end. The condition is the same for the whole sub-group
     __global const ushort* vblk = (__global const ushort*)(vbase + (size_t)(16 * b) * HD);
+    const int vlim = plast - 16 * b;
 #pragma unroll
     for (int i = 0; i < F16_DG; ++i) {
       uint vb[8];
 #pragma unroll
-      for (int k = 0; k < 8; ++k)
-        vb[k] = (uint)intel_sub_group_block_read_us(vblk + (size_t)(2 * k) * HD + 16 * i) |
-                (uint)intel_sub_group_block_read_us(vblk + (size_t)(2 * k + 1) * HD + 16 * i) << 16;
+      for (int k = 0; k < 8; ++k) {
+        const uint lo = 2 * k <= vlim ? (uint)intel_sub_group_block_read_us(vblk + (size_t)(2 * k) * HD + 16 * i) : 0u;
+        const uint hi = 2 * k + 1 <= vlim ? (uint)intel_sub_group_block_read_us(vblk + (size_t)(2 * k + 1) * HD + 16 * i) : 0u;
+        vb[k] = lo | hi << 16;
+      }
       o[i] = tile_f16_r8(pa, as_int8((uint8)(vb[0], vb[1], vb[2], vb[3], vb[4], vb[5], vb[6], vb[7])), o[i] * corr);
     }
   }

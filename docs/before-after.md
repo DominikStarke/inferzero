@@ -166,6 +166,12 @@ That property is what every speed change is held to:
     the f16 cache. Sums are f32; P is rounded to f16 for P . V. QSA's selected-block mask is applied, and 16-key tiles
     no row selects are skipped. q is held in local memory: in registers, with the output's 128, it spilled 201 scratch
     messages on bmg-g21. Now 0 with ocloc 26.24 and 26.40 on bmg-g21, bmg-g31, lnl-m, ptl-h (HPG 4 and 8).
+  - Failsafes: heads of 256 dims only. Keys past the chunk's last token are not read for V (rows this pass did not
+    write: 0 x NaN in a DPAS is NaN), and K is read from the last token's row there (inside the buffer whatever the
+    context). A start check once per device and form: three random cases against `attn_fa -DFA_QSA` (partial 8-row
+    groups, a QSA mask with unselected blocks, cache rows past the chunk at +-30,000). More than 2e-2 of the output
+    range apart, or not built: `attn_fa`. The laptop, emulated: 3.7e-4. With the rescale removed on purpose: 2.19,
+    `attn_fa` taken.
   - Accuracy, the laptop with the DPAS emulated (`ARC_QSA_FX16=2`), Qwen4 35B-A3B UD-IQ4_XS, KL against the f32
     reference over 480 positions (mean, the same top token without the reference's near-ties):
     - prose: 0.00232 / 99.8 % -> 0.00353 / 98.9 %; code: 0.00121 / 100 % -> 0.00127 / 100 %;
