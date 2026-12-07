@@ -475,11 +475,11 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     //  bit the two launches a pass and the product's launch, 7 launches a layer -> 3. ARC_MOE_RG_FOLD=1, opt-in: the
     //  laptop's 125H (DP4a, Qwen4 UD-IQ4_XS, pp512) took 829 -> 1,764 ms in its IQ4_XS gate / up with it, 200 -> 80
     //  launches; the XMX form (0 scratch messages, ocloc 26.40, bmg-g21 / ptl-h) for the B-series to measure.
-    //  Not Q4_K / Q5_K: their DP4a form spilled with both passes (ocloc 26.40: 104-168 scratch messages on bmg-g21 /
-    //  ptl-h, 68-120 on mtl-h / arl-h / dg2-g10, at 1, 2 or 4 tokens a step, the chunk loop unrolled or not; 0 one pass
-    //  a launch), and it is the first-use check's reference for the XMX form; the laptop's GPU was reset (device lost)
-    //  in the Q4_K down projection's check folded with the DPAS emulated (ARC_MOE_RG_XEMU=1, 2026-12-08), which passed
-    //  one pass a launch)
+    //  Not Q4_K / Q5_K: their folded DP4a form, the first-use check's reference for the XMX form, spills 34-37 scratch
+    //  messages on ptl-h (ocloc 26.40; 0 on mtl-h / arl-h / dg2-g10 / bmg-g21), and DP4a gains nothing from the fold.
+    //  (A first version's activation sum was named ps, shadowing the pass index: res[ps] out of bounds, 68-168 scratch
+    //  messages on every kind, and the laptop's GPU was reset (device lost) in that folded Q4_K check, 2026-12-08;
+    //  fixed in the Researcher's review))
     static const bool fold_env = getenv("ARC_MOE_RG_FOLD") && atoi(getenv("ARC_MOE_RG_FOLD")) != 0;
     const bool q2two = q2_ && q2mm_;
     const bool kq = L.ex_type[i] == GGML_Q4_K || L.ex_type[i] == GGML_Q5_K;

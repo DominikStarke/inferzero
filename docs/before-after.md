@@ -94,18 +94,22 @@ That property is what every speed change is held to:
       Not on 8-lane XMX (Alchemist, the 140T): those keep DP4a moe_rg.
     - `ARC_MOE_RG_FOLD=1`: both passes in one launch, each weight block decoded once for both, each pass's sums kept
       apart and added at the store as the two launches did; and silu(gate) x up in the up pass's store. 7 launches a
-      layer -> 3 where all three matrices take it. Not Q4_K / Q5_K (their DP4a form spilled with both passes) nor
-      the 8-lane XMX form.
+      layer -> 3 where all three matrices take it. Not Q4_K / Q5_K (their folded DP4a form, the XMX
+      form's first-use reference, spills on ptl-h) nor the 8-lane XMX form.
     - Under `ARC_MOE_RG_XEMU` (the DPAS emulated, a test) a launch per 16 experts: the laptop's GPU was reset once in
-      a whole-chunk emulated launch (the folded Q4_K check, before Q4_K was taken out of the fold).
+      a whole-chunk emulated launch of the folded Q4_K check, with the bug below.
+    - Fixed in review: the DP4a Q4_K / Q5_K branch named its activation sum `ps`, shadowing the pass index, so
+      `res[ps]` was written out of bounds (the default path on Xe-LPG and Alchemist; the laptop's compiler gave the
+      right logits by chance). Renamed; the out-of-bounds write may be what reset the GPU.
   - Accuracy: **bit for bit**. `--dump-logits` on the golden prompt (`--chunk 512 --n 16`), the laptop: precise
     9B99C79E1BE920F6, fast 5AE479342CDF24CF, `--mtp` E096BC6D27E9B94B with the defaults and with
     `ARC_MOE_RG_FOLD=1`. The XMX forms emulated (`ARC_NO_SG8=1 ARC_MOE_RG_XMX=1 ARC_MOE_RG_XEMU=1`, with and without
     the fold): the first-use checks "the same results as DP4a bit for bit" for IQ4_XS and Q4_K, precise
     9B99C79E1BE920F6.
   - Registers, ocloc 26.40, scratch messages: the XMX forms of IQ4_XS / Q4_K / Q5_K, with and without the fold and
-    the expert cache, 0 on bmg-g21 and ptl-h. The folded DP4a Q4_K / Q5_K form 104-168 on bmg-g21 / ptl-h and 68-120 on
-    mtl-h / arl-h / dg2-g10 at 1, 2 or 4 tokens a step: not used.
+    the expert cache, 0 on bmg-g21 and ptl-h. The DP4a Q4_K / Q5_K form (the default on Xe-LPG and
+    Alchemist) 0 on mtl-h / arl-h / dg2-g10 / bmg-g21 / ptl-h, with and without the expert cache; folded 0 there but
+    ptl-h 34-37: not used. (With the shadowing bug: 68-168 folded on every kind.)
   - Speed, the laptop (DP4a, Qwen4 UD-IQ4_XS precise, pp512, `--prof`): the fold made the IQ4_XS gate / up 829 ->
     1,764 ms (200 -> 80 launches), so it stays opt-in; the XMX forms cannot be timed on the laptop. The B60 / B70
     owners to measure: `ARC_MOE_RG_KQ=1 ARC_MOE_RG_XMX=1`, with and without `ARC_MOE_RG_FOLD=1`, pp4096 / pp16384.

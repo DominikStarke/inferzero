@@ -1101,11 +1101,11 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
             // (each block's term as the per-tile kernels' moe_term: d x (scale x dot) - dmin x (min x the slot's
             //  activation sum), both products exact in int, then times the block's activation scale into the sum; the
             //  activation sums from the int8 rows: each lane's 4 values, summed over lanes 0-7 and 8-15)
-            int ps = dot_4x8packed_ss_int(aw[q], 0x01010101u);
-            ps += intel_sub_group_shuffle_xor(ps, 1);
-            ps += intel_sub_group_shuffle_xor(ps, 2);
-            ps += intel_sub_group_shuffle_xor(ps, 4);
-            const int slo = RG_B(ps, 0), shi = RG_B(ps, 8);
+            int sa = dot_4x8packed_ss_int(aw[q], 0x01010101u);
+            sa += intel_sub_group_shuffle_xor(sa, 1);
+            sa += intel_sub_group_shuffle_xor(sa, 2);
+            sa += intel_sub_group_shuffle_xor(sa, 4);
+            const int slo = RG_B(sa, 0), shi = RG_B(sa, 8);
             const float tlo = dl * (float)(c0[q] * a0) - dmin * (float)(mn0 * slo);
             const float thi = d * (float)(c1[q] * b0) - dmin * (float)(hm0 * shi);
             res[ps][m] = fma(RG_B(avl, m), tlo, fma(RG_B(avh, m), thi, res[ps][m]));
