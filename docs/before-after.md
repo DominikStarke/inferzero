@@ -107,7 +107,8 @@ That property is what every speed change is held to:
   - Accuracy: no change: the cache's size moves no logit. Windows unchanged: `tests/test_igpu_share.cpp` keeps the
     125H's share.
   - Memory: on Linux iGPUs the plans keep 2 GiB more RAM free (on machines over 32 GiB, 1/8 of the RAM instead of
-    1/16).
+    1/16). The GPU's share shrinks by the same amount, and so does what `--ctx auto` and the expert cache get: a
+    16-GB machine with ~12 GiB available goes from a 10-GiB share to 8 GiB.
 
 - **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
   bit** (`zero/kernels/decode.cl` `gemv_v` -DGV_DEEP, `gemv` -DGEMV_WIDE; `zero/gemm/strategies/gemv.h`):

@@ -5,7 +5,8 @@
 - **Linux integrated GPUs keep more RAM free, and the expert cache never takes RAM that isn't there (#127).**
   - On Linux, an integrated GPU's memory is system RAM. An Arc 140T lost the GPU twice with only 2 GiB of RAM left
     to the system.
-  - The plans now keep max(4 GiB, 1/8 of the RAM) free, up from max(2 GiB, 1/16).
+  - The plans now keep max(4 GiB, 1/8 of the RAM) free, up from max(2 GiB, 1/16). The GPU gets that much less, so
+    `--ctx auto` and the expert cache get less: a 16-GB machine with ~12 GiB free gets an 8-GiB share instead of 10.
   - The expert cache is checked against the RAM available when it is allocated. If other programs, or a run before
     that hasn't returned its memory, took RAM since the load, the cache shrinks and a line says so.
   - If not even the smallest cache fits, the load stops and says why.
