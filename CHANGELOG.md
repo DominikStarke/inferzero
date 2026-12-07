@@ -2,6 +2,17 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Linux integrated GPUs keep more RAM free, and the expert cache never takes RAM that isn't there (#127).**
+  - On Linux, an integrated GPU's memory is system RAM. An Arc 140T lost the GPU twice with only 2 GiB of RAM left
+    to the system.
+  - The plans now keep max(4 GiB, 1/8 of the RAM) free, up from max(2 GiB, 1/16).
+  - The expert cache is checked against the RAM available when it is allocated. If other programs, or a run before
+    that hasn't returned its memory, took RAM since the load, the cache shrinks and a line says so.
+  - If not even the smallest cache fits, the load stops and says why.
+  - `ARC_GPU_MEM_GB` can lower the GPU's share but never raise it above what the RAM allows; the log now shows both.
+  - `ARC_IGPU_RAM_CHECK=0` turns the cache check off.
+  - Windows is unchanged.
+
 - **Two new opt-in forms of the generation GEMV, for the Arc Pro B60 (same results bit for bit).**
   - `ARC_GV_DEEP=D` (2-16): the kernel of the 27B's IQ3_XXS gate reads D blocks ahead instead of none.
   - `ARC_GEMV_WIDE=1` or `2`: the IQ3_S kernel (up / down) reads two steps of every row at once, with fewer and wider
