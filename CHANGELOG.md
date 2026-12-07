@@ -11,6 +11,13 @@
   - The logits are bit for bit those of before on six model runs (4B, 9B, 27B, 35B-A3B, Qwen4 precise and fast).
   - `docs/xe2-tuning.md` section 16b: the A770's one-token GEMVs, counted instruction by instruction against its
     bandwidth.
+- **Qwen4's precise mode generates ~2 % faster on the laptop's iGPU: a GEMV no longer spills.** With two int8 passes
+  (Qwen4's precise mode, Gemma 4), one token's GEMV keeps two sets of sums and activations. On GPUs with 8-lane
+  sub-groups (Xe-LPG iGPUs, Alchemist), at 4 rows a sub-group, that did not fit in 128 registers: the laptop's driver
+  moved 352 bytes a thread to memory in Qwen4's qkvz GEMV. Those forms now take 256 registers.
+  - The laptop, tg128 after a 4K prompt: 15.39 -> 15.74-15.77 tok/s. The logits are bit for bit those of before,
+    with and without `--mtp`. Alchemist to measure.
+  - `ARC_GEMV_GRF=128` keeps 128 registers.
 
 - **Fixed: `ARC_XPREDICT=1` on a model it does not read ahead for (Qwen4) slowed generation by 2.6-4 %.** The engine
   said it would not read ahead, but it still ran the guesses' statistics, which wait for each prediction on the CPU
