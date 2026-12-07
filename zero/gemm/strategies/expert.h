@@ -468,11 +468,30 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     const std::string imul = x.rg_imul ? " -DRG_IMUL" : "";
     // (Inkling, I1.7 step 4: the up pass, which applies the activation, with situ and the gate-up scales)
     const bool ink_up = hp.inkling && i == 1;
-    const std::string rg_opts = "-cl-intel-256-GRF-per-thread -DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
-                                (ink_up ? ink_situ_defs() : std::string());
-    cl_kernel k = kernel("decode", rg_opts, "moe_rg");
     // (ARC_MOE_RG_XMX, zero/xe2/engine_moe_xw.h: the XMX form for this type; at its first use checked against k)
     const std::string xdefs = rgx_defs(L, i);
+    // (a two-pass model, 2026-12-08: both passes in one launch, -DRG_Q2A / -DRG_Q2S, decode_moe.cl; not the 8-lane XMX
+    //  form's. And Flash Next's silu(gate) x up in the up pass's store (accumulate 2), moe_gelu_mul's product: bit for
+    //  bit the two launches a pass and the product's launch, 7 launches a layer -> 3. ARC_MOE_RG_FOLD=1, opt-in: the
+    //  laptop's 125H (DP4a, Qwen4 UD-IQ4_XS, pp512) took 829 -> 1,764 ms in its IQ4_XS gate / up with it, 200 -> 80
+    //  launches; the XMX form (0 scratch messages, ocloc 26.40, bmg-g21 / ptl-h) for the B-series to measure.
+    //  Not Q4_K / Q5_K: their folded DP4a form, the first-use check's reference for the XMX form, spills 34-37 scratch
+    //  messages on ptl-h (ocloc 26.40; 0 on mtl-h / arl-h / dg2-g10 / bmg-g21), and DP4a gains nothing from the fold.
+    //  (A first version's activation sum was named ps, shadowing the pass index: res[ps] out of bounds, 68-168 scratch
+    //  messages on every kind, and the laptop's GPU was reset (device lost) in that folded Q4_K check, 2026-12-08;
+    //  fixed in the Researcher's review))
+    static const bool fold_env = getenv("ARC_MOE_RG_FOLD") && atoi(getenv("ARC_MOE_RG_FOLD")) != 0;
+    const bool q2two = q2_ && q2mm_;
+    const bool kq = L.ex_type[i] == GGML_Q4_K || L.ex_type[i] == GGML_Q5_K;
+    const bool fold = q2two && fold_env && !(cl_.sg8 && !xdefs.empty()) && !kq;
+    const bool fold_mul = fold && i == 1 && !hp.gemma && !hp.inkling;
+    const std::string fold_defs =
+        fold ? " -DRG_Q2A=" + std::to_string(i == 2 ? q2m_hq_ : q2_aq_) +
+                   " -DRG_Q2S=" + std::to_string((i == 2 ? q2m_sc_ : q2_sc_) / 4)
+             : std::string();
+    const std::string rg_opts = "-cl-intel-256-GRF-per-thread -DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
+                                (ink_up ? ink_situ_defs() : std::string()) + fold_defs;
+    cl_kernel k = kernel("decode", rg_opts, "moe_rg");
     cl_kernel kx = xdefs.empty() ? nullptr : rgx_kernel(rgx_key(L, i), rg_opts + xdefs);
     const bool x_check = kx && rgx_state_[rgx_key(L, i)] == 0;
     // (Flash Next: h rows of Fp = 768 for F = 640 values; the down projection's rows padded to Fp with zeros)
@@ -483,22 +502,30 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     int kv = i == 2 ? F : K;
     // (two-pass mode: the matrix on the values, then on their residual, added; the up projection into mh2_ and
     //  the GELU product after both)
-    const int passes = q2_ && q2mm_ ? 2 : 1;
+    const int passes = q2two && !fold ? 2 : 1;
     for (int ps = 0; ps < passes; ++ps) {
       cl_mem a = i == 2 ? (ps ? from(mhq_, q2m_hq_) : mhq_) : (ps ? from(aq_, q2_aq_) : aq_);
       cl_mem as = i == 2 ? (ps ? from(mhsc_, q2m_sc_) : mhsc_) : (ps ? from(asc_, q2_sc_) : asc_);
-      cl_mem c = i == 2 ? my_ : (q2_ && q2mm_ && i == 1 ? mh2_ : mh_);
-      int ac = q2_ && q2mm_ ? ps : acc;
+      cl_mem c = i == 2 ? my_ : (q2two && i == 1 && !fold_mul ? mh2_ : mh_);
+      int ac = fold_mul ? 2 : q2two ? ps : acc;
       const size_t ny = x.rg_ny > 0 ? (size_t)x.rg_ny : x.max_tiles;
+      // (ARC_MOE_RG_XEMU, the DPAS emulated: a launch per 16 experts, tstart from the group's first entry, so a test's
+      //  slow launch stays far below the driver's timeout; the laptop's GPU was reset in one whole-chunk emulated launch,
+      //  2026-12-08. The same tiles and sums: the same results)
+      const int eg = rgx_emu() ? 16 : ne;
       auto launch = [&](cl_kernel kk, cl_mem cc) {
-        if (xc_)
-          set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, mtstart_, ne, stok_, um, swt_, us,
-                   kv, xc_->xtab[L.il], xoff(L, i));
-        else
-          set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, mtstart_, ne, stok_, um, swt_, us, kv);
-        if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
-        size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
-        run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);
+        for (int e0 = 0; e0 < ne; e0 += eg) {
+          cl_mem ts = e0 ? from(mtstart_, (size_t)e0 * sizeof(int)) : mtstart_;
+          int ng = std::min(eg, ne - e0);
+          if (xc_)
+            set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us,
+                     kv, xc_->xtab[L.il], xoff(L, i));
+          else
+            set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us, kv);
+          if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
+          size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
+          run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);
+        }
       };
       if (x_check && ps == 0) {
         // (c whole: a row per slot (gate / up mh_ / mh2_, down my_), slots_ x ldc floats, engine_alloc.h)
@@ -507,7 +534,7 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
         launch(kx && rgx_state_[rgx_key(L, i)] == 1 ? kx : k, c);
       }
     }
-    if (q2_ && q2mm_ && i == 1) {
+    if (q2two && i == 1 && !fold_mul) {
       cl_kernel g = kernel("moe", "-DNE=" + std::to_string(NE) + " -DNU=" + std::to_string(hp.n_expert_used) + " -DTM=16" +
                                       (hp.gemma ? "" : " -DSILU"),  // (Flash Next's precise mode: silu(gate) * up)
                            "moe_gelu_mul");

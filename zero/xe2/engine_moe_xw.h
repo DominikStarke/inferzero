@@ -29,8 +29,12 @@
   //  rule and the same first-use check; for an A770's 35B, whose decode_w8 pass was about as long as its expert GEMMs
   //  (#45). ARC_MOE_RG_XEMU=1 on an 8-lane GPU emulates that form's DPAS)
   // moe_rg's RG_SC32 types: one scale per 32 values (the DPAS sums are its c0 / c1)
-  static bool rgx_type(uint32_t t) {
-    return t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS || is_per32_type(t);
+  // (and Q4_K / Q5_K on 16 lanes since 2026-12-08, with their mins, decode_moe.cl RG_MIN: Unsloth's UD files' down
+  //  projections kept whole layers off XMX, Qwen4 UD-IQ4_XS's 67 % of a B60's prompt; moe_rg takes them only where
+  //  ARC_MOE_RG_KQ is on, moe_rg_type, and the first-use check compares with that DP4a form)
+  bool rgx_type(uint32_t t) const {
+    return t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS || is_per32_type(t) ||
+           ((t == GGML_Q4_K || t == GGML_Q5_K) && !cl_.sg8);
   }
   std::map<uint32_t, int> rgx_state_;  // (per form, rgx_key: 0 not checked yet, 1 the XMX form passed, -1 it differed)
   // (the form: the expert type x 2, + 1 for Inkling 2's up pass, built with -DMOE_SITU (I1.7 step 4), so that variant
