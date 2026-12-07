@@ -111,9 +111,28 @@
       if (!upq) quant_rows(hco_, E, Mp, T, act32);
       return;
     }
+    // (ARC_HC_W8=1, 2026-12-08, opt-in: where the mixers take f32 (Qwen4's both modes, hc_bf16()) and their rows are
+    //  exact int8 (ARC_HC_Q8EXACT's Q8_0 down / Q8S or Q8_0 up), both projections as int8 GEMMs with two passes: the
+    //  rows' int8 values, then their rounding residual quantized again, added; per-256 activation scales (the model's
+    //  other GEMMs may take per 32). A two-pass model (q2mm_, Qwen4's) stores the residual with the values (Q2_AQ) and
+    //  its GEMMs take both passes; otherwise the residual is quantized and run as a second, accumulating pass.
+    //  KL against f32, Qwen4 UD-IQ4_XS, 480 tokens: precise 0.0038 prose / 0.0017 code (f32 mixers 0.0023 / 0.0012; a
+    //  4-pass emulation, the rounding's floor, 0.0039 / 0.0013); one pass, emulated, 0.017 / 0.020: too coarse)
+    static const bool w8_env = getenv("ARC_HC_W8") && atoi(getenv("ARC_HC_W8")) != 0;
+    const bool w8 = w8_env && hc_bf16() && down.type == GGML_Q8_0 && (up.type == kHcQ8S || up.type == GGML_Q8_0) &&
+                    (HC * E) % 256 == 0 && KP % 256 == 0;
+    if (w8_env && !w8) {
+      static bool why_logged = false;
+      if (!why_logged) {
+        why_logged = true;
+        zlog::eprintf("ARC_HC_W8: not taken (f32 rows' mode %d, down type %d, up type %u, HC x E %d, K of up %d)\n",
+                      (int)hc_bf16(), (int)down.type, (unsigned)up.type, HC * E, KP);
+      }
+    }
+    const int a32m = w8 ? 0 : act32;  // (the mixers' activation scales: per 256 with ARC_HC_W8)
     {
       cl_kernel k = kernel("ops", "", "hc_norm_quant");
-      int rr = r0, e = E, hc = HC, mm = Mp, tt = T, a32 = act32;
+      int rr = r0, e = E, hc = HC, mm = Mp, tt = T, a32 = a32m;
       set_args(k, 0, x_, rr, normw, e, hc, mm, tt, eps, hc_xn_, aq_, asc_, absum_, a32);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
       run("hc_norm", k, 2, gws, lws);
@@ -145,11 +164,46 @@
       a.ldc = ldc, a.T = T, a.Mp = Mp, a.tiles_from = 0;
       linear_f32("hc_gemm_f32", a);
     };
-    if (f32_down)
+    if (w8) {
+      static bool w8_logged = false;
+      if (!w8_logged) {
+        w8_logged = true;
+        zlog::eprintf("HC mixers of prompt chunks: int8, two passes, per-256 scales (ARC_HC_W8=1)\n");
+      }
+      const int K1 = HC * E, npass = q2mm_ ? 1 : 2;  // (a two-pass model: each call takes both)
+      for (int pass = 0; pass < npass; ++pass) {
+        if (pass) {  // (the residual of hc_norm_quant's rows, quantized the same way)
+          cl_kernel k = kernel("ops", "", "hc_xn_quant_res");
+          int kk = K1, mm = Mp, tt = T, a32 = 0;
+          set_args(k, 0, hc_xn_, kk, mm, tt, aq_, asc_, absum_, a32);
+          size_t gws[2] = {(size_t)16 * K1 / 256, (size_t)Mp}, lws[2] = {16, 1};
+          run("hc_norm", k, 2, gws, lws);
+        }
+        linear("hc_down", down, Mp, hc_lo_, LD, 0, pass, false);
+      }
+      for (int pass = 0; pass < npass; ++pass) {
+        cl_kernel k = kernel("ops", "", pass ? "hc_lo_quant_res" : "hc_lo_quant");
+        int lr = LR, ld = LD, kp = KP, hc = HC, mm = Mp, tt = T, a32 = 0;
+        set_args(k, 0, hc_lo_, lr, ld, kp, hc, mm, tt, aq_, asc_, absum_, a32);
+        size_t gws[2] = {(size_t)16 * KP / 256, (size_t)Mp}, lws[2] = {16, 1};
+        run("hc_lo", k, 2, gws, lws);
+        if (up.type == GGML_Q8_0) {
+          linear("hc_up", up, Mp, hc_gate_, W, 0, pass, false);
+        } else {
+          cl_kernel kq = kernel("ops", "-DHCF_ROWS=16", "hc_gemm_q8s");
+          int kk = KP, nn = W, lc = W, mm2 = Mp, ac = pass;
+          set_args(kq, 0, aq_, asc_, kk, up.raw, nn, hc_gate_, lc, mm2, ac);
+          size_t g2[2] = {(size_t)256 * ((W + 255) / 256), (size_t)(Mp + 15) / 16}, l2[2] = {256, 1};
+          run("hc_up", kq, 2, g2, l2);
+        }
+      }
+    } else if (f32_down) {
       gemm_f32(hc_xn_, HC * E, HC * E, 0, down, LD, hc_lo_, LD);
-    else
+    } else
       linear("hc_down", down, Mp, hc_lo_, LD, 0, 0, act32);
-    if (f32_up) {
+    if (w8) {
+      // (both projections done above)
+    } else if (f32_up) {
       gemm_f32(hc_lo_, LD, KP, 1, up, W, hc_gate_, W);
     } else {
       {

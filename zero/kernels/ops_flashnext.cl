@@ -144,6 +144,88 @@ __kernel void hc_lo_quant_res(__global const float* lo, int LR, int LD, int KP, 
   quant_store16(v, s, m, M, KP, aq, asc, absum, act32);
 }
 
+// ARC_HC_W8 (2026-12-08): the down projection's second pass, the rounding residual of hc_norm_quant's int8 rows (the
+// same values from xn and the same scales, v - q * amax / 127) quantized again. grid (16 * K / 256, M), local (16, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void hc_xn_quant_res(__global const float* xn, int K, int M, int M_valid, __global char* aq,
+                              __global float* asc, __global ushort* absum, int act32) {
+  const int m = get_global_id(1), s = get_group_id(0), lane = get_sub_group_local_id();
+  float v[16];
+#pragma unroll
+  for (int i = 0; i < 16; ++i) v[i] = m < M_valid ? xn[(size_t)m * K + s * 256 + 16 * lane + i] : 0.0f;
+  float amax = 0.0f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+  if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
+  else amax = sub_group_reduce_max(amax);
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f, d = amax / 127.0f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) v[i] -= (float)convert_int_rte(v[i] * inv) * d;
+  quant_store16(v, s, m, M, K, aq, asc, absum, act32);
+}
+
+// ARC_HC_W8 (2026-12-08): C[m][n] (+)= W[n] . x[m] for the mixers' Q8S rows (Qwen4's up projections: per 16 values an f32
+// scale, the values int8; engine_load.h hc_q8s_rows) against int8 activation rows with one scale per 256 (aq / asc, as
+// quant_store16 writes them without act32). Each 16 values' int32 DP4a sum times its weight scale, summed in order,
+// times the activation scale, summed over the superblocks; acc: added to C (the residual's second pass).
+// HCF_ROWS rows a work-group (16), one column a work-item. grid (256 * ceil(N / 256), ceil(M / HCF_ROWS)), local (256)
+#ifndef HCF_ROWS
+#define HCF_ROWS 16
+#endif
+__kernel void hc_gemm_q8s(__global const char* aq, __global const float* asc, int K, __global const uchar* wq, int N,
+                          __global float* C, int ldc, int M, int acc) {
+  __local int xs[HCF_ROWS * 64];
+  __local float xsc[HCF_ROWS];
+  const int li = get_local_id(0), ls = get_local_size(0), n = get_global_id(0), m0 = get_group_id(1) * HCF_ROWS,
+            nsb = K / 256;
+  float out[HCF_ROWS];
+#pragma unroll
+  for (int t = 0; t < HCF_ROWS; ++t) out[t] = 0.0f;
+#ifdef Q2_AQ
+  const int npass = 2;  // (a two-pass model: the residual's rows Q2_AQ bytes / Q2_SC floats further on)
+#else
+  const int npass = 1;
+#endif
+  for (int it = 0; it < nsb * npass; ++it) {
+    const int sb = it / npass, ps = it % npass;
+    __global const char* a = aq;
+    __global const float* as = asc;
+#ifdef Q2_AQ
+    if (ps) a += Q2_AQ, as += Q2_SC;
+#endif
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int i = li; i < HCF_ROWS * 64; i += ls) {
+      const int t = i / 64, m = m0 + t;
+      xs[i] = m < M ? ((__global const int*)(a + (size_t)m * K + sb * 256))[i % 64] : 0;
+    }
+    if (li < HCF_ROWS) xsc[li] = m0 + li < M ? as[(size_t)sb * M + m0 + li] : 0.0f;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (n < N) {
+      __global const uchar* p = wq + ((size_t)n * nsb + sb) * 320;
+      const float16 s = vload16(0, (__global const float*)p);
+      const float sg[16] = {s.s0, s.s1, s.s2, s.s3, s.s4, s.s5, s.s6, s.s7, s.s8, s.s9, s.sa, s.sb, s.sc, s.sd, s.se, s.sf};
+      __global const int* q = (__global const int*)(p + 64);
+      for (int g = 0; g < 16; ++g) {
+        const int4 w = vload4(g, q);
+#pragma unroll
+        for (int t = 0; t < HCF_ROWS; ++t) {
+          int d = dot_4x8packed_ss_int(xs[t * 64 + 4 * g], w.x);
+          d = dot_4x8packed_ss_int(xs[t * 64 + 4 * g + 1], w.y) + d;
+          d = dot_4x8packed_ss_int(xs[t * 64 + 4 * g + 2], w.z) + d;
+          d = dot_4x8packed_ss_int(xs[t * 64 + 4 * g + 3], w.w) + d;
+          out[t] = fma(sg[g] * (float)d, xsc[t], out[t]);
+        }
+      }
+    }
+  }
+  if (n < N)
+#pragma unroll
+    for (int t = 0; t < HCF_ROWS; ++t) {
+      const int m = m0 + t;
+      if (m < M) C[(size_t)m * ldc + n] = acc ? C[(size_t)m * ldc + n] + out[t] : out[t];
+    }
+}
+
 // The block input: mixed = mean over the streams of xn * sigmoid(gate) ([M][E], f32 and quantized for the block's
 // projections, K = E). grid (256, M), local (256, 1).
 __attribute__((intel_reqd_sub_group_size(SG)))
