@@ -10,7 +10,8 @@
 //  - the route functions that only read the plan (mm_gemv, mm_gemv_mt).
 // Moved unchanged from zero/engine.h, zero/gemm/layer.h and zero/xe2/engine_xe2.h (2026-12-05): the same kernels,
 // options and launches, bit for bit; the names lost their xe2_ prefix (they serve every GPU kind).
-// ARC_GEMV_GRF=256: the single-token GEMV with the large register file
+// ARC_GEMV_GRF=256: the single-token GEMV with the large register file; =128: the fused two-pass GEMV's 256 on 8-lane
+// GPUs off too (plan_gemv)
 // (2026-11-08: the GEMV switches act wherever they are set, not only with xe2_ on: the 140T keeps DP4a for prompts,
 //  so xe2_ is off there, and its owner's generation runs had them silently ignored. Unset, nothing changes)
 std::string gemv_grf_opt() const {
@@ -361,7 +362,14 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
   g.gdn_conv = gdn_epi_.armed && !q2mm_ && !g.head && g.split == 1 && 128 % g.srows == 0 && !w.host;
   // (both read once: no string copied or switch read a call; before, they were read only when the kernel was built)
   static const bool grf256 = !gemv_grf_opt().empty();
-  g.grf256 = grf256;
+  // (the fused two-pass GEMV (-DQ2F) at 4 or more rows a sub-group on 8-lane GPUs (Xe-HPG, Xe-LPG): 256 registers.
+  //  With 128 its two sets of sums and activations spill there (ocloc 26.24, dg2-g10 and mtl alike, scratch messages
+  //  a thread: gemv Q5_K 36, Q3_K 35, Q6_K 23, Q2_K 12, Q4_K / Q8_0 6; gemv_v Q5_K / Q6_K 28; Qwen4's precise qkvz
+  //  is Q5_K); with 256 none, and Q5_K's hot loop 716 -> 689 instructions. 16-lane GPUs' registers are twice as wide:
+  //  no spill, unchanged. The codebook types and 1-2 rows do not spill (but Q5_K at 2 rows, 3 messages: left). A
+  //  register file: bit-identical. ARC_GEMV_GRF=128 keeps 128 (2026-12-07, the 99 % row's step 3))
+  static const bool grf128 = getenv("ARC_GEMV_GRF") && std::string(getenv("ARC_GEMV_GRF")) == "128";
+  g.grf256 = grf256 || (g.fused && cl_.sg8 && g.srows >= 4 && !grf128);
   g.pf = g.vk ? 0 : gemv_pf_kind();  // (gemv_v reads its own way: no reads-ahead option; cached per engine)
 }
 // 2-8 rows: gemv_mt_v for the codebook types, IQ3_S and Qwen3-ASR's two-pass Q8_0; the rows per sub-group by type, row
@@ -389,7 +397,12 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
   m.fused = q2_fuse_ && m.vk && acc <= 1;
   m.rows = gemv_mt_rows_by_threads(w, cur_T_, gr, m.fused);
   m.tb = m.fused ? 2 * cur_T_ : cur_T_;
-  m.grf256 = gemv_mt_grf256();
+  // (the fused form with rows x slots >= 32 always in 256 registers: with 128 on 16-lane GPUs (the B-series' default) it
+  //  spilled, ocloc 26.24 bmg-g31: 4 rows and 4 tokens (TB 8) 14-50 scratch messages a thread, 2 rows and 8 tokens
+  //  21-55, by type (IQ3_S, IQ3_XXS, IQ4_XS, Q6_K); 16 or fewer none. 8-lane GPUs take 256 here already: there 128
+  //  spilled at every fused 4-row form. A register file: bit-identical. ARC_GEMV_MT_GRF=128 keeps 128 (2026-12-07))
+  static const bool mt128 = getenv("ARC_GEMV_MT_GRF") && std::string(getenv("ARC_GEMV_MT_GRF")) == "128";
+  m.grf256 = gemv_mt_grf256() || (m.fused && m.rows * m.tb >= 32 && !mt128);
   m.head = &w == &lm_head_;  // (its softcap in the epilogue, head_defs)
 }
 

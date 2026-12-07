@@ -80,6 +80,34 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the fused two-pass GEMVs in 256 registers where they spilled** (the 99 % row's step 3;
+  `plan_gemv` and `plan_gemv_mt` in `zero/gemm/strategies/gemv.h`). A register file: the same kernels and sums.
+  - One token (`gemv` / `gemv_v -DQ2F`): 256 on GPUs with 8-lane sub-groups (Alchemist, Xe-LPG) at 4 or more rows a
+    sub-group. With 128, ocloc 26.24 (dg2-g10 and mtl alike), scratch messages a thread: gemv Q5_K 36, Q3_K 35, Q6_K
+    23, Q2_K 12, Q4_K / Q8_0 6; gemv_v Q5_K / Q6_K 28; with 256 none, and Q5_K's hot loop 716 -> 689 instructions.
+    The codebook types and 1-2 rows did not spill (Q5_K at 2 rows: 3 messages, left as it is). 16-lane GPUs'
+    registers are twice as wide: no spill there, unchanged.
+  - 2-8 tokens (`gemv_mt_v -DQ2F`): 256 where rows x slots >= 32. The B-series built it with 128 (bmg-g31: 4 rows and 4
+    tokens 14-50 messages, 2 rows and 8 tokens 21-55, IQ3_S / IQ3_XXS / IQ4_XS / Q6_K; 16 or fewer none). 8-lane GPUs
+    and iGPUs took 256 there already.
+  - Tried first and dropped: reading the residual's int8 values per row instead of once a step (fewer registers held):
+    Q5_K's loop 716 -> 805 instructions and still 25 messages.
+  - The laptop's driver (32.0.101.9175), `runz --spill-scan` on Qwen4-35B-A3B precise: before, `gemv -DQT=13 -DGROWS=4
+    -DQ2F` 352 bytes a thread; after, none (the one form left spilling, `gemm -DQTYPE=103`, 1,920 bytes, as before).
+    Qwen4 now has its rows in `tests/spill_budget.txt` for this card (`test_spill_budget.ps1`: 0 new or over).
+  - Accuracy: **bit-identical**: `--dump-logits` on the golden prompt, A509AFA87F48CDF2 plain and CCF812E58282EC91 with
+    `--mtp`, before (`ARC_GEMV_GRF=128 ARC_GEMV_MT_GRF=128`) and after.
+  - Speed, the laptop, Qwen4-35B-A3B precise, `--bench-pp 4096 --n 128`, A B B A (A: `ARC_GEMV_GRF=128`), tok/s:
+
+    | Run | tg128 | pp4096 (run 2) |
+    |---|---|---|
+    | A (128) | 14.33 (the first run, cold) | 168.4 |
+    | B (256) | 15.74 | 168.0 |
+    | B (256) | 15.77 | 169.3 |
+    | A (128) | 15.39 | 168.7 |
+
+    tg +2.3 % against the warm A; the prompt unchanged. Alchemist and the B-series to measure.
+
 - **2026-12-07, fixed: `ARC_XPREDICT=1` refused (Qwen4) ran the statistics anyway** (`zero/engine_stream.h`
   `xpredict_ok`). Before, a refused `=1` still launched the next layer's router and read each prediction back on the
   CPU, blocking. Owners' Qwen4: a B60 tg256 43.5 -> 42.0 (-3.5 %, drift 0.3 %), the split path's "all hits ... to the

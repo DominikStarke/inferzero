@@ -2,6 +2,15 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4's precise mode generates ~2 % faster on Alchemist (A-series) and Xe-LPG iGPUs: a GEMV no longer spills.**
+  With two int8 passes (Qwen4's precise mode, Gemma 4), one token's GEMV keeps two sets of sums and activations. On
+  GPUs with 8-lane sub-groups, at 4 rows a sub-group, that did not fit in 128 registers: the laptop's driver moved 352
+  bytes a thread to memory in Qwen4's qkvz GEMV. Those forms now take 256 registers. The B-series takes 256 too for
+  the same two-pass form with 2-8 tokens (MTP verification), where 4 tokens or more spilled.
+  - The laptop, tg128 after a 4K prompt: 15.39 -> 15.74-15.77 tok/s. The logits are bit for bit those of before,
+    with and without `--mtp`.
+  - `ARC_GEMV_GRF=128` / `ARC_GEMV_MT_GRF=128` keep 128 registers.
+
 - **Fixed: `ARC_XPREDICT=1` on a model it does not read ahead for (Qwen4) slowed generation by 2.6-4 %.** The engine
   said it would not read ahead, but it still ran the guesses' statistics, which wait for each prediction on the CPU
   (B60: tg256 43.5 -> 42.0; B580: -2.6 %). `=1` is now off on such a model, with a one-line note: nothing runs, the
