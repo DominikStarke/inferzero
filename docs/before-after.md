@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, `ARC_HC_CFUSE` on by default on every GPU kind (Qwen4 / Flash Next, one token), bit for bit**
+  (`zero/engine_flashnext.h` `hc_cfuse_on`):
+  - Before: opt-in (2026-12-07, the row below). Now on by default, with `ARC_HC_FLAT`, which it implies;
+    `ARC_HC_CFUSE=0` turns both off (FLAT stays with `ARC_HC_FLAT=1`).
+  - Speed:
+    - MaineTim's B60 (#121), Qwen4 tg128: 52.54 -> 53.21 tok/s (+1.3 %); `ARC_HC_FLAT=1` alone +0.8 %;
+    - the laptop: +5 % (the row below, two rounds of A B B A).
+  - Accuracy: **bit-identical**, as when added (Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, `--mtp`
+    CCF812E58282EC91 with the switch off and on).
+  - Memory: 256 bytes (the streams' combine weights).
+
 - **2026-12-08, precise generation's gate / up expert tile at 256 registers: its spill gone, bit for bit**
   (`zero/gemm/strategies/expert.h` `plan_experts`, `gu_grf256`):
   - Before: the per-tile gate / up kernel (`moe_gateup_q`) took the large register file for the fused two passes

@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next generation a little faster on every GPU: `ARC_HC_CFUSE` is now on by default.**
+  - The combine after each attention block runs inside the next mixer, one launch fewer a layer.
+  - A B60: 52.54 -> 53.21 tok/s (+1.3 %); the laptop: +5 %. Same output bit for bit.
+  - `ARC_HC_CFUSE=0` turns it off.
+
 - **Fixed: a register spill in precise mode's generation on MoE models with Q4_K / Q5_K / Q6_K experts.**
   - The gate / up expert kernel for a single token was built with the small register file and spilled on Intel iGPUs
     (Core Ultra) and the A770. The laptop printed "kernel moe_gateup_q spills 896 bytes per thread".

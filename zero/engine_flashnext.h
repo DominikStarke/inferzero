@@ -14,7 +14,9 @@
   // shape as constants (-DHC_SHAPE), every loop unrolled and hc_up1's gate operands loaded before its dots; bit for
   // bit. ARC_HC_CFUSE=1 (implies it): the combine after the attention block done inside the FFN mixer of one row
   // (-DHC_CMB, hc_cfuse_ok), one launch fewer a layer; bit for bit. For the B60 (#121), whose mixers take 33-45 us a
-  // launch for ~2.3 MB: few work-groups for its 20 Xe-cores, each a chain of memory latencies
+  // launch for ~2.3 MB: few work-groups for its 20 Xe-cores, each a chain of memory latencies.
+  // 2026-12-08: ARC_HC_CFUSE on by default on every GPU kind (=0 off, and FLAT with it unless ARC_HC_FLAT=1):
+  // B60 tg128 52.54 -> 53.21 tok/s (+1.3 %; FLAT alone +0.8 %), the laptop +5 %, bit for bit
   bool hc_shape_ok() const {
     const int E = hp.n_embd, HC = hp.hc_n;
     return E % 256 == 0 && (HC * E / 8) % 256 == 0 && HC <= 8;
@@ -24,7 +26,7 @@
     return (flat || hc_cfuse_on()) && hc_shape_ok();
   }
   static bool hc_cfuse_on() {
-    static const bool on = getenv("ARC_HC_CFUSE") && atoi(getenv("ARC_HC_CFUSE")) != 0;
+    static const bool on = !getenv("ARC_HC_CFUSE") || atoi(getenv("ARC_HC_CFUSE")) != 0;
     return on;
   }
   // (whether hc_mix may take the combine before it: one row, the fused path's shape, and nothing reading the streams
