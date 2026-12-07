@@ -1324,11 +1324,29 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #if defined(SPLITK) && defined(GEMV_DEEP)
 #error "gemv: SPLITK with GEMV_DEEP (its ring assumes the unsplit order of steps)"
 #endif
+// -DGEMV_WIDE=1 / 2 (ARC_GEMV_WIDE, 2026-12-07, opt-in; plain IQ3_S): wider reads. A row's two steps (4 superblocks,
+// 448 bytes) come in one block_read4 + block_read2 + block_read instead of two windows of four block_reads each, and
+// every row's reads of the two steps are issued before the first row is decoded (GROWS x 448 bytes a sub-group in
+// flight: 1.8 KB at 4 rows, where GEMV_DB keeps one 224-byte window). =2 also reads the next two steps' rows while
+// these decode (twice the registers). Each row's two windows are then decoded in order, step sp then sp + 2, as the
+// window loop does: a row's sums are added in the same order (rows do not share sums), the same bytes and arithmetic:
+// bit-identical. The last step of an odd number of steps reads one window, as before
+#ifdef GEMV_WIDE
+#if QT != IQ3_S || BBP != 112 || defined(IQ3T) || defined(GEMV_PF) || defined(GEMV_DB) || defined(GEMV_DEEP) || \
+    defined(GV_PROBE) || defined(SPLITK) || defined(Q2F) || GEMV_WIDE < 1 || GEMV_WIDE > 2
+#error "gemv: GEMV_WIDE is for plain IQ3_S, without the other reads ahead, probes, split-K or the two-pass form"
+#endif
+#define WIDE_C 7  // (block-read words a lane for two windows: 4 x 112 bytes = 7 x 64)
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                    __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
                    int accumulate GU2_ARG HEAD_AMAX_ARG GDN_ARG) {
+#ifdef GEMV_WIDE
+  __local uint win_all[16][WIDE_C * 16];  // (two windows a sub-group)
+#else
   __local uint win_all[16][WIN_CALLS * 16];
+#endif
   // (win_all holds 16 sub-groups' windows: the launches use work-groups of 256 or 64. A larger group would share
   //  windows, a silent race: it returns instead. Audit 2026-11-12 #7; uniform over the group, before any barrier)
   if (get_num_sub_groups() > 16) return;
@@ -1447,6 +1465,74 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
         acc[r] += sa * d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi);
       }
     }
+  }
+#elif defined(GEMV_WIDE)
+  {
+    // (a row's reads at superblock SP: two windows (7 words a lane) where step SP + 2 exists, else the one window's
+    //  four as the window loop reads it)
+#define WIDE_ROWS(DST, SP)                                                                                  \
+  _Pragma("unroll") for (int r = 0; r < GROWS; ++r) {                                                       \
+    __global const uint* src = (__global const uint*)(raw + ((size_t)min(r0 + r, N - 1) * nsb + (SP)) * BBP); \
+    const uint4 t4 = intel_sub_group_block_read4(src);                                                      \
+    DST[r][0] = t4.s0, DST[r][1] = t4.s1, DST[r][2] = t4.s2, DST[r][3] = t4.s3;                             \
+    DST[r][4] = DST[r][5] = DST[r][6] = 0u;                                                                 \
+    if ((SP) + 2 < nsb) {                                                                                   \
+      const uint2 t2 = intel_sub_group_block_read2(src + 64);                                               \
+      DST[r][4] = t2.s0, DST[r][5] = t2.s1;                                                                 \
+      DST[r][6] = intel_sub_group_block_read(src + 96);                                                     \
+    }                                                                                                       \
+  }
+    uint pre[GROWS][WIDE_C];
+#if GEMV_WIDE == 2
+    uint nx[GROWS][WIDE_C];
+    WIDE_ROWS(nx, 0)
+#endif
+    for (int sp = 0; sp < nsb; sp += 4) {
+      const bool two = sp + 2 < nsb;
+#if GEMV_WIDE == 2
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r)
+#pragma unroll
+        for (int c = 0; c < WIDE_C; ++c) pre[r][c] = nx[r][c];
+      if (sp + 4 < nsb) { WIDE_ROWS(nx, sp + 4) }
+#else
+      WIDE_ROWS(pre, sp)
+#endif
+      // (the activations of steps sp and sp + 2, as the window loop reads them at each)
+      const int bA = sp * 8 + lane, bB = bA + 16;
+      const bool hA = sp + lane / 8 < nsb, hB = two && sp + 2 + lane / 8 < nsb;
+      const uint8 aA = hA ? vload8(0, (__global const uint*)(aq + 32 * bA)) : (uint8)0;
+      const float sA = hA ? asc[(size_t)bA * M] : 0.0f;
+      const uint8 aB = hB ? vload8(0, (__global const uint*)(aq + 32 * bB)) : (uint8)0;
+      const float sB = hB ? asc[(size_t)bB * M] : 0.0f;
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+#pragma unroll
+        for (int c = 0; c < WIDE_C; ++c) win[c * 16 + lane] = pre[r][c];
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {  // (step sp from the first window, then step sp + 2 from the second)
+          if (h == 1 && !two) break;
+          const uint8 a8 = h ? aB : aA;
+          const float sa = h ? sB : sA;
+          uint w[8];
+          int sc0, sc1, mn0, mn1;
+          float d, dmin;
+          decode32(IQ3_AT((const uchar*)win + h * 2 * BBP + (lane / 8) * BBP, lane / 8, lane % 8), grid, aux, w, &sc0, &sc1, &mn0, &mn1, &d, &dmin);
+          int lo = dot_4x8packed_ss_int(a8.s0, w[0]);
+          lo += dot_4x8packed_ss_int(a8.s1, w[1]);
+          lo += dot_4x8packed_ss_int(a8.s2, w[2]);
+          lo += dot_4x8packed_ss_int(a8.s3, w[3]);
+          int hi = dot_4x8packed_ss_int(a8.s4, w[4]);
+          hi += dot_4x8packed_ss_int(a8.s5, w[5]);
+          hi += dot_4x8packed_ss_int(a8.s6, w[6]);
+          hi += dot_4x8packed_ss_int(a8.s7, w[7]);
+          acc[r] += sa * d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi);
+        }
+        sub_group_barrier(CLK_LOCAL_MEM_FENCE);
+      }
+    }
+#undef WIDE_ROWS
   }
 #else
 #ifdef GEMV_DB
@@ -2022,6 +2108,43 @@ __kernel void decode_w8_vb(__global const uchar* raw, int N, int K, __global con
 #endif
 }
 
+// -DGV_DEEP=D (ARC_GV_DEEP=D, 2..16, 2026-12-07, opt-in; IQ3_XXS only, other types ignore it): gemv_v reads D blocks
+// ahead. vblock reads a lane's 32-block and decodes it at once, so a sub-group has one row's ~200 bytes in flight
+// while it waits. Here the loads (vb3x_ld: the block's 8 index bytes, its scale / signs word and the superblock's d)
+// go into a ring of D, in the order the rows are used (every row of a step, then the next step), and vb3x_dec decodes
+// ring[0] with vblock's IQ3_XXS expressions on the same bytes: bit-identical. 4 x D registers.
+#if defined(GV_DEEP) && QT == IQ3_XXS
+#if GV_DEEP < 2 || GV_DEEP > 16 || defined(Q2F)
+#error "gemv_v: GV_DEEP must be 2 to 16, not with the two-pass form"
+#endif
+#define GV_RING GV_DEEP
+inline uint4 vb3x_ld(__global const uchar* p, int ib) {
+  __global const uint* pu = (__global const uint*)p;
+  const uint2 q = vload2(ib, pu);
+  return (uint4)(q.x, q.y, pu[16 + ib], (uint)((__global const ushort*)p)[(BB - 2) / 2]);
+}
+inline void vb3x_dec(uint4 v, __local const uint* kt, uint* w, float* d, int* sc) {
+  __local const uchar* ksg = (__local const uchar*)(kt + GRID_N);  // (KSG's table, as vblock's)
+  (void)ksg;
+  *d = f16(v.w) * 0.25f;
+  const uint a = v.z;
+  *sc = 1 + 2 * (int)(a >> 28);
+  const uint qq[4] = {v.x & 0xFFFFu, v.x >> 16, v.y & 0xFFFFu, v.y >> 16};
+#pragma unroll
+  for (int l = 0; l < 4; ++l) {
+#ifdef SGN_MASKS
+    const uint2 m = vload2((a >> (7 * l)) & 127, kt + GRID_N);
+    w[2 * l] = apply_mask4(kt[qq[l] & 0xFF], m.x);
+    w[2 * l + 1] = apply_mask4(kt[qq[l] >> 8], m.y);
+#else
+    const uint sg = KSG((a >> (7 * l)) & 127);
+    w[2 * l] = apply_signs4(kt[qq[l] & 0xFF], sg & 0xF);
+    w[2 * l + 1] = apply_signs4(kt[qq[l] >> 8], sg >> 4);
+#endif
+  }
+}
+#endif
+
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                      __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
@@ -2048,6 +2171,20 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
 #pragma unroll
   for (int r = 0; r < GROWS; ++r) acc2[r] = 0.0f;
 #endif
+#ifdef GV_RING
+  // (the ring: the next GV_RING blocks in the order they are used; dl_r / dl_sp: the next one to read, GV_RING ahead)
+  uint4 ring[GV_RING];
+  int dl_r = 0, dl_sp = sk0;
+#pragma unroll
+  for (int k = 0; k < GV_RING; ++k) {
+    ring[k] = (uint4)0;
+    if (dl_sp < nsb) {
+      const int s2 = dl_sp + hs < nsb ? dl_sp + hs : dl_sp;
+      ring[k] = vb3x_ld(raw + ((size_t)min(r0 + dl_r, N - 1) * nsb + s2) * BBP, ib);
+    }
+    if (++dl_r == GROWS) { dl_r = 0; dl_sp += sks; }
+  }
+#endif
   for (int sp = sk0; sp < nsb; sp += sks) {
     const int b = sp * 8 + lane;
     const bool has = sp + hs < nsb;
@@ -2070,8 +2207,22 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
       uint w[8];
       float d, dmin;
       int sc0, sc1, mn0, mn1;
+#ifdef GV_RING
+      const uint4 cur = ring[0];
+#pragma unroll
+      for (int k = 0; k + 1 < GV_RING; ++k) ring[k] = ring[k + 1];
+      if (dl_sp < nsb) {
+        const int s2 = dl_sp + hs < nsb ? dl_sp + hs : dl_sp;
+        ring[GV_RING - 1] = vb3x_ld(raw + ((size_t)min(r0 + dl_r, N - 1) * nsb + s2) * BBP, ib);
+      }
+      if (++dl_r == GROWS) { dl_r = 0; dl_sp += sks; }
+      vb3x_dec(cur, kt, w, &d, &sc0);
+      sc1 = sc0, dmin = 0.0f, mn0 = mn1 = 0;
+      (void)s;
+#else
       const int row = min(r0 + r, N - 1);
       vblock(raw + ((size_t)row * nsb + s) * BBP, ib, kt, w, &d, &dmin, &sc0, &sc1, &mn0, &mn1);
+#endif
       int lo = dot_4x8packed_ss_int(a8.s0, w[0]);
       lo += dot_4x8packed_ss_int(a8.s1, w[1]);
       lo += dot_4x8packed_ss_int(a8.s2, w[2]);

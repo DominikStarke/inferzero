@@ -90,6 +90,29 @@ std::string gv_mask_def(const GpuWeight& w, bool vk) const {
   const bool window = !vk && w.type == GGML_IQ3_S && !w.iq3t;
   return on && ((vk && t) || window) ? " -DSGN_MASKS" : "";
 }
+// ARC_GV_DEEP=D (2..16, 2026-12-07, opt-in): gemv_v of IQ3_XXS (a 27B's gate) reads D blocks ahead in a ring of
+// registers instead of reading each block just before its decode (decode.cl -DGV_DEEP); bit-identical. For the B60's
+// one-token GEMVs (#121): gemv_v has no reads ahead at all, so its gate kept ~200 bytes a sub-group in flight. Not the
+// fused two-pass GEMV (its form spilled even with 256 registers on mtl-h / dg2-g10 at 16). 256 registers where the
+// 128 form spills (plan_gemv)
+static int gv_deep(const GpuWeight& w, bool vk) {  // (the ring's depth for this weight's gemv_v, 0 none)
+  static const int d = getenv("ARC_GV_DEEP") ? atoi(getenv("ARC_GV_DEEP")) : 0;
+  return d >= 2 && vk && w.type == GGML_IQ3_XXS ? std::min(d, 16) : 0;
+}
+std::string gv_deep_def(const GpuWeight& w, bool vk) const {
+  const int d = gv_deep(w, vk);
+  return d ? " -DGV_DEEP=" + std::to_string(d) : std::string();
+}
+// ARC_GEMV_WIDE=1 / 2 (2026-12-07, opt-in): gemv of plain IQ3_S (a 27B's up / down) reads a row's two steps in three
+// wide block reads, every row's at once (=2: the next two steps' too), in place of the window ahead (ARC_GEMV_DB) or
+// the prefetch (decode.cl -DGEMV_WIDE); bit-identical. Not tiled IQ3_S, the probes, split-K or the fused two-pass
+// GEMV (its =2 spilled 95 scratch messages on bmg-g21 at 128). 256 registers where the 128 form spills (plan_gemv).
+// 0 where it is off
+int gemv_wide(const GpuWeight& w) const {
+  static const int e = getenv("ARC_GEMV_WIDE") ? atoi(getenv("ARC_GEMV_WIDE")) : 0;
+  static const bool probe = getenv("ARC_GV_PROBE") != nullptr;
+  return e >= 1 && e <= 2 && !probe && w.type == GGML_IQ3_S && !w.iq3t ? e : 0;
+}
 // ARC_GEMV_WAVE (2026-11-15): the single-token GEMV's rows per sub-group (gemv and gemv_v) by the GPU's thread
 // count T (EUs x threads per EU: a Pro B70 2,048, a B60 1,280) instead of by type: a matrix of T < N <= 4T rows takes
 // 4 rows a sub-group (its N / 4 sub-groups in one round of the GPU's threads), N > 4T one row (many rounds, so the
@@ -370,7 +393,8 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
     static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;
     const bool probe = gv_probe && !vk && !g.head;
     int grows = w.g1rows, split = 1;
-    if (!fz && !w.iq3t && !probe && !g.head && gemv_pf_kind() != 3 && !gemv_splitk(w, grows, split))
+    if (!fz && !w.iq3t && !probe && !g.head && gemv_pf_kind() != 3 && !(!vk && gemv_wide(w)) &&
+        !gemv_splitk(w, grows, split))
       grows = w.g1rows, split = 1;
     if (!fz) w.g1srows = grows, w.g1split = split;
   }
@@ -393,6 +417,15 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
   //  register file: bit-identical. ARC_GEMV_GRF=128 keeps 128 (2026-12-07, the 99 % row's step 3))
   static const bool grf128 = getenv("ARC_GEMV_GRF") && std::string(getenv("ARC_GEMV_GRF")) == "128";
   g.grf256 = grf256 || (g.fused && cl_.sg8 && g.srows >= 4 && !grf128);
+  // (ARC_GV_DEEP / ARC_GEMV_WIDE: 256 registers where their 128 form spills. ocloc 26.40, scratch messages at 128 with
+  //  4 rows: the kinds with 32-byte registers (mtl-h / dg2-g10) GV_DEEP=4 25 / 0, =8 105 / 80, GEMV_WIDE=1 139 / 125;
+  //  the 64-byte ones (bmg-g21 / bmg-g31 / lnl-m / ptl-h) none up to GV_DEEP=8 and GEMV_WIDE=2, GV_DEEP=16 23. At 256
+  //  none on any of them, but GEMV_WIDE=2 at 4 rows on Xe-LPG / Xe-LPG+, mm_gemv)
+  if (!grf128) {
+    const bool r64 = gemm_defaults().grf128;  // (the kind's 64-byte registers, its entry's lanes16)
+    const int dp = g.fused ? 0 : gv_deep(w, g.vk);
+    if ((dp && (!r64 || dp > 8)) || (!g.fused && !g.vk && gemv_wide(w) && !r64)) g.grf256 = true;
+  }
   g.pf = g.vk ? 0 : gemv_pf_kind();  // (gemv_v reads its own way: no reads-ahead option; cached per engine)
 }
 // 2-8 rows: gemv_mt_v for the codebook types, IQ3_S and Qwen3-ASR's two-pass Q8_0; the rows per sub-group by type, row
@@ -450,11 +483,15 @@ void mm_gemv(const char* name, const GpuWeight& w, const gemm::GemvParams& g, in
     // (the output head's argmax in its own launch, -DHEAD_AMAX: engine_compact.h head_argmax)
     if (g.head && !fz) am_head_ = split == 1 && amax_wanted();
     const std::string am_def = g.head && !fz && am_head_ ? " -DHEAD_AMAX=" + std::to_string(amax_vocab()) : std::string();
+    // (ARC_GEMV_WIDE: in place of the reads-ahead option. Its =2 at more than 2 rows on Xe-LPG / Xe-LPG+ is built as =1:
+    //  that form spills there even with 256 registers, ocloc 26.40 mtl-h 37 scratch messages, arl-h 33)
+    int wide = !vk && split == 1 && !fz ? gemv_wide(w) : 0;
+    if (wide == 2 && grows > 2 && (gemm_kind() == gemm::Kind::XeLPG || gemm_kind() == gemm::Kind::XeLPGPlus)) wide = 1;
     const std::string defs = std::string(g.grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
                              std::to_string(w.type) + " -DGROWS=" + std::to_string(grows) + head_defs(g.head) + am_def +
                              probe_def + split_def + (g.fused ? " -DQ2F" + q2_defs_ : std::string()) +
-                             gemv_pf_def(g.pf) + iq3t_def(w) + gv_words_def(w) + gv_mask_def(w, vk) +
-                             gv_sgn_def();
+                             (wide ? " -DGEMV_WIDE=" + std::to_string(wide) : gemv_pf_def(g.pf)) + iq3t_def(w) +
+                             gv_words_def(w) + gv_mask_def(w, vk) + gv_sgn_def() + (fz ? std::string() : gv_deep_def(w, vk));
     if (!w.g1k[fz]) w.g1k[fz] = kernel("decode", defs, vk ? "gemv_v" : "gemv");
     // (the same kernel with the DeltaNet conv in its epilogue: gdn_epi_, decode.cl -DGDN_CONV)
     if (g.gdn_conv && !w.g1kc) w.g1kc = kernel("decode", defs + " -DGDN_CONV", vk ? "gemv_v" : "gemv");

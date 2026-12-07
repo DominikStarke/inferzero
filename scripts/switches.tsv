@@ -160,11 +160,13 @@ ARC_GEMV_SPLITK	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_SPLITK_FORCE	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_WAVE	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GEMV_WAVE_MT	the generation GEMVs and the head	yes	kind	catalog + tuner
+ARC_GEMV_WIDE	the generation GEMVs and the head	yes	kind	opt-in everywhere (bit for bit): the B60 to measure (gemv_probe's wide rows), then the default where it wins
 ARC_GPREP_GRF	the prompt GEMMs	yes	docs	catalog GRF setting, the switch retired
 ARC_GPU_FAULT_TEST	the failsafe	no	kind	stays hidden: test / log / profile
 ARC_GPU_MEM_GB	memory and the memory plan	no	kind	registry row
 ARC_GPU_ORDER	multi-GPU	no	userdoc	stays: a user option
 ARC_GPU_WAIT_S	the failsafe	no	kind,userdoc	stays: the failsafe
+ARC_GV_DEEP	the generation GEMVs and the head	yes	kind	opt-in everywhere (bit for bit): the B60 to measure (gemv_probe's gvdeep rows), then the default where it wins
 ARC_GV_IQ3S	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GV_K4	the generation GEMVs and the head	yes	docs	catalog + tuner
 ARC_GV_PROBE	tests	no	kind	stays hidden: test / log / profile

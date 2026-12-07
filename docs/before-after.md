@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, two opt-in forms of the one-token GEMV for the B60 (#121): `ARC_GV_DEEP` and `ARC_GEMV_WIDE`, bit for
+  bit** (`zero/kernels/decode.cl` `gemv_v` -DGV_DEEP, `gemv` -DGEMV_WIDE; `zero/gemm/strategies/gemv.h`):
+  - Before:
+    - `gemv_v`, which runs the 27B's IQ3_XXS gate, read each block just before decoding it. A sub-group had ~200 bytes
+      in flight.
+    - `gemv`, which runs IQ3_S up / down, read one 224-byte window ahead in four block reads.
+  - After, both off by default:
+    - `ARC_GV_DEEP=D` (2-16): the gate's loads go into a ring of D blocks in registers, in the order they are used.
+    - `ARC_GEMV_WIDE=1`: a row's two steps (448 bytes) come in three block reads (4 + 2 + 1 words a lane), every row's
+      at once: 1.8 KB a sub-group at 4 rows. `=2` also reads the next two steps while these decode.
+  - Logits: the laptop's 27B IQ3_S, golden prompt plus 32 generated tokens, all D8FA9857BCB8CB0E, equal to the default:
+    `ARC_GV_DEEP=4`, `=16`, `=8` with `ARC_GV_SGNMASK=1`, `ARC_GEMV_WIDE=1`, `=2`, `=2` with `ARC_GV_SGNMASK=1`, and
+    `ARC_GEMV_WIDE=2` with `ARC_GV_DEEP=8`. The kernel cache shows each form built with its define.
+  - Spills: no scratch messages in any form as the engine builds it (ocloc 26.40: mtl-h, arl-h, dg2-g10, bmg-g21,
+    bmg-g31, lnl-m, ptl-h). Where the 128-register form spilled, the plan takes 256:
+    - on the 32-byte-register kinds, both forms (at 128, mtl-h `GV_DEEP=4` 25, `=8` 105; `GEMV_WIDE=1` 139);
+    - everywhere, a ring deeper than 8 (bmg-g21 `GV_DEEP=16` 23 at 128).
+    - `GEMV_WIDE=2` at more than 2 rows spills even at 256 on Xe-LPG / Xe-LPG+ (mtl-h 37, arl-h 33), so it is built
+      as `=1` there.
+    - Neither form is used in the fused two-pass GEMV (it spilled there: bmg-g21 `GEMV_WIDE=2` 95).
+  - Speed: not measured on the laptop. Its forms run at 256 registers there (half the threads), and the matrices a
+    switch does not touch slowed as much as the ones it does over the eight runs (heat): the laptop's 70-76 GB/s does
+    not depend on bytes in flight (`gemv_probe -Shapes`). The B60 measures them: `bench\gemv_probe.ps1 -Shapes` has
+    the rows `gvdeep4 / 8 / 16`, `wide1 / 2` and `wide2_gv8`.
+
 - **2026-12-07, the W8 tile's layouts with mins (QTYPE 102 / 103) at fewer tokens a step on the 32-byte-register
   kinds: their spill gone, bit for bit** (`zero/kernels/gemm.cl` TP, `zero/gemm/kind_defaults.h`
   `GpuDefaults::w8min_tp_keep`, `zero/engine_setup.h` `gemm_kernel`):

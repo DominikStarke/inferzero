@@ -32,6 +32,11 @@
 #   wave                    ARC_GEMV_WAVE=1: rows per sub-group by the GPU's thread count instead of by type
 #   tile / tile_pf          ARC_IQ3S_TILE=1 (IQ3_S rows as planes, read straight into registers), and with the
 #                           next pair read ahead (ARC_GEMV_PF=1)
+#   gvdeepD                 ARC_GV_DEEP=D (4, 8, 16): gemv_v (the IQ3_XXS gate) reads D blocks ahead (16 builds with
+#                           256 registers)
+#   wide1 / wide2           ARC_GEMV_WIDE=1 / 2: gemv (IQ3_S up / down) reads a row's two steps in three wide block
+#                           reads, every row's at once (2: the next two steps' too)
+#   wide2_gv8               ARC_GEMV_WIDE=2 with ARC_GV_DEEP=8
 # Every row but the reads* ones gives the same logits bit for bit. Each row says its register file and the GPU
 # threads that gives (bin\clinfo's EUs x 8 at 128 registers, x 4 at 256). A row whose switch this runz does not have
 # (an older release) is skipped with a note. Then bin\membw_probe's GPU read rate with 1, 2, 4, 8 and 16 loads of 16
@@ -50,7 +55,7 @@ if (Get-Process serverz, runz -ErrorAction SilentlyContinue) { Write-Warning "a 
 $inv = [Globalization.CultureInfo]::InvariantCulture
 # (every switch a row may set, cleared before and after each row)
 $names = @("ARC_GV_PROBE", "ARC_GV_IQ3S", "ARC_GV_WORDS", "ARC_GV_SGNMASK", "ARC_GEMV_DEEP", "ARC_GEMV_PF", "ARC_GEMV_DB",
-  "ARC_GEMV_GRF", "ARC_GVROWS", "ARC_GEMV_WAVE", "ARC_IQ3S_TILE")
+  "ARC_GEMV_GRF", "ARC_GVROWS", "ARC_GEMV_WAVE", "ARC_IQ3S_TILE", "ARC_GV_DEEP", "ARC_GEMV_WIDE")
 
 # the rows: name, register file, the switches ("NAME=VALUE NAME=VALUE")
 if (-not $Shapes) {
@@ -63,6 +68,8 @@ if (-not $Shapes) {
     "deep8_256|256|ARC_GEMV_DEEP=8 ARC_GEMV_GRF=256"
   foreach ($r in 1, 2, 8) { $rows += "rows$r|128|ARC_GVROWS=$r" }
   $rows += "wave|128|ARC_GEMV_WAVE=1", "tile|128|ARC_IQ3S_TILE=1", "tile_pf|128|ARC_IQ3S_TILE=1 ARC_GEMV_PF=1 ARC_GEMV_DB=0"
+  $rows += "gvdeep4|128|ARC_GV_DEEP=4", "gvdeep8|128|ARC_GV_DEEP=8", "gvdeep16|256|ARC_GV_DEEP=16",
+    "wide1|128|ARC_GEMV_WIDE=1", "wide2|128|ARC_GEMV_WIDE=2", "wide2_gv8|128|ARC_GEMV_WIDE=2 ARC_GV_DEEP=8"
 }
 
 # the header: the expected time first, then the GPU (bin\clinfo: the device with the most EUs, as a B-series card

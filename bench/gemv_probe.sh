@@ -32,6 +32,11 @@
 #   wave                    ARC_GEMV_WAVE=1: rows per sub-group by the GPU's thread count instead of by type
 #   tile / tile_pf          ARC_IQ3S_TILE=1 (IQ3_S rows as planes, read straight into registers), and with the
 #                           next pair read ahead (ARC_GEMV_PF=1)
+#   gvdeepD                 ARC_GV_DEEP=D (4, 8, 16): gemv_v (the IQ3_XXS gate) reads D blocks ahead (16 builds with
+#                           256 registers)
+#   wide1 / wide2           ARC_GEMV_WIDE=1 / 2: gemv (IQ3_S up / down) reads a row's two steps in three wide block
+#                           reads, every row's at once (2: the next two steps' too)
+#   wide2_gv8               ARC_GEMV_WIDE=2 with ARC_GV_DEEP=8
 # Every row but the reads* ones gives the same logits bit for bit. Each row says its register file and the GPU
 # threads that gives (bin/clinfo's EUs x 8 at 128 registers, x 4 at 256). A row whose switch this runz does not have
 # (an older release) is skipped with a note. Then bin/membw_probe's GPU read rate with 1, 2, 4, 8 and 16 loads of 16
@@ -63,6 +68,8 @@ else
     "deep8_256|256|ARC_GEMV_DEEP=8 ARC_GEMV_GRF=256")
   for r in 1 2 8; do ROWS+=("rows$r|128|ARC_GVROWS=$r"); done
   ROWS+=("wave|128|ARC_GEMV_WAVE=1" "tile|128|ARC_IQ3S_TILE=1" "tile_pf|128|ARC_IQ3S_TILE=1 ARC_GEMV_PF=1 ARC_GEMV_DB=0")
+  ROWS+=("gvdeep4|128|ARC_GV_DEEP=4" "gvdeep8|128|ARC_GV_DEEP=8" "gvdeep16|256|ARC_GV_DEEP=16"
+    "wide1|128|ARC_GEMV_WIDE=1" "wide2|128|ARC_GEMV_WIDE=2" "wide2_gv8|128|ARC_GEMV_WIDE=2 ARC_GV_DEEP=8")
 fi
 
 # the header: the expected time first, then the GPU (bin/clinfo: the device with the most EUs, as a B-series card
@@ -96,7 +103,7 @@ run_row() {  # name, register file, the switches
   # (every switch a row may set is cleared first)
   # shellcheck disable=SC2086
   out=$(env -u ARC_GV_PROBE -u ARC_GV_IQ3S -u ARC_GV_WORDS -u ARC_GV_SGNMASK -u ARC_GEMV_DEEP -u ARC_GEMV_PF \
-    -u ARC_GEMV_DB -u ARC_GEMV_GRF -u ARC_GVROWS -u ARC_GEMV_WAVE -u ARC_IQ3S_TILE $sw \
+    -u ARC_GEMV_DB -u ARC_GEMV_GRF -u ARC_GVROWS -u ARC_GEMV_WAVE -u ARC_IQ3S_TILE -u ARC_GV_DEEP -u ARC_GEMV_WIDE $sw \
     bash "$ROOT/bench/gpu_guard.sh" --timeout 1500 -- "$RUNZ" "$MODEL" --bench-pp 128 --n 32 --prof-gen 2>&1)
   # (step: the median of tg steps; gate_up: gate and up in one launch, where both have the same type; gate / up:
   #  the separate launches; us per launch = ms x 1000 / launches)

@@ -2,6 +2,15 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Two new opt-in forms of the generation GEMV, for the Arc Pro B60 (same results bit for bit).**
+  - `ARC_GV_DEEP=D` (2-16): the kernel of the 27B's IQ3_XXS gate reads D blocks ahead instead of none.
+  - `ARC_GEMV_WIDE=1` or `2`: the IQ3_S kernel (up / down) reads two steps of every row at once, with fewer and wider
+    reads. `2` also reads the next two steps ahead.
+
+  They keep more bytes on their way from memory, which the B60's GEMVs may need to reach its bandwidth. Both are off
+  until B60 owners measure them: `bench\gemv_probe.ps1 -Shapes` (`bash bench/gemv_probe.sh MODEL --shapes`) now has
+  rows for them. They take 256 registers where the 128 form would spill.
+
 - **Fixed: a register spill in the prompt GEMM of Q4_K / Q5_K weights on iGPUs and Alchemist.** The prompt GEMM's
   form for weights kept with their mins printed "kernel gemm spills 1920 bytes per thread" on the laptop (2,080 on a
   140T). It now handles 8 tokens a step instead of 16 (4 instead of 8 for the per-16 form). Results are the same bit

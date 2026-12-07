@@ -1655,6 +1655,8 @@ user's log could not show whether it ran).
 | `ARC_XLIST_SYNC=1` | MoE: the expert hit / miss lists, and the split layer's expert table (since 2026-12-03), written with a blocking write (a test) |
 | `ARC_XCPU_KCOPY=1` | `ARC_XCPU`: the CPU's expert rows copied into the GPU's sum by a kernel reading host memory, not an appended copy (no cut a miss; opt-in until a B60 / B70 hashes it bit for bit against `=0`) |
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
+| `ARC_GV_DEEP=2..16` | `gemv_v` of IQ3_XXS (a 27B's gate) reads D blocks ahead in a ring of registers; bit-identical |
+| `ARC_GEMV_WIDE=1/2` | the one-token `gemv` of plain IQ3_S reads a row's two steps in three wide block reads, every row's at once (2: the next two steps' too), in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
 | `ARC_GV_SGNPOP=1` | the GEMVs' sign table computed, not read (IQ2_XXS / IQ2_XS / IQ3_XXS); bit-identical |
 | `ARC_GV_WORDS=1` | plain IQ3_S's one-token `gemv` decodes its superblock from the window as 32-bit words, not bytes (16-lane GPUs only: B-series, Lunar / Panther Lake; 16c); bit-identical |
 | `ARC_GV_SGNMASK=1` | `gemv_v` / `gemv_mt_v` of IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S, and `gemv` of plain IQ3_S, take their sign masks from a local table, not multiplies (every GPU; 10-35 % shorter loops, 16c); bit-identical |
