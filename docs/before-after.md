@@ -80,6 +80,39 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, Q4_K / Q5_K experts through moe_rg, `ARC_MOE_RG_KQ=1` (opt-in)** (`zero/kernels/decode_moe.cl`
+  `RG_MIN`, `zero/gemm/strategies/expert.h` `moe_rg_type`):
+  - Before: moe_rg took no expert type with mins, so a layer with a Q4_K or Q5_K expert matrix took none of it.
+    Unsloth's UD files mix them in: Qwen4 35B-A3B UD-IQ4_XS has gate / up IQ4_XS and down Q4_K in every layer. Its
+    precise mode (the default) ran every prompt chunk through the per-tile kernels.
+  - After: moe_rg decodes Q4_K / Q5_K with their mins. Each 32-value block gives d x (scale x dot) - dmin x (min x the
+    sum of the int8 activations), as the per-tile kernels' `moe_term`. The activation sums come from the int8 rows. The
+    blocks are read with `vblock`. ocloc 26.40: 0 scratch messages on mtl-h, arl-h, lnl-m, dg2-g10, bmg-g21 and ptl-h,
+    with and without the expert cache (a form copying the superblock spilled 8-75 on mtl / arl / dg2 / ptl).
+  - Speed, the laptop's 125H, Qwen4 UD-IQ4_XS, pp4096 precise, A B B A (runs 1-2 of each): off 156.1 / 157.0 and
+    162.2 / 162.5, on 196.4 / 196.4 and 197.6 / 197.4 tok/s (+23 %). GPU time 25.6 -> 20.8 s: `moe_gateup` + `moe_down`
+    12.6 -> 7.8 s. Generation unchanged (13.2-14.2 tok/s either way).
+  - Fast mode (`ARC_FN_PRECISE=0`) with it: 379.9 tok/s at pp4096. Its 4K chunks take decode + GEMM as before; moe_rg
+    takes its chunks of 320-1,279 tokens.
+  - Accuracy, KL against the f32 reference over 480 positions (mean, max, the same top token without the
+    reference's near-ties):
+
+    | text | mode | off | on |
+    |---|---|---|---|
+    | prose | precise | 0.00232, 0.171, 99.8 % | 0.00440, 0.119, 98.5 % |
+    | prose | fast | 0.02027, 0.837, 94.4 % | 0.01826, 0.511, 95.7 % |
+    | code | precise | 0.00121, 0.021, 100 % | 0.00126, 0.027, 100 % |
+    | code | fast | 0.01998, 0.829, 96.1 % | 0.02118, 0.417, 95.0 % |
+
+    Fast mode is above 0.015 with the switch off too; on, it stays at the same level.
+  - Where precise mode's prose step comes from: a temporary split of each layer between moe_rg and the per-tile
+    kernels. The Q4_K down alone on moe_rg gives 0.00283 (max 0.157, 99.6 %). IQ4_XS gate / up alone on moe_rg, an
+    existing path, gives 0.00258 (max 0.127, 100 %). Both together give 0.00440. Each half moves the KL about as
+    much; both come from the order of the sums (block by block in one f32 sum against per lane, then across the
+    sub-group), not from the mins term. The per-tile path's result cannot be matched bit for bit.
+  - Memory: none.
+  - Not measured: discrete cards. A B60 / B580 / A770 to measure, then the default where it wins.
+
 - **2026-12-07, a Linux iGPU keeps more RAM for the system, and its expert cache is checked against the RAM available
   when it is allocated** (#127; `src/igpu_share.h` `avail_floor` / `cache_room`, `Engine::igpu_cache_ram_check` in
   `zero/engine_stream.h`, `Engine::igpu_share` in `zero/engine_slots.h`; `ARC_IGPU_RAM_CHECK=0` turns the check off):

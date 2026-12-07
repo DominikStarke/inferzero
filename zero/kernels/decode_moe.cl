@@ -676,13 +676,22 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 // weight row's superblocks in registers instead of reading decode_w8's copy. The same int8 weights and scales and the
 // same order of operations, so the results are those of decode_w8 + gemm, bit for bit, without the decode pass and
 // its writes. Lanes = 16 rows of one expert; a tile's tokens are broadcast as in the GEMM. Types without per-block
-// mins that decode_w8 does not requantize (not Q2_K / Q4_K / Q5_K). The per-32 float types (Q8_0, Q4_0, IQ4_NL,
+// mins that decode_w8 does not requantize (not Q2_K / Q4_K / Q5_K; Q4_K / Q5_K with their mins under ARC_MOE_RG_KQ=1,
+// RG_MIN below, not decode_w8 + gemm's results then). The per-32 float types (Q8_0, Q4_0, IQ4_NL,
 // Q2_0) as the GEMM's native Q8_0 form: the block scale times the activation scale per 32-block.
 // C[r][gc * 16 + lane] for the tiles tstart[0] .. tstart[ne] (moe_scan), looped with the launch's y size as stride;
 // accumulate: 0 store, 1 add, 2 C = silu(C) * result; kv: the columns that hold values (K, or less for rows padded to
 // whole superblocks). grid (N, ny), local (16, 1).
 #ifdef MOE_RG
 #define RG_SC32 (QT == IQ4_XS || QT == IQ3_S || QT == IQ3_XXS || QT == IQ2_XXS || PER32)
+// (Q4_K / Q5_K, ARC_MOE_RG_KQ=1, 2026-12-07: one scale and one min per 32 values, d and dmin per superblock; the DP4a
+//  form of RG_SC32 with each block's term as the per-tile kernels' moe_term, d x (scale x dot) - dmin x (min x
+//  activation sum), times the block's activation scale straight into the sum (as PER32), each 32-block read with
+//  vblock (RG_VB below) instead of the superblock's copy: ocloc 26.40 0 scratch messages on mtl-h, arl-h, lnl-m,
+//  dg2-g10, bmg-g21, ptl-h, with and without XCACHE (the copy spilled 8-75 on mtl / arl / dg2 / ptl, with or without
+//  per-superblock sums); the activation sums from the int8 rows themselves.
+//  Not on XMX (RG_XMX is RG_SC32 only). Not the per-tile kernels' order of sums: KL-checked, not bit for bit)
+#define RG_MIN (QT == Q4_K || QT == Q5_K)
 #ifndef RG_TP
 #define RG_TP 4  // tokens per step (no spills with 256 registers for IQ3_XXS / IQ4_XS / Q3_K; 8 or 16 spill)
 #endif
@@ -691,7 +700,7 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 // (Q4_0 / Q8_0: each 32-block read straight from global memory with vblock, gemv_v's decoder, instead of copying the
 // whole superblock into registers first: that copy (36 / 68 words per lane) made moe_rg spill 2.6 KB per thread on
 // Gemma 4's Q4_0 experts. The same bytes and the same weights: bit-identical. -DRG_COPY: the copy, for A/B)
-#if (QT == AR4_128 || QT == Q4_0 || QT == Q8_0) && !defined(RG_COPY)
+#if (QT == AR4_128 || QT == Q4_0 || QT == Q8_0 || RG_MIN) && !defined(RG_COPY)
 #define RG_VB 1
 #endif
 #ifdef XCACHE
@@ -989,14 +998,14 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
       for (int j = 0; j < 4; ++j) {
         if (s * 256 + 64 * j >= kv) break;  // (columns past kv: padding, Flash Next's down projection; kv % 64 == 0)
         uint lo[8], hi[8];
-        int a0, a1, b0, b1, mn0, mn1;
+        int a0, a1, b0, b1, mn0, mn1, hm0, hm1;
         float dl, dmin;
 #ifdef RG_VB
         vblock(sbp, 2 * j, kt, lo, &dl, &dmin, &a0, &a1, &mn0, &mn1);
-        vblock(sbp, 2 * j + 1, kt, hi, &d, &dmin, &b0, &b1, &mn0, &mn1);
+        vblock(sbp, 2 * j + 1, kt, hi, &d, &dmin, &b0, &b1, &hm0, &hm1);
 #else
         decode32(p, 2 * j, grid, aux, lo, &a0, &a1, &mn0, &mn1, &dl, &dmin);
-        decode32(p, 2 * j + 1, grid, aux, hi, &b0, &b1, &mn0, &mn1, &d, &dmin);
+        decode32(p, 2 * j + 1, grid, aux, hi, &b0, &b1, &hm0, &hm1, &d, &dmin);
 #endif
         // the decoded scales as the W8 header holds them (int8)
         a0 = (int)(char)a0; a1 = (int)(char)a1; b0 = (int)(char)b0; b1 = (int)(char)b1;
@@ -1036,7 +1045,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #pragma unroll
           for (int q = 0; q < RG_TP; ++q)
             aw[q] = intel_sub_group_block_read((__global const uint*)(aq + (size_t)RG_B(tokl, mg + q) * K + s * 256 + j * 64));
-#if RG_SC32
+#if RG_SC32 || RG_MIN
           int c0[RG_TP], c1[RG_TP];
 #pragma unroll
           for (int q = 0; q < RG_TP; ++q) c0[q] = c1[q] = 0;
@@ -1052,6 +1061,18 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
             const int m = mg + q;
 #if PER32
             res[m] = fma(RG_B(avl, m) * dl, (float)c0[q], fma(RG_B(avh, m) * d, (float)c1[q], res[m]));
+#elif RG_MIN
+            // (each block's term as the per-tile kernels' moe_term: d x (scale x dot) - dmin x (min x the slot's
+            //  activation sum), both products exact in int, then times the block's activation scale into the sum; the
+            //  activation sums from the int8 rows: each lane's 4 values, summed over lanes 0-7 and 8-15)
+            int ps = dot_4x8packed_ss_int(aw[q], 0x01010101u);
+            ps += intel_sub_group_shuffle_xor(ps, 1);
+            ps += intel_sub_group_shuffle_xor(ps, 2);
+            ps += intel_sub_group_shuffle_xor(ps, 4);
+            const int slo = RG_B(ps, 0), shi = RG_B(ps, 8);
+            const float tlo = dl * (float)(c0[q] * a0) - dmin * (float)(mn0 * slo);
+            const float thi = d * (float)(c1[q] * b0) - dmin * (float)(hm0 * shi);
+            res[m] = fma(RG_B(avl, m), tlo, fma(RG_B(avh, m), thi, res[m]));
 #elif defined(RG_IMUL)
             const int plo = c0[q] * (short)a0, phi = c1[q] * (short)b0;
             tq[m] = fma(RG_B(avl, m), (float)plo, fma(RG_B(avh, m), (float)phi, tq[m]));
@@ -1086,7 +1107,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
         }
 #endif  // RG_XMX
       }
-#if !PER32
+#if !PER32 && !RG_MIN
 #pragma unroll
       for (int m = 0; m < RG_TM; ++m) res[m] = fma(d, tq[m], res[m]);
 #endif
