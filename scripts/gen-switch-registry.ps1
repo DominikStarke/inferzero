@@ -175,6 +175,9 @@ $overrides["GDN_CONV_EPI"] = "opt-in everywhere: slower on Xe-LPG (2026-12-05); 
 $overrides["GDN_NORM_EPI"] = "opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)"
 # (feat/moe-rg-kq: Q4_K / Q5_K experts through moe_rg, with their mins; KL-checked, opt-in until measured)
 $overrides["MOE_RG_KQ"] = "opt-in everywhere (KL-checked): the B60 / B580 / A770 to measure, then the default where it wins"
+# (feat/qsa-fx16: precise QSA's prompt attention in f16 on XMX, kernels/attn_fx16.cl; KL-checked, opt-in until measured)
+$overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
+$overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"
 $overrides["HC_UPQSG"] = "the default since 2026-12-07 with HC_UPN / HC_RINV (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off"
 $overrides["HC_UPN"] = "the default since 2026-12-07 with HC_UPQSG / HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off"
 $overrides["HC_RINV"] = "the default since 2026-12-07 with HC_UPQSG / HC_UPN (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off"

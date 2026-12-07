@@ -413,7 +413,129 @@
     linear("gemm_o", L.wo, Mp, x_, E, 0, 1, a_out);
   }
 
+  // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the B-series measure
+  // it): ARC_QSA_FX16=1 on GPUs with 16-lane XMX, =2 with the DPAS emulated on any GPU (the laptop's check, slow);
+  // ARC_QSA_FX16_WG="NT,NH" token groups of 8 x q heads a work-group (default 4 x 1). Chunks of more than 8 tokens only,
+  // heads of 256 dims only (the kernel's HD; attn_fa's too). Checked once per device and form at first use against
+  // attn_fa -DFA_QSA on random data (qsa_fx16_check); more than 2e-2 of the output range apart, or not built: attn_fa
+  cl_kernel qsa_fx16_kernel(int& nt, int& nhw) {
+    static const int mode = getenv("ARC_QSA_FX16") ? atoi(getenv("ARC_QSA_FX16")) : 0;
+    if (mode != 1 && mode != 2) return nullptr;
+    if (mode == 1 && (!cl_.xmx || cl_.sg8)) return nullptr;
+    if (hp.head_dim != 256 || hp.n_head % hp.n_head_kv) return nullptr;
+    const int hpg = hp.n_head / hp.n_head_kv;
+    nt = 4, nhw = 1;
+    if (const char* w = getenv("ARC_QSA_FX16_WG")) sscanf(w, "%d,%d", &nt, &nhw);
+    if (nt < 1 || nhw < 1 || hpg % nhw || nt * nhw > 32) nt = 4, nhw = 1;
+    const std::string defs = "-cl-intel-256-GRF-per-thread -DHD=256 -DHPG=" + std::to_string(hpg) + " -DNT=" +
+                             std::to_string(nt) + " -DNH=" + std::to_string(nhw) + (mode == 2 ? " -DATTN_XMX_EMU" : "");
+    static std::mutex mu;
+    static std::map<std::string, bool> known;
+    const std::string key = cl_.device_id + "|" + defs;
+    {
+      std::lock_guard<std::mutex> g(mu);
+      auto it = known.find(key);
+      if (it == known.end()) {
+        const double d = qsa_fx16_check(defs, nt, nhw);
+        it = known.emplace(key, d >= 0).first;
+        if (d >= 0)
+          zlog::eprintf("inferzero: precise mode's prompt attention in f16 on XMX (attn_fx16%s, %d x 8 tokens x %d heads a "
+                        "work-group; against attn_fa: max difference %.1e of the output range)\n",
+                        mode == 2 ? ", DPAS emulated: tests" : "", nt, nhw, d);
+      }
+      if (!it->second) return nullptr;
+    }
+    return kernel("attnfx16", defs, "attn_fx16");
+  }
+  // attn_fx16 against attn_fa -DFA_QSA on random data: one KV head and its q heads, three cases over a cache whose rows
+  // past the chunk hold large values (rows this pass did not write): 45 tokens at 27 with a mask of 16-key blocks (a
+  // partial 8-row group, earlier keys, unselected blocks), 70 tokens at 0 without a mask, 37 tokens at 40 with 32-key
+  // blocks. Returns the largest difference over the largest output value, or -1 (more than 2e-2: f16's q and P
+  // roundings give ~1e-3)
+  double qsa_fx16_check(const std::string& defs, int nt, int nhw) {
+    zrt::LaunchReal real_;  // (run for real under runz --spill-dry)
+    const int hpg = hp.n_head / hp.n_head_kv, nh = hpg, hd = 256;
+    const double tol = 2e-2;
+    uint32_t seed = 9157;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };  // [0, 1)
+    std::vector<cl_mem> bufs;
+    auto mk = [&](const void* p, size_t bytes) { cl_mem m = buf(bytes, p); bufs.push_back(m); return m; };
+    struct Soft { bool& f; bool was; ~Soft() { f = was; } } soft{cl_.soft_fail, cl_.soft_fail};
+    cl_.soft_fail = true;
+    double worst = 0;
+    try {
+      const struct { int M, p0, cap, qr; } cases[3] = {{45, 27, 80, 16}, {70, 0, 80, 0}, {37, 40, 96, 32}};
+      for (const auto& c : cases) {
+        const int qmw = c.qr ? 1 : 0, qr = c.qr ? c.qr : 1;
+        std::vector<float> q((size_t)c.M * nh * hd), out((size_t)c.M * nh * hd, 0.0f);
+        for (auto& v : q) v = (rnd() * 2 - 1) * 0.25f;
+        std::vector<uint16_t> kc((size_t)c.cap * hd), vc((size_t)c.cap * hd);
+        for (int t = 0; t < c.cap; ++t)
+          for (int d = 0; d < hd; ++d) {
+            const bool written = t < c.p0 + c.M;
+            kc[(size_t)t * hd + d] = f32_to_fp16(written ? rnd() * 2 - 1 : 30000.0f);
+            vc[(size_t)t * hd + d] = f32_to_fp16(written ? rnd() * 2 - 1 : -30000.0f);
+          }
+        std::vector<uint32_t> mask((size_t)c.M * 1);
+        for (int m = 0; m < c.M; ++m) mask[m] = m % 5 == 0 ? 0u : (uint32_t)(rnd() * 64.0f) | (m % 3 == 0 ? 1u : 0u);
+        const cl_mem bq = mk(q.data(), q.size() * 4), bk = mk(kc.data(), kc.size() * 2), bv = mk(vc.data(), vc.size() * 2),
+                     bm = mk(mask.data(), mask.size() * 4);
+        std::vector<float> res[2];
+        for (int x = 0; x < 2; ++x) {
+          const cl_mem bo = mk(out.data(), out.size() * 4);
+          int cx = c.cap, nn = nh, nkv = 1, p0 = c.p0, mm = c.M, w = qmw, r = qr;
+          if (x == 0) {
+            const int gq = fa_gq();
+            cl_kernel k = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" + attn_fa_defs(), "attn_fa");
+            set_args(k, 0, bq, bk, bv, cx, nn, nkv, p0, mm, bo, bm, w, r);
+            size_t gws[3] = {16, (size_t)(nh / gq), (size_t)((c.M + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
+            run("qsa_fx16_check", k, 3, gws, lws);
+          } else {
+            cl_kernel k = kernel("attnfx16", defs, "attn_fx16");
+            set_args(k, 0, bq, bk, bv, cx, nn, p0, mm, bo, bm, w, r);
+            const int tq = 8 * nt, lsz = 16 * nt * nhw;
+            size_t gws[2] = {(size_t)(c.M + tq - 1) / tq * lsz, (size_t)(hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+            run("qsa_fx16_check", k, 2, gws, lws);
+          }
+          res[x].resize(out.size());
+          CL_CHECK(clEnqueueReadBuffer(cl_.queue, bo, CL_TRUE, 0, res[x].size() * 4, res[x].data(), 0, nullptr, nullptr));
+        }
+        double mref = 0, mdiff = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+          mref = std::max(mref, (double)std::fabs(res[0][i]));
+          const double d = std::fabs((double)res[0][i] - res[1][i]);
+          mdiff = std::isfinite(d) ? std::max(mdiff, d) : 1e30;
+        }
+        worst = std::max(worst, mref > 0 ? mdiff / mref : 1e30);
+      }
+      if (worst > tol) {
+        zlog::eprintf("inferzero: attn_fx16 differs from attn_fa by %.2e of the output range (more than %.0e): attn_fa "
+                      "(please report)\n", worst, tol);
+        worst = -1;
+      }
+    } catch (const zrt::GpuWaitError&) {
+      for (cl_mem& m : bufs) free_buf(m);
+      throw;
+    } catch (const std::exception& e) {
+      zlog::eprintf("inferzero: attn_fx16 does not build here (%s): attn_fa\n", e.what());
+      worst = -1;
+    }
+    for (cl_mem& m : bufs) free_buf(m);
+    return worst;
+  }
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
+    if (T > 8) {
+      int nt = 0, nhw = 0;
+      if (cl_kernel k = qsa_fx16_kernel(nt, nhw)) {
+        int cap = ctx, nh = hp.n_head, pp = pos0, tt = T;
+        int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
+        set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, pp, tt, o_, qsa_mask_, qmw, qr);
+        const int hpg = hp.n_head / hp.n_head_kv, tq = 8 * nt, lsz = 16 * nt * nhw;
+        size_t gws[2] = {(size_t)(T + tq - 1) / tq * lsz, (size_t)hp.n_head_kv * (hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+        run("attention", k, 2, gws, lws);
+        return;
+      }
+    }
     const bool split = T <= 8 && pos0 + T > 128;
     const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + " -DFA_QSA" + (split ? " -DFA_QSA_SPLIT" : "") + attn_fa_defs();

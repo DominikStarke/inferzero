@@ -158,6 +158,30 @@ That property is what every speed change is held to:
   - Not measured on discrete cards: the A770's Q4_K / Q5_K forms spilled too; the B-series' did not, and theirs
     change only in the register file asked for.
 
+- **2026-12-08, precise QSA's prompt attention in f16 on XMX, `ARC_QSA_FX16=1` (opt-in)** (`zero/kernels/attn_fx16.cl`,
+  `zero/engine_qwen.h` `qsa_fx16_kernel`):
+  - Before: Qwen4 / Flash Next's precise mode ran its prompt attention through `attn_fa` on every GPU, f32 FMAs, one
+    token a sub-group, no XMX.
+  - After: flash attention with f16 DPAS, 8 tokens a sub-group. q is rounded to f16 from the f32 q; K / V come from
+    the f16 cache. Sums are f32; P is rounded to f16 for P . V. QSA's selected-block mask is applied, and 16-key tiles
+    no row selects are skipped. q is held in local memory: in registers, with the output's 128, it spilled 201 scratch
+    messages on bmg-g21. Now 0 with ocloc 26.24 and 26.40 on bmg-g21, bmg-g31, lnl-m, ptl-h (HPG 4 and 8).
+  - Failsafes: heads of 256 dims only. Keys past the chunk's last token are not read for V (rows this pass did not
+    write: 0 x NaN in a DPAS is NaN), and K is read from the last token's row there (inside the buffer whatever the
+    context). A start check once per device and form: three random cases against `attn_fa -DFA_QSA` (partial 8-row
+    groups, a QSA mask with unselected blocks, cache rows past the chunk at +-30,000). More than 2e-2 of the output
+    range apart, or not built: `attn_fa`. The laptop, emulated: 3.7e-4. With the rescale removed on purpose: 2.19,
+    `attn_fa` taken.
+  - Accuracy, the laptop with the DPAS emulated (`ARC_QSA_FX16=2`), Qwen4 35B-A3B UD-IQ4_XS, KL against the f32
+    reference over 480 positions (mean, the same top token without the reference's near-ties):
+    - prose: 0.00232 / 99.8 % -> 0.00353 / 98.9 %; code: 0.00121 / 100 % -> 0.00127 / 100 %;
+    - with `ARC_MOE_RG_KQ=1` too: prose 0.00401 / 98.9 %, code 0.00183 / 100 % (max 0.177 / 0.047);
+    - the same roundings inside `attn_fa` (q and P to f16, a test form): 0.00381 / 99.4 % prose, 0.00130 / 100 % code;
+    - int8 attention (`attn_q8`, the fast mode's) for comparison: 0.01142 / 97.0 %, 0.01058 / 97.2 %.
+  - Speed: not measured yet; the B60 / B70 owners to measure (prompt at 4K / 16K, =0 against =1).
+  - Memory: 16 KB of local memory a work-group (4 x 1); none in VRAM.
+  - Off by default: bit for bit the same logits without the switch.
+
 - **2026-12-08, Q4_K / Q5_K experts through moe_rg, `ARC_MOE_RG_KQ=1` (opt-in)** (`zero/kernels/decode_moe.cl`
   `RG_MIN`, `zero/gemm/strategies/expert.h` `moe_rg_type`):
   - Before: moe_rg took no expert type with mins, so a layer with a Q4_K or Q5_K expert matrix took none of it.
