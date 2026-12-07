@@ -214,7 +214,10 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  nothing at 256 on mtl / arl-h / dg2 / bmg-g21 / bmg-g31; generation's forms stay 128. Before, ARC_MOE_GRF=256
   //  changed gate / up alone: CHANGELOG 2026-12-01)
   static const bool moe_grf256 = !grf_env("ARC_MOE_GRF").empty();
-  x.gu_grf256 = (q2f && tm > 1) || moe_grf256;
+  // (2026-12-07: gate / up's 16-slot prompt tile at 256 too, Q2F or not. Fast mode's form (-DQT=23 -DTM=16 -DASCT,
+  //  no Q2F) spilled 1,152 bytes a thread at 128 on the laptop (driver 32.0.101.9175: 62 scratch messages; Q4_K 111);
+  //  at 256 none. TM 8 and the down projection's tiles spill nothing at 128 and stay there)
+  x.gu_grf256 = (q2f && tm > 1) || tm >= 16 || moe_grf256;
   x.dn_grf256 = q2f || (tm >= 8 && moe_grf256);
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;

@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: a register spill in a MoE kernel in Qwen4 / Flash Next fast mode.** The per-tile gate / up kernel built its
+  16-token prompt tile with 128 registers. Outside precise mode, the laptop printed "kernel moe_gateup_q spills 1152
+  bytes per thread". It now takes 256 registers, as precise mode's tiles already did, and spills nothing on any GPU
+  family checked. Results are the same bit for bit. On the laptop the prompt speed is unchanged, because this kernel
+  does only a small part of a fast-mode prompt.
+
 - **Faster hyper-connection mixers for Qwen4 and Flash Next generation (three opt-in switches, same results).** On
   the laptop the two mixer kernels took ~20 % of a Qwen4 token. Three switches, off by default until the discrete
   cards measure them; each gives the same logits bit for bit:

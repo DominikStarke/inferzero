@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, the per-tile MoE gate / up kernel's 16-slot prompt tile at 256 registers, Q2F or not: its spill
+  gone, bit for bit** (`zero/gemm/strategies/expert.h`, `x.gu_grf256`):
+  - Before: `moe_gateup_q` took 256 registers only with Q2F (precise mode) or `ARC_MOE_GRF=256`. Fast mode's prompt
+    tile (`-DMOE_Q -DQT=23 -DGROWS=1 -DTM=16 -DXCACHE -DASCT`, Qwen4 / Flash Next IQ4_XS) built at 128, and on the
+    laptop the driver said "spills 1152 bytes per thread".
+  - Now: TM 16 takes 256 as well. TM 8 and smaller and the down projection's tiles stay at 128; they spill nothing
+    there.
+  - Kernels, scratch messages at 128 → 256:
+    - laptop driver 32.0.101.9175 (mtl): IQ4_XS 62 → 0, Q4_K 111 → 0;
+    - ocloc 26.40 (the Linux users' compiler), IQ4_XS: mtl-h 123 → 0, arl-h 72 → 0, dg2-g10 72 → 0; bmg-g21, bmg-g31,
+      lnl-m and ptl-h 0 at both;
+    - at 256, Q4_K, Q5_K and Q8_0 are 0 on all seven;
+    - TM 8 (IQ4_XS) and `moe_down_q` (Q4_K, TM 16 / 8) are 0 at 128 on the laptop's driver.
+  - Accuracy: **bit-identical**. Qwen4 35B-A3B UD-IQ4_XS fast mode (`ARC_FN_PRECISE=0`), `--dump-logits` on the golden
+    prompt (`--chunk 512 --n 16`): 4FC8EF7D8258DBA3 before and after, each runz started from its own worktree.
+  - Speed, laptop (Core Ultra 5 125H), the same model, fast, `--bench-pp 4096 --n 0`, runs before / after / after /
+    before (the last two of three runs each): 392.2 / 391.9, 394.2 / 394.9, 394.4 / 395.0, 407.2 / 407.5 tok/s. That
+    is within the drift: fast mode's prompt takes the decode + GEMM path (`gemm -DMOE_TILES`) for most of its chunk,
+    and the per-tile kernel for the rest.
+  - Memory: none.
+
 - **2026-12-07, three opt-in forms of the hyper-connection mixers (Qwen4 / Flash Next, one token and verification
   passes), bit for bit** (`zero/kernels/ops_flashnext.cl`, `zero/engine_flashnext.h`; `--prof-gen` now counts both
   mixer kernels' bytes):
