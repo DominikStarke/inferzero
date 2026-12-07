@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Shorter one-token GEMV loops for the IQ2 / IQ3 types on every GPU.** Applying a codebook block's signs took two
+  multiplies; one of them is now a shift and a subtract, with the same results. Loops are 3-6 % shorter: on a Pro B70
+  IQ3_XXS 185 -> 178 instructions (1 row a sub-group), IQ3_S 849 -> 810 (4 rows), IQ2 types 5 %; the A770 and Meteor
+  Lake alike. This counts where a GEMV is limited by issuing instructions (the B70's and the A770's IQ3 GEMVs); the
+  laptop's iGPU waits on memory there.
+  - The logits are bit for bit those of before on six model runs (4B, 9B, 27B, 35B-A3B, Qwen4 precise and fast),
+    and on the 27B with the 16-lane kernels forced, with and without `ARC_GV_WORDS=1`.
+
 - **New opt-in switch for B-series cards, Lunar Lake and Panther Lake: `ARC_GV_WORDS=1`, a shorter IQ3_S GEMV loop
   for generation.** The one-token IQ3_S GEMV decodes each block from 32-bit words instead of byte by byte, with the
   same results. Its loop on a Pro B70 is 10-12 % shorter (250 -> 224 instructions at 1 row a sub-group, 900 -> 790
