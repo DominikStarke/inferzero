@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **`bench/gemv_probe` gets a shapes mode (`-Shapes` in PowerShell, `--shapes` in bash).** It times the one-token
+  GEMVs in 19 forms: reads only, reads ahead 2-16 windows deep, prefetch, 256 registers, 1 / 2 / 8 rows a sub-group,
+  waves, and the IQ3_S tile. It also measures membw_probe with 1-16 loads in flight. The table gives each form's
+  register file and threads, and the header gives the GPU, driver, model and release. A row whose switch the runz
+  binary lacks is skipped. This is for the B60's GEMV work: it shows whether more bytes in flight bring the gate and
+  up reads closer to the card's bandwidth.
+
 - **Fixed: a register spill in a MoE kernel in Qwen4 / Flash Next fast mode.** The per-tile gate / up kernel built its
   16-token prompt tile with 128 registers. Outside precise mode, the laptop printed "kernel moe_gateup_q spills 1152
   bytes per thread". It now takes 256 registers, as precise mode's tiles already did, and spills nothing on any GPU
