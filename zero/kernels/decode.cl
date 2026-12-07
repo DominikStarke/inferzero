@@ -196,8 +196,24 @@ inline uint ksigns(const uint* aux, uint i) { return ((const uchar*)aux)[i]; }
 
 // Applies 4 sign bits (bit k negates byte k) to 4 positive int8 values. No byte of g is 0, so the
 // two's-complement increment never carries into the next byte.
+// (2026-12-07, the 99 % row: on 8-lane GPUs (Xe-HPG, Xe-LPG: no 32 x 32 integer multiply) s4 and the scales as
+//  16-bit values, so the multiplies are one 32 x 16 mul each instead of mul + mach pairs. Every caller passes a sign
+//  byte's nibble (<= 15), and every scale here is at most 8 bits: the same products, bit-identical. ocloc 26.24,
+//  IQ3_S gemv GROWS 4, its hot loop: dg2-g10 798 -> 762 instructions, mtl 794 -> 757. Xe2 multiplies 32 x 32
+//  natively, and there the casts only added moves (bmg-g31 849 -> 888): unchanged with -DNO_SG8)
+#ifdef NO_SG8
+#define MUL16(x) (x)
+#define IMUL16(x) (x)
+#else
+#define MUL16(x) ((uint)(ushort)(x))
+#if defined(QT) && QT == 10  // (Q2_K: its scale casts cost dg2-g10 3 instructions, 402 -> 405)
+#define IMUL16(x) (x)
+#else
+#define IMUL16(x) ((int)(short)(x))
+#endif
+#endif
 inline uint apply_signs4(uint g, uint s4) {
-  const uint m = ((s4 * 0x00204081u) & 0x01010101u) * 0xFFu;
+  const uint m = ((MUL16(s4) * 0x00204081u) & 0x01010101u) * 0xFFu;
   return (g ^ m) + (m & 0x01010101u);
 }
 // Per-byte (q - 1) for 2-bit unsigned values, without cross-byte borrows.
@@ -1355,7 +1371,7 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
         hi += dot_4x8packed_ss_int(a8.s5, w[5]);
         hi += dot_4x8packed_ss_int(a8.s6, w[6]);
         hi += dot_4x8packed_ss_int(a8.s7, w[7]);
-        acc[r] += sa * d * (float)(sc0 * lo + sc1 * hi);
+        acc[r] += sa * d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi);
       }
     }
   }
@@ -1475,9 +1491,9 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
       hi += dot_4x8packed_ss_int(a8.s6, w[6]);
       hi += dot_4x8packed_ss_int(a8.s7, w[7]);
 #if QT == Q2_K || QT == Q4_K || QT == Q5_K
-      acc[r] += sa * (d * (float)(sc0 * lo + sc1 * hi) - dmin * (float)(mn0 * bs0 + mn1 * bs1));
+      acc[r] += sa * (d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi) - dmin * (float)(IMUL16(mn0) * bs0 + IMUL16(mn1) * bs1));
 #else
-      acc[r] += sa * d * (float)(sc0 * lo + sc1 * hi);
+      acc[r] += sa * d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi);
 #endif
 #ifdef Q2F
       int lo2 = dot_4x8packed_ss_int(r8.s0, w[0]);
@@ -1489,9 +1505,9 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
       hi2 += dot_4x8packed_ss_int(r8.s6, w[6]);
       hi2 += dot_4x8packed_ss_int(r8.s7, w[7]);
 #if QT == Q2_K || QT == Q4_K || QT == Q5_K
-      acc2[r] += sr * (d * (float)(sc0 * lo2 + sc1 * hi2) - dmin * (float)(mn0 * rs0 + mn1 * rs1));
+      acc2[r] += sr * (d * (float)(IMUL16(sc0) * lo2 + IMUL16(sc1) * hi2) - dmin * (float)(IMUL16(mn0) * rs0 + IMUL16(mn1) * rs1));
 #else
-      acc2[r] += sr * d * (float)(sc0 * lo2 + sc1 * hi2);
+      acc2[r] += sr * d * (float)(IMUL16(sc0) * lo2 + IMUL16(sc1) * hi2);
 #endif
 #endif
     }
@@ -1992,9 +2008,9 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
       hi += dot_4x8packed_ss_int(a8.s6, w[6]);
       hi += dot_4x8packed_ss_int(a8.s7, w[7]);
 #if QT == Q4_K || QT == Q5_K
-      acc[r] += sa * (d * (float)(sc0 * lo + sc1 * hi) - dmin * (float)(mn0 * bs0 + mn1 * bs1));
+      acc[r] += sa * (d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi) - dmin * (float)(IMUL16(mn0) * bs0 + IMUL16(mn1) * bs1));
 #else
-      acc[r] += sa * d * (float)(sc0 * lo + sc1 * hi);
+      acc[r] += sa * d * (float)(IMUL16(sc0) * lo + IMUL16(sc1) * hi);
 #endif
 #ifdef Q2F
       int lo2 = dot_4x8packed_ss_int(r8.s0, w[0]);
@@ -2006,9 +2022,9 @@ __kernel void gemv_v(__global const uchar* raw, int N, int K, __global const uin
       hi2 += dot_4x8packed_ss_int(r8.s6, w[6]);
       hi2 += dot_4x8packed_ss_int(r8.s7, w[7]);
 #if QT == Q4_K || QT == Q5_K
-      acc2[r] += sr * (d * (float)(sc0 * lo2 + sc1 * hi2) - dmin * (float)(mn0 * rs0 + mn1 * rs1));
+      acc2[r] += sr * (d * (float)(IMUL16(sc0) * lo2 + IMUL16(sc1) * hi2) - dmin * (float)(IMUL16(mn0) * rs0 + IMUL16(mn1) * rs1));
 #else
-      acc2[r] += sr * d * (float)(sc0 * lo2 + sc1 * hi2);
+      acc2[r] += sr * d * (float)(IMUL16(sc0) * lo2 + IMUL16(sc1) * hi2);
 #endif
 #endif
     }
@@ -2170,7 +2186,7 @@ __kernel void gemv_mt_v(__global const uchar* raw, int N, int K, __global const 
 #pragma unroll
       for (int r = 0; r < GROWS; ++r) hi[r] += dot_4x8packed_ss_int(ah.w, w[r][7]);
 #pragma unroll
-      for (int r = 0; r < GROWS; ++r) acc[r][t] += st * dr[r] * (float)(s0r[r] * lo[r] + s1r[r] * hi[r]);
+      for (int r = 0; r < GROWS; ++r) acc[r][t] += st * dr[r] * (float)(IMUL16(s0r[r]) * lo[r] + IMUL16(s1r[r]) * hi[r]);
 #endif
     }
   }
@@ -2305,9 +2321,9 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
 #pragma unroll
       for (int r = 0; r < GROWS; ++r) {
 #if QT == Q2_K || QT == Q4_K || QT == Q5_K
-        acc[r][t] += st * (dr[r] * (float)(s0r[r] * lo[r] + s1r[r] * hi[r]) - dmr[r] * (float)(m0r[r] * b0 + m1r[r] * b1));
+        acc[r][t] += st * (dr[r] * (float)(IMUL16(s0r[r]) * lo[r] + IMUL16(s1r[r]) * hi[r]) - dmr[r] * (float)(IMUL16(m0r[r]) * b0 + IMUL16(m1r[r]) * b1));
 #else
-        acc[r][t] += st * dr[r] * (float)(s0r[r] * lo[r] + s1r[r] * hi[r]);
+        acc[r][t] += st * dr[r] * (float)(IMUL16(s0r[r]) * lo[r] + IMUL16(s1r[r]) * hi[r]);
 #endif
       }
     }
