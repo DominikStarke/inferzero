@@ -271,7 +271,10 @@ class WhisperEngine : public whisper::Backend {
         run("qkv_split", k, 2, g, nullptr);
       }
       {
-        static const std::string ft = getenv("ARC_WH_FT") ? std::string(" -DFT=") + getenv("ARC_WH_FT") : std::string();
+        static const std::string ft = [] {  // (a lambda: MSVC 19.51's static ?: bug, Engine::gemm_extra)
+          const char* f = getenv("ARC_WH_FT");
+          return f ? std::string(" -DFT=") + f : std::string();
+        }();
         cl_kernel k = ok("vit_attn_rows", "-cl-intel-256-GRF-per-thread -DHD=64" + ft);
         int n = A, mp = Ap, nh = hp_.n_head;
         set_args(k, 0, q16_, k16_, v16_, n, mp, nh, att_);

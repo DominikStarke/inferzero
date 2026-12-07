@@ -7,6 +7,12 @@
   build). A program started from another folder reads that folder's kernels, so a program built in one copy of the
   source could run another copy's kernels without a word. Nothing else changes.
 
+- **Fixed (Windows builds): `ARC_GEMM_DEFS` and `ARC_WH_FT` did nothing.** The Visual C++ compiler the builds use
+  (19.51.36256) leaves a `static std::string` empty when it is set from a `cond ? std::string(...) : std::string()`
+  expression, at every optimization level. GCC gets it right, so the Linux builds were unaffected. These two
+  experiment switches were the only places with that form. They now read their value inside a small function, and
+  `tests/test_static_ternary.ps1` (in `tests/run_tests.ps1`) fails if the form comes back. Defaults are unchanged.
+
 - **Fixed (Windows, discrete cards): the automatic expert cache no longer pushes the model's own buffers into system
   memory.** The cache was sized from the card's full memory. On a card that also drives the displays, Windows lets a
   program keep less than that on the card, and it quietly placed part of the model in system memory. On a desktop

@@ -537,7 +537,12 @@
   }
   // (experiments: ARC_GEMM_DEFS adds build options, ARC_GEMM_TM sets the tokens per sub-group)
   static const std::string& gemm_extra() {
-    static const std::string e = getenv("ARC_GEMM_DEFS") ? std::string(" ") + getenv("ARC_GEMM_DEFS") : std::string();
+    // (inside a lambda: MSVC 19.51 leaves a static std::string empty when it is copy-initialized from a ?: whose
+    //  result is a temporary std::string, so this switch did nothing on Windows until 2026-12-07)
+    static const std::string e = [] {
+      const char* d = getenv("ARC_GEMM_DEFS");
+      return d ? std::string(" ") + d : std::string();
+    }();
     return e;
   }
   static int gemm_tm() {  // (16 or 32: gemm.cl keeps TM / 16 activation vectors per lane)
