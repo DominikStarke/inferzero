@@ -14,6 +14,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <cstdlib>
+// (_aligned_malloc / _aligned_free on Linux: posix_memalign and free; the Linux build, #121, 2026-12-07)
+static void* _aligned_malloc(size_t n, size_t align) {
+  void* p = nullptr;
+  return posix_memalign(&p, align, n) == 0 ? p : nullptr;
+}
+static void _aligned_free(void* p) { free(p); }
+#endif
 
 static const char* kSrc = R"CLC(
 // UNROLL independent 16-byte loads in flight per work-item, each step's loads contiguous over the whole grid
