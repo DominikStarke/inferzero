@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: a register spill in Qwen4 / Flash Next's precise-mode attention on the Arc 140T, the A770 and DG1.**
+  - The 140T printed "kernel attn_fa spills 2592 bytes per thread" (#127).
+  - The kernel now takes 2 query heads at a time on these GPUs (1 on DG1) instead of 4: no spills there.
+
 - **Fixed: register spills in the prompt GEMM on discrete Arc B-series cards, for Q4_K / Q5_K weights.**
   - A B60 printed "kernel gemm spills 1024 / 1920 / 2176 bytes per thread" (#121).
   - Those forms now process fewer tokens a step at the 128 registers these cards use, as the iGPUs already do.

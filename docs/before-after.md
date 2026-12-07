@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, attn_fa (Qwen4 / Flash Next's precise mode) at 2 q heads a sub-group on the 140T and Alchemist, 1 on
+  Xe-LP: their spill gone** (`zero/gemm/kind_defaults.h` `kAttnXeLPGPlus`, `kAttnDp4a`, `kAttnXeLP`, `kAttnXeLPG`):
+  - Before: 2 only on Xe-LPG without DPAS (2026-12-02), else 4. tof06's 140T (#127, Linux) printed "kernel attn_fa
+    spills 2592 / 2432 bytes per thread" at GQ 4.
+  - Now: 2 on every kind with 32-byte registers (Xe-LPG with or without DPAS, the 140T, Alchemist), 1 on Xe-LP (an
+    iGPU or DG1). The B-series, Lunar Lake, Panther Lake and a Max keep theirs (4; 8 on a B-series under Linux).
+  - Scratch messages, ocloc 26.40, 256 registers, plain / `-DFA_QSA` / `-DFA_QSA -DFA_QSA_SPLIT`:
+    - arl-h: GQ 4 131 / 132 / 166, GQ 2 0;
+    - dg2-g10: GQ 4 125 / 128 / 161, GQ 2 0;
+    - mtl-h: GQ 4 121 / 152 / 172, GQ 2 0;
+    - dg1: GQ 4 ~500, GQ 2 71 / 78 / 124, GQ 1 0.
+  - Accuracy: **bit-identical** across gq. The changed kinds can't run here, so the check is on the laptop with gq
+    forced: `--dump-logits` on the golden prompt (`--chunk 512 --n 16`), Qwen4 precise, default (2),
+    `ARC_ATTN_FA_GQ=1` and `=4` all A509AFA87F48CDF2. At 4 the laptop's driver printed "attn_fa spills 3296 / 3456
+    bytes per thread" (`-DFA_QSA`, `-DFA_QSA_SPLIT`). The laptop's own default is unchanged (2).
+  - `tests/test_attn_plan.cpp`: the rule it checks against updated; 17,804 cases, 0 failed.
+  - Speed: the 140T and an A770 to measure (Qwen4 precise at 4K-32K); fewer q heads a sub-group read each K / V tile
+    more often, but without the spill.
+  - Memory: none.
+
 - **2026-12-08, the W8 tile's layouts with mins keep their former tokens a step only at 256 registers: the B-series'
   spill gone, bit for bit** (`zero/engine_setup.h` `gemm_kernel`):
   - Before: 2026-12-07 gave the kinds with 64-byte registers `-DW8M_TP_KEEP` (TP 16 / 8 for QTYPE 102 / 103), checked
