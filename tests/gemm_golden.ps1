@@ -14,7 +14,7 @@
 #   tp2, tp3 base split over 2 / 3 "GPUs" on the one GPU (ARC_TP_SIM=1 --gpus N): their own hashes
 #   layer    base over 2 stages (--gpus 2 --split layer): must equal base
 #   fusion   each fused form switched off or on: ARC_H8_NORM=0, ARC_H8_REUSE=0, ARC_H8_SWI=0, ARC_GEMV_GU=1, ARC_GDN_FUSE2=1
-#            (dense), ARC_GDN_FUSE=0 (Qwen), ARC_INK_FUSE=0 (Inkling), the experts without moe_rg (MoE): must equal base.
+#            (dense), ARC_GDN_FUSE=0 and ARC_GDN_NORM_EPI=1 (Qwen), ARC_INK_FUSE=0 (Inkling), the experts without moe_rg (MoE): must equal base.
 #            The "form" column says whether the fused form ran (ARC_GEMM_PLAN=1 on the base and fusion rows): a row
 #            whose form was not taken proves nothing. A row that turns a form off runs only where the base run took
 #            that form (H8's norm and SwiGLU forms: the 4B on the laptop, discrete H8 cards); elsewhere it is a SKIP
@@ -210,6 +210,8 @@ function Get-Runs([hashtable]$mk, [string]$kind) {
       }
       # (the DeltaNet conv + state update and the gates in the recurrence: every Qwen model, the 35B's too)
       if (-not $mk.inkling -and $mk.name -notmatch "deepseek") { $sw += , @(@{ ARC_GDN_FUSE = "0" }, '-DFUSE_GATES|-DCONV_UPD', "base") }
+      # (the gated norm in one token's recurrence, opt-in, 2026-12-07: must equal base)
+      if (-not $mk.inkling -and $mk.name -notmatch "deepseek") { $sw += , @(@{ ARC_GDN_NORM_EPI = "1" }, '-DGNORM_EPI', "row") }
       # (Inkling's controller gain + forget + apply in one launch)
       if ($mk.inkling) { $sw += , @(@{ ARC_INK_FUSE = "0" }, '-> ink_ctrl_fused ', "base") }
       # (the experts without moe_rg: on the 35B every chunk then takes decode + GEMM (moe_gemm), which moe_rg says it

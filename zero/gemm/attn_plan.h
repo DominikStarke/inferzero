@@ -110,6 +110,11 @@ struct AttnIn {
   int hd = 256;             // the head's dims (attn_ps: 256 only)
   int fx_hd = 256;          // attn_fx's head dims (hp.qwen3 ? head_dim : 256, as attnfx_defs)
   bool gemma = false;       // Gemma 4 (attn_ps off; the plan's hs is not read for Gemma, attn_hs keeps its rule)
+#ifdef _WIN32
+  bool os_linux = false;    // Linux (a kind's fa_gq_linux; the driver differs by OS)
+#else
+  bool os_linux = true;
+#endif
 };
 
 // The plan: one an engine, read by the route functions. The XMX forms' defaults need the start-up checks' result on an
@@ -316,9 +321,10 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     else if (p.route == AttnRoute::Fx) p.fx = 1;
   }
 
-  // ---- attn_fa's q heads a sub-group: the kind's cap (2 on Xe-LPG without DPAS: spills at 4), or ARC_ATTN_FA_GQ / gq
+  // ---- attn_fa's q heads a sub-group: the kind's cap (2 on Xe-LPG without DPAS: spills at 4; on Linux its
+  //      fa_gq_linux where set: the B-series' 8), or ARC_ATTN_FA_GQ / gq
   {
-    int cap = in.dpas ? k.fa_gq : k.fa_gq_nodpas;
+    int cap = !in.dpas ? k.fa_gq_nodpas : in.os_linux && k.fa_gq_linux > 0 ? k.fa_gq_linux : k.fa_gq;
     if (env.fa_gq_set && env.fa_gq > 0) cap = env.fa_gq;
     if (gq.set) {
       if (gq.v > 0) cap = gq.v;

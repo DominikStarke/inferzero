@@ -95,6 +95,7 @@ std::string plan_fused(const std::string& k, const std::string& o, const std::st
   if (k == "attn_prep" || k == "attn_prep_g") f.push_back("q/k norm+rope+kv store");
   if (plan_has(o, "-DCONV_UPD")) f.push_back("conv+state update");
   if (plan_has(o, "-DFUSE_GATES")) f.push_back("recurrence+gates");
+  if (plan_has(o, "-DGNORM_EPI")) f.push_back("recurrence+gated norm+quant");
   if (plan_has(o, "-DGDN_FUSE2")) f.push_back("two recurrence steps");
   if (k == "moe_rg") f.push_back("decode+expert gemm");
   if (k == "ink_ctrl_fused") f.push_back("controller");

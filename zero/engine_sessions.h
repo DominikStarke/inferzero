@@ -468,6 +468,15 @@
   // (DeltaNet with fewer launches, bit-identical, ARC_GDN_FUSE=0 off: gdn_conv storing the conv history for one
   //  token, gdn_recur computing the gates; not in verification passes, whose replay needs the separate results)
   cl_kernel k_gdn_conv1_ = nullptr, k_gdn_recur_g_ = nullptr;
+  // (ARC_GDN_NORM_EPI=1, opt-in: gated_norm_quant in one token's gdn_recur, -DGNORM_EPI, built at its first use;
+  //  gnorm_cnt_ a count per 256 values of the output, back at 0 after every launch)
+  cl_kernel k_gdn_recur_n_ = nullptr;
+  cl_mem gnorm_cnt_ = nullptr;
+  std::string gdn_recur_defs_;
+  static bool gdn_norm_epi_on() {
+    static const bool on = getenv("ARC_GDN_NORM_EPI") && atoi(getenv("ARC_GDN_NORM_EPI")) != 0;
+    return on;
+  }
   const bool gdn_fuse_ = !getenv("ARC_GDN_FUSE") || atoi(getenv("ARC_GDN_FUSE")) != 0;
   // (ARC_GDN_CHUNK=1 / 2, QUEUE F33.1: the chunked DeltaNet kernel gdn_chunk for prompt passes of kGdnChunkMin+
   //  tokens, 2 with its local rows read 16 floats at a time (-DGDN_VEC); off until measured: not bit-identical to
