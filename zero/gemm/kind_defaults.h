@@ -118,7 +118,8 @@ struct GpuDefaults {
   // the W8 tile's layouts with mins (gemm.cl QTYPE 102 / 103) at their former tokens a step (TP 16 / 8): the kinds with
   // 64-byte registers (the entry's lanes16), where those forms never spilled (ocloc 26.40, bmg-g21 / bmg-g31 / lnl-m /
   // ptl-h), so the smaller TP that removes the 32-byte-register kinds' spill (2026-12-07) would only be an unmeasured
-  // speed change there; gemm.cl -DW8M_TP_KEEP
+  // speed change there; gemm.cl -DW8M_TP_KEEP. At 256 registers only: the discrete cards' 128 spilled with it
+  // (gemm_kernel, 2026-12-08)
   bool w8min_tp_keep = false;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {

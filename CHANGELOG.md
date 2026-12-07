@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: register spills in the prompt GEMM on discrete Arc B-series cards, for Q4_K / Q5_K weights.**
+  - A B60 printed "kernel gemm spills 1024 / 1920 / 2176 bytes per thread" (#121).
+  - Those forms now process fewer tokens a step at the 128 registers these cards use, as the iGPUs already do.
+  - Same output bit for bit.
+
 - **Faster Qwen4 prompts from Unsloth's UD files, opt-in: `ARC_MOE_RG_KQ=1`.**
   - The UD files mix Q4_K / Q5_K into the experts (Qwen4 35B-A3B UD-IQ4_XS: the down projection is Q4_K). The
     prompt's faster expert kernel (moe_rg) didn't take those types, so every layer fell back to the slower per-tile
