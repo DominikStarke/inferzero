@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, `ARC_GDN_NORM_EPI=1`: `gated_norm_quant` in one token's `gdn_recur`** (opt-in on every GPU; Phase 2
+  item 3, the DeltaNet chain; `zero/kernels/ops.cl` -DGNORM_EPI, `zero/engine_qwen.h` layer_gdn). gdn_recur's 64-item
+  work-groups write a 256-value superblock in fours; each counts in on the superblock's counter (device-scope
+  release / acquire, as hc_up1's HC_UPQ) and the last to arrive runs gated_norm_quant's arithmetic in its order, its
+  shuffles as local memory. In Qwen4's precise mode it also writes the residual's int8 pass. The residual's
+  `v - q * s` is written as an explicit fma: that is what the driver (32.0.101.9175) made of quant_store16's line
+  inside gated_norm_quant, and the plain line compiled otherwise inside gdn_recur (logits 28F6... / 37782... until
+  then). Another driver may contract it otherwise, so the sweep's kit compares the logits on each card.
+  - Accuracy, the laptop (125H), `--dump-logits` on the golden prompt (chunks of 512, 16 generated), off against on:
+    the same on Qwen3.5 4B / 9B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B precise (A509AFA8..., main's) and fast;
+    the epilogue taken in every on run (`ARC_GEMM_PLAN=1`), no separate gated_norm_quant at one token.
+  - Spills (`runz --spill-scan`): 0 in each GNORM_EPI form (4B with H8F, 27B, 35B, Qwen4 precise and fast).
+  - Launches a token, off -> on: 4B 426 -> 402, 27B 837 -> 789, 35B-A3B 632 -> 602, Qwen4 precise 892 -> 862, fast
+    852 -> 822.
+  - Generation, tg128 after a 4,096-token prompt, off / on / on / off (tok/s): 4B 20.65 / 20.74 / 20.72 / 20.65;
+    27B 4.96 / 4.83 / 4.92 / 4.80; 35B-A3B 21.60 / 21.51 / 21.48 / 21.75; Qwen4 precise 13.94 (the first, cold
+    run) / 15.02 / 15.28 / 15.39; fast 17.12 (cold) / 17.91 / 18.27 / 18.30. Flat within the drift.
+  - Other GPUs: off until an owner measures it (`gpu_sweep`'s attention kit, the DeltaNet step).
+
 - **2026-12-07, Qwen4-35B-A3B: the mixers' up projections as -DHC_Q8S, not f32** (`hc_q8s_rows` in
   `zero/engine_load.h`, `q8ssb_dot_v` and `HC_SBB` / `HC_SBQ` / `HC_SBD` in `zero/kernels/ops_flashnext.cl`; the type
   tag `kHcQ8S` in `zero/engine.h`). The entry below kept the down projections as Q8_0 but not the up projections:

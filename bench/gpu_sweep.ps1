@@ -35,7 +35,7 @@
 #      attn_fx's grf=256, pfd 2 / 3, qre=1, nt=32,nh=1; Qwen4's precise mode attn_fa's gq, its fast mode hs / tpw;
 #      Meteor Lake and the 140T none. Each candidate's logits once at 4K, then 16K A B B A (the prompt, --n 16 --prof);
 #      32K A B B A only for those whose both 16K pairs beat the drift. Per model the attention kernels' share of the
-#      prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A context
+#      prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A context
 #      that does not fit (runz --must-fit) is skipped with a line. -Model alone: only the dense part; -MoeModel alone:
 #      only the MoE part. It prints the expected time once the models are probed;
 #   X  8-lane XMX GPUs (A-series, the Arc 140T): bin\xw_peak --all, every form of the prompt GEMM (~600 tiles, work-
@@ -120,7 +120,7 @@ $TILES16 = @("32x64 (default)|", "32x32|ARC_GEMM_XW_NC=2", "32x96|ARC_GEMM_XW_NC
   "16x128|ARC_GEMM_XW_TM=16 ARC_GEMM_XW_NC=8", "64x64|ARC_GEMM_XW_TM=64", "32x64 WGX 1|ARC_GEMM_XW_WGX=1", "32x64 WGX 2|ARC_GEMM_XW_WGX=2")
 $vars = @("ARC_GEMM_XW_TM", "ARC_GEMM_XW_NC", "ARC_BENCH_RUNS", "ARC_GEMM_XW_BIG", "ARC_GEMM_XW_EPI2", "ARC_GEMM_XW_DB",
   "ARC_GEMM_XW_SLM_TILE", "ARC_GEMM_XW_SLM_WG", "ARC_GEMM_XW_SLM_CPS", "ARC_GEMM_XW_PTR", "ARC_GEMM_XW_WGX", "ARC_GEMM_XW_LOCK", "ARC_GEMM_XW_2D", "ARC_GEMM_XW_C_RND", "ARC_GEMM_XW_PF", "ARC_GEMM_XW_PFD", "ARC_GEMM_XW_PFL",
-  "ARC_ATTN_PLAN", "ARC_GEMM_PLAN", "ARC_FN_PRECISE", "ARC_GDN_CONV_EPI") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
+  "ARC_ATTN_PLAN", "ARC_GEMM_PLAN", "ARC_FN_PRECISE", "ARC_GDN_CONV_EPI", "ARC_GDN_NORM_EPI") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
 function Vals([string]$item) { $p = $item -split '\|'; if ($Quick) { $p[2] -split ' ' } else { $p[1] -split ' ' } }
 $Contexts = (@($Contexts) | Where-Object { $_ }) -join ','  # (either form, to one comma list)
@@ -489,8 +489,8 @@ function Kit-Hash([string]$m, [string]$sset) {
   if (Test-Path $hf) { Show-Progress "(saved) the logits of $sset"; $s = (Get-Content -Encoding UTF8 $hf -Raw).Trim() -split '\|', 2; return @{ h = $s[0]; note = $s[1] } }
   $f = Join-Path $tmp "kl.bin"; Remove-Item $f -ErrorAction SilentlyContinue
   $o = Invoke-Runz $m $sset @("--tokens-file", (Attn-Ids 4096), "--n", "8", "--dump-logits", $f, "--must-fit")
-  $n = $o | Where-Object { $_ -match 'ARC_ATTN_PLAN=[^:]*: |ARC_GDN_CONV_EPI: ' } | Select-Object -First 1
-  $note = if ($n) { ($n -replace '^.*?(ARC_ATTN_PLAN=[^:]*|ARC_GDN_CONV_EPI): ', '').Trim() } else { "" }
+  $n = $o | Where-Object { $_ -match 'ARC_ATTN_PLAN=[^:]*: |ARC_GDN_(CONV|NORM)_EPI: ' } | Select-Object -First 1
+  $note = if ($n) { ($n -replace '^.*?(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI): ', '').Trim() } else { "" }
   $h = if ($o | Where-Object { $_ -match 'inferzero: does not fit' }) { "nofit" } elseif (Test-Path $f) { (Get-FileHash -Algorithm SHA256 $f).Hash.Substring(0, 16) } else { "failed" }
   if ($h -ne "failed") { [IO.File]::WriteAllText($hf, "$h|$note") }
   @{ h = $h; note = $note }
@@ -575,11 +575,11 @@ function Kit-Model($e, [string]$kind) {
   Write-Output ("share: {0}: the attention kernels at 16K {1}, at 32K {2} of the profiled prompt pass (the defaults' runs)" -f
     $e.label, (Kit-Share $defs[16384]), (Kit-Share $defs[32768]))
 }
-# ARC_GDN_CONV_EPI=1 against the defaults: tg128 after a 4K prompt, A B B A, and the 4K logits
-function Kit-Gdn($e) {
+# ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 against the defaults: tg128 after a 4K prompt, A B B A, and the 4K logits
+function Kit-Gdn($e, [string]$sw = "ARC_GDN_CONV_EPI") {
   $m = $e.m; $base = $e.base
-  Write-Output ""; Write-Output ("=== A, the attention kit: ARC_GDN_CONV_EPI=1, {0}" -f $e.label)
-  $sd = (($base, "ARC_BENCH_RUNS=1") | Where-Object { $_ }) -join " "; $se = "$sd ARC_GDN_CONV_EPI=1"
+  Write-Output ""; Write-Output ("=== A, the attention kit: {0}=1, {1}" -f $sw, $e.label)
+  $sd = (($base, "ARC_BENCH_RUNS=1") | Where-Object { $_ }) -join " "; $se = "$sd $sw=1"
   $h = Kit-Hash $m $se; $h0 = $e.h0
   $lg = if ($h.h -eq $h0.h) { "same" } elseif ($h.h -in "failed", "nofit") { $h.h } else { "differs (it should be bit-identical: a bug to report)" }
   $a = { param($s) $o = Invoke-Runz $m $s @("--bench-pp", "4096", "--n", "128", "--must-fit"); if ($o | Where-Object { $_ -match 'inferzero: does not fit' }) { -1 } else { TG $o } }
@@ -590,7 +590,7 @@ function Kit-Gdn($e) {
   $bar = 1 + [Math]::Max($drift, 0.005)
   $win = $a1 -gt 0 -and $a2 -gt 0 -and $b1 -gt $a1 * $bar -and $b2 -gt $a2 * $bar
   Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,4}  {8}" -f "tg128 after 4K (tok/s)", "A", "B", "B", "A", "B vs A", "drift", "wins", "logits at 4K")
-  Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,4}  {8}" -f "ARC_GDN_CONV_EPI=1", (F $a1 2), (F $b1 2), (F $b2 2), (F $a2 2), (Pct (($b1 + $b2) / 2) (($a1 + $a2) / 2)),
+  Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,4}  {8}" -f "$sw=1", (F $a1 2), (F $b1 2), (F $b2 2), (F $a2 2), (Pct (($b1 + $b2) / 2) (($a1 + $a2) / 2)),
     ((F (100 * $drift)) + " %"), $(if ($win) { "yes" } else { "no" }), $lg)
   if ($h.note) { Write-Output ("note: " + $h.note) }
 }
@@ -615,11 +615,11 @@ function Attn-Kit([string]$kind) {
     if (-not $n) { $tot += 2 * $r16 }
     $tot += 2 * $r32; $per32 = [Math]::Max($per32, 4 * $r32)
   }
-  foreach ($e in $gd) { $tot += 2 * ($e.L + $e.t4 / 8) + $e.L + $e.t4 + 4 * ($e.L + $e.t4 + $e.g) }
+  foreach ($e in $gd) { $tot += 2 * (2 * ($e.L + $e.t4 / 8) + $e.L + $e.t4 + 4 * ($e.L + $e.t4 + $e.g)) }
   Write-Output ("expected time: ~{0} ({1} candidates in {2} model / mode parts{3})" -f (Fmt-T $tot), $nc, $es.Count,
     $(if ($nc) { ", plus ~" + (Fmt-T $per32) + " for each candidate that goes on to 32K" } else { "" }))
   foreach ($e in $es) { try { Kit-Model $e $kind } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
-  foreach ($e in $gd) { try { Kit-Gdn $e } catch { Write-Output ("ARC_GDN_CONV_EPI, {0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
+  foreach ($e in $gd) { foreach ($sw in "ARC_GDN_CONV_EPI", "ARC_GDN_NORM_EPI") { try { Kit-Gdn $e $sw } catch { Write-Output ("{0}, {1}: stopped by an error, going on: {2}" -f $sw, $e.label, $_) } } }
 }
 function Attn-Avg($a, $b) { if (-not $b) { return $a }; @{ pp = ($a.pp + $b.pp) / 2; attn = ($a.attn + $b.attn) / 2; tg = ($a.tg + $b.tg) / 2; note = $a.note } }
 function Attn-Sweep([string]$m, [string]$base, [string]$label, [bool]$qsa) {

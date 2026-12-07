@@ -643,13 +643,28 @@ inline float gdn_decay(float x, float b, float sa) {
 #define GDN_DECAY(x) (x)
 #define GDN_BETA(x) (x)
 #endif
+#ifdef GNORM_EPI  // (gated_norm_quant's GDN_GATE, defined further on)
+#ifdef GATE_SIGMOID
+#define GNE_GATE(z) (1.0f / (1.0f + exp(-(z))))
+#else
+#define GNE_GATE(z) silu(z)
+#endif
+#endif
 __attribute__((intel_reqd_sub_group_size(GW)))
 __kernel void gdn_recur(__global const float* x, int C, __global const float* ab, int nk, int nv,
                         __global const float* S, int M_valid, __global float* o, __global float* Sout
 #ifdef FUSE_GATES
                         , __global const float* dt_bias, __global const float* ssm_a
 #endif
+#ifdef GNORM_EPI  // (gated_norm_quant's arguments after z: its w, eps, M, the int8 rows; the superblocks' counts)
+                        , __global const float* gz, __global const float* gw, float geps, int gM, __global char* aq,
+                        __global float* asc, __global ushort* absum, int act32, __global volatile int* gcnt
+#endif
                         ) {
+#ifdef GNORM_EPI
+  __local int gn_last;
+  __local float gn_t[3][16];
+#endif
   const int col = get_global_id(0), lane = get_sub_group_local_id();
   const int h = col / 128, j = col % 128, kh = h % nk, jb = j - lane;
   // the first token's operands are requested before the state, so their latency hides under the state loads
@@ -1001,6 +1016,134 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
   for (int i = 0; i < 128; i += 16)
     vstore16((float16)(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7], s[i + 8], s[i + 9],
                        s[i + 10], s[i + 11], s[i + 12], s[i + 13], s[i + 14], s[i + 15]), i / 16, so);
+#endif
+#ifdef GNORM_EPI
+  // -DGNORM_EPI (ARC_GDN_NORM_EPI=1, one generated token, 2026-12-07; Phase 2 item 3 step 3, the gated norm in the
+  // recurrence's epilogue): gated_norm_quant run here, one launch fewer a DeltaNet layer. The local size is 64 (the
+  // host's), so 4 work-groups write a 256-value superblock of o; each counts in on gcnt[superblock] after its values
+  // are written (a device-scope release before, an acquire after, as ops_flashnext.cl hc_up1 HC_UPQ), and the last to
+  // arrive runs the superblock's norm and quantization, then sets the count back to 0. No work-group waits for another.
+  // Work-items 0-15 play gated_norm_quant's 16 lanes (lane L: values 16 L .. 16 L + 15) with its expressions in its
+  // order; its shuffles become local memory (the xor butterfly sums each lane's own value first, as `ss += shuffle`;
+  // the maxima are exact), so on 8- and 16-lane GPUs alike the int8 rows, scales and sums are meant to be its own bit
+  // for bit. Row 0 only, as its wide-rows launch for one token (engine.h wide_rows: grid (256, T)); gM the rows'
+  // stride. -DH8F: its f32 copy for H8 as well; -DQ2_AQ (two int8 passes, Qwen4's precise mode): the residual's pass
+  // as well. Not H8's rows (gated_norm_h8r: the host's rule)
+  {
+    const int li = get_local_id(0), L = li & 15, sbk = get_group_id(0) * 64 / 256, K = nv * 128;
+    barrier(CLK_GLOBAL_MEM_FENCE | CLK_LOCAL_MEM_FENCE);  // (this work-group's o values written)
+    if (li == 0) {
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release, memory_scope_device);
+      gn_last = atomic_inc(&gcnt[sbk]) == 256 / 64 - 1;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (gn_last) {
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
+      const int base = sbk * 256 + 16 * L, d0 = (16 * L) & 127;
+      float v[16];
+      float ss = 0.0f;
+      __global volatile const float* op = (__global volatile const float*)o + base;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) {
+        v[i] = op[i];
+        ss += v[i] * v[i];
+      }
+      if (li < 16) gn_t[0][L] = ss;
+      barrier(CLK_LOCAL_MEM_FENCE);
+      ss = gn_t[0][L] + gn_t[0][L ^ 1];
+      if (li < 16) gn_t[1][L] = ss;
+      barrier(CLK_LOCAL_MEM_FENCE);
+      ss = gn_t[1][L] + gn_t[1][L ^ 2];
+      if (li < 16) gn_t[2][L] = ss;
+      barrier(CLK_LOCAL_MEM_FENCE);
+      ss = gn_t[2][L] + gn_t[2][L ^ 4];
+      const float r = rsqrt(ss / 128.0f + geps);
+      const float16 wa = vload16(0, gw + d0), za = vload16(0, gz + base);
+      const float wv[16] = {wa.s0, wa.s1, wa.s2, wa.s3, wa.s4, wa.s5, wa.s6, wa.s7, wa.s8, wa.s9, wa.sa, wa.sb, wa.sc, wa.sd, wa.se, wa.sf};
+      const float zv[16] = {za.s0, za.s1, za.s2, za.s3, za.s4, za.s5, za.s6, za.s7, za.s8, za.s9, za.sa, za.sb, za.sc, za.sd, za.se, za.sf};
+#pragma unroll
+      for (int i = 0; i < 16; ++i) v[i] = v[i] * r * wv[i] * GNE_GATE(zv[i]);
+      // (quant_store16 for lane L, row 0)
+      float amax = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+      if (li < 16) gn_t[0][L] = amax;
+      barrier(CLK_LOCAL_MEM_FENCE);
+      if (act32) {
+        amax = fmax(amax, gn_t[0][L ^ 1]);
+      } else {
+        amax = gn_t[0][0];
+        for (int l = 1; l < 16; ++l) amax = fmax(amax, gn_t[0][l]);
+      }
+      // (the residual in the same loop as the int8 values, as quant_store16)
+#ifdef Q2_AQ
+      float res[16];  // (two passes: what the int8 values miss)
+      float rmax = 0.0f;
+#endif
+      if (li < 16) {
+        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+        int sum = 0;
+        uint pk[4] = {0, 0, 0, 0};
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+          const int q = convert_int_rte(v[i] * inv);
+          sum += q;
+          pk[i / 4] |= (uint)(q & 0xFF) << (8 * (i % 4));
+#ifdef Q2_AQ
+          // (an fma: what -cl-mad-enable made of quant_store16's v - q * s inside gated_norm_quant on the 125H's
+          //  driver, 32.0.101.9175; the same line written as quant_store16 compiled otherwise here. Another driver may
+          //  contract it otherwise: the precise mode's check, ARC_GDN_NORM_EPI on against off, bit for bit)
+          res[i] = fma(-(float)q, amax / 127.0f, v[i]);
+#endif
+        }
+        vstore4((uint4)(pk[0], pk[1], pk[2], pk[3]), 0, (__global uint*)(aq + (size_t)sbk * 256 + 16 * L));
+#ifdef H8F  // (quant_store16's f32 copy for H8, H8F bytes further on)
+        vstore16((float16)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]),
+                 0, (__global float*)(aq + H8F) + (size_t)sbk * 256 + 16 * L);
+#endif
+        absum[((size_t)sbk * 16 + L) * gM] = (ushort)(short)sum;
+        if (act32) {
+          if ((L & 1) == 0) asc[((size_t)sbk * 8 + L / 2) * gM] = amax / 127.0f;
+        } else if (L == 0) {
+          asc[(size_t)sbk * gM] = amax / 127.0f;
+        }
+#ifdef Q2_AQ
+#pragma unroll
+        for (int i = 0; i < 16; ++i) rmax = fmax(rmax, fabs(res[i]));
+        gn_t[1][L] = rmax;
+#endif
+        if (li == 0) gcnt[sbk] = 0;
+      }
+#ifdef Q2_AQ
+      // the residual rounded the same way, Q2_AQ bytes / Q2_SC floats / Q2_AB shorts further on (its maxima as above)
+      barrier(CLK_LOCAL_MEM_FENCE);
+      if (li < 16) {
+        if (act32) {
+          rmax = fmax(rmax, gn_t[1][L ^ 1]);
+        } else {
+          rmax = gn_t[1][0];
+          for (int l = 1; l < 16; ++l) rmax = fmax(rmax, gn_t[1][l]);
+        }
+        const float rinv = rmax > 0.0f ? 127.0f / rmax : 0.0f;
+        int rsum = 0;
+        uint rk[4] = {0, 0, 0, 0};
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+          const int q = convert_int_rte(res[i] * rinv);
+          rsum += q;
+          rk[i / 4] |= (uint)(q & 0xFF) << (8 * (i % 4));
+        }
+        vstore4((uint4)(rk[0], rk[1], rk[2], rk[3]), 0, (__global uint*)(aq + Q2_AQ + (size_t)sbk * 256 + 16 * L));
+        absum[Q2_AB + ((size_t)sbk * 16 + L) * gM] = (ushort)(short)rsum;
+        if (act32) {
+          if ((L & 1) == 0) asc[Q2_SC + ((size_t)sbk * 8 + L / 2) * gM] = rmax / 127.0f;
+        } else if (L == 0) {
+          asc[Q2_SC + (size_t)sbk * gM] = rmax / 127.0f;
+        }
+      }
+#endif
+    }
+  }
 #endif
 }
 #undef GW

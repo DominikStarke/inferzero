@@ -36,7 +36,7 @@
 #      attn_fx's grf=256, pfd 2 / 3, qre=1, nt=32,nh=1; Qwen4's precise mode attn_fa's gq, its fast mode hs / tpw;
 #      Meteor Lake and the 140T none. Each candidate's logits once at 4K, then 16K A B B A (the prompt, --n 16
 #      --prof); 32K A B B A only for those whose both 16K pairs beat the drift. Per model the attention kernels' share
-#      of the prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A
+#      of the prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A
 #      context that does not fit (runz --must-fit) is skipped with a line. --model alone: only the dense part;
 #      --moe-model alone: only the MoE part. It prints the expected time once the models are probed;
 #   then for G / P / M:
@@ -215,7 +215,7 @@ UNSET=()
 for item in "${GEN[@]}" "${PP[@]}" "${MOE[@]}"; do n="${item%%|*}"; [[ "$n" == ARC_* ]] && UNSET+=(-u "$n"); done
 UNSET+=(-u ARC_GEMM_XW_TM -u ARC_GEMM_XW_NC -u ARC_BENCH_RUNS -u ARC_GEMM_XW_BIG -u ARC_GEMM_XW_EPI2 -u ARC_GEMM_XW_DB
         -u ARC_GEMM_XW_SLM_TILE -u ARC_GEMM_XW_SLM_WG -u ARC_GEMM_XW_SLM_CPS -u ARC_GEMM_XW_PTR -u ARC_GEMM_XW_WGX -u ARC_GEMM_XW_LOCK -u ARC_GEMM_XW_2D -u ARC_GEMM_XW_C_RND
-        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI)
+        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI -u ARC_GDN_NORM_EPI)
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
 
 # progress on stderr (the results on stdout stay clean to paste): the phase, its step of the steps planned, the time so
@@ -605,7 +605,7 @@ kit_hash() {  # model sset
   if [ -f "$hf" ]; then progress "(saved) the logits of $2"; progress_done; s="$(cat "$hf")"; KH="${s%%|*}"; KH_NOTE="${s#*|}"; return; fi
   rm -f "$TMP/kl.bin"; attn_ids 4096
   run "$1" "$2" --tokens-file "$AI" --n 8 --dump-logits "$TMP/kl.bin" --must-fit
-  KH_NOTE="$(grep -aoE '(ARC_ATTN_PLAN=[^:]*|ARC_GDN_CONV_EPI): .*' "$OUT" | head -n 1 | sed -E 's/^(ARC_ATTN_PLAN=[^:]*|ARC_GDN_CONV_EPI): //')"
+  KH_NOTE="$(grep -aoE '(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI): .*' "$OUT" | head -n 1 | sed -E 's/^(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI): //')"
   if grep -aq 'inferzero: does not fit' "$OUT"; then KH=nofit
   else KH="$(sha256sum "$TMP/kl.bin" 2> /dev/null | cut -c1-16)"; [ -n "$KH" ] || KH=failed; fi
   [ "$KH" != failed ] && printf '%s|%s' "$KH" "$KH_NOTE" > "$hf"
@@ -703,11 +703,11 @@ kit_model() {  # index kind
   echo
   echo "share: ${E_LABEL[$i]}: the attention kernels at 16K $(kit_share "$defs16"), at 32K $(kit_share "$defs32") of the profiled prompt pass (the defaults' runs)"
 }
-# ARC_GDN_CONV_EPI=1 against the defaults: tg128 after a 4K prompt, A B B A, and the 4K logits
-kit_gdn() {  # index
-  local i=$1 m="${E_M[$1]}" sd se lg a1 b1 b2 a2 note
-  echo; echo "=== A, the attention kit: ARC_GDN_CONV_EPI=1, ${E_LABEL[$i]}"
-  sd="${E_BASE[$i]:+${E_BASE[$i]} }ARC_BENCH_RUNS=1"; se="$sd ARC_GDN_CONV_EPI=1"
+# ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 against the defaults: tg128 after a 4K prompt, A B B A, and the 4K logits
+kit_gdn() {  # index [switch]
+  local i=$1 m="${E_M[$1]}" sw="${2:-ARC_GDN_CONV_EPI}" sd se lg a1 b1 b2 a2 note
+  echo; echo "=== A, the attention kit: $sw=1, ${E_LABEL[$i]}"
+  sd="${E_BASE[$i]:+${E_BASE[$i]} }ARC_BENCH_RUNS=1"; se="$sd $sw=1"
   kit_hash "$m" "$se"; note="$KH_NOTE"
   if [ "$KH" = "${E_H0[$i]}" ]; then lg=same; elif [ "$KH" = failed ] || [ "$KH" = nofit ]; then lg="$KH"; else lg="differs (it should be bit-identical: a bug to report)"; fi
   run "$m" "$sd" --bench-pp 4096 --n 128 --must-fit
@@ -715,10 +715,10 @@ kit_gdn() {  # index
   a1="$(tg_of)"; run "$m" "$se" --bench-pp 4096 --n 128 --must-fit; b1="$(tg_of)"
   run "$m" "$se" --bench-pp 4096 --n 128 --must-fit; b2="$(tg_of)"; run "$m" "$sd" --bench-pp 4096 --n 128 --must-fit; a2="$(tg_of)"
   printf '%-34s %8s %8s %8s %8s %9s %7s %4s  %s\n' "tg128 after 4K (tok/s)" A B B A "B vs A" drift wins "logits at 4K"
-  LC_ALL=C awk -v a1="${a1:-0}" -v b1="${b1:-0}" -v b2="${b2:-0}" -v a2="${a2:-0}" -v lg="$lg" 'BEGIN {
+  LC_ALL=C awk -v a1="${a1:-0}" -v b1="${b1:-0}" -v b2="${b2:-0}" -v a2="${a2:-0}" -v lg="$lg" -v sw="$sw" 'BEGIN {
     dr = a1 > 0 ? a2 / a1 - 1 : 0; if (dr < 0) dr = -dr; bar = 1 + (dr > 0.005 ? dr : 0.005)
     w = a1 > 0 && a2 > 0 && b1 > a1 * bar && b2 > a2 * bar; pa = (a1 + a2) / 2; pb = (b1 + b2) / 2
-    printf "%-34s %8.2f %8.2f %8.2f %8.2f %9s %7s %4s  %s\n", "ARC_GDN_CONV_EPI=1", a1, b1, b2, a2,
+    printf "%-34s %8.2f %8.2f %8.2f %8.2f %9s %7s %4s  %s\n", sw "=1", a1, b1, b2, a2,
       (pa > 0 ? sprintf("%+.1f %%", (pb / pa - 1) * 100) : ""), sprintf("%.1f %%", 100 * dr), (w ? "yes" : "no"), lg }'
   [ -n "$note" ] && echo "note: $note"
   return 0
@@ -744,13 +744,13 @@ attn_kit() {  # kind
         echo "${E_ROUTE[$i]:--} ${#cs[@]} ${E_EST[$i]} 0"; done
       for j in "${gd[@]}"; do echo "gdn 0 ${E_EST[$j]} 1"; done; } |
     LC_ALL=C awk '{ L = $3; t4 = $4; w = L + t4 / 8; r16 = L + 9 * t4; r32 = L + 20 * t4
-      if ($6 == 1) { tot += 2 * w + L + t4 + 4 * (L + t4 + $5); next }
+      if ($6 == 1) { tot += 2 * (2 * w + L + t4 + 4 * (L + t4 + $5)); next }
       if ($1 == "-") next
       tot += $2 * (w + L + t4 + 4 * r16); if (!$2) tot += 2 * r16; tot += 2 * r32; if (4 * r32 > p) p = 4 * r32; nc += $2 }
       END { printf "%d %d %d", tot, p, nc }')"
   echo "expected time: ~$(fmt_t "$tot") ($nc candidates in $E_N model / mode parts$([ "$nc" -gt 0 ] && echo ", plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"))"
   for ((i = 0; i < E_N; i++)); do kit_model "$i" "$1"; done
-  for j in "${gd[@]}"; do kit_gdn "$j"; done
+  for j in "${gd[@]}"; do kit_gdn "$j" ARC_GDN_CONV_EPI; kit_gdn "$j" ARC_GDN_NORM_EPI; done
 }
 attn_avg() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " ")
   printf "%.1f %.1f %.2f", (x[1] + y[1]) / 2, (x[2] + y[2]) / 2, (x[3] + y[3]) / 2 }'; }

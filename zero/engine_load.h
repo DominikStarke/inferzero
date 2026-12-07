@@ -52,6 +52,7 @@
     const std::string gpf = (gdn_pf > 1 ? " -DGDN_PF=" + std::to_string(gdn_pf) : std::string()) +
                             (gdn_l1 > 1 ? " -DGDN_L1PF=" + std::to_string(gdn_l1) : std::string()) +
                             (gdn_f2 && gdn_pf <= 1 ? " -DGDN_FUSE2" : "");
+    gdn_recur_defs_ = big + gpf;  // (ARC_GDN_NORM_EPI's form adds to these, engine_qwen.h)
     k_gdn_recur_ = kernel("ops", big + gpf, "gdn_recur");
     k_gdn_recur_g_ = kernel("ops", big + gpf + " -DFUSE_GATES", "gdn_recur");
     auto att = [&](int tpw) {

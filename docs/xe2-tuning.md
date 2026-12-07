@@ -106,6 +106,7 @@ All the switches (environment variables; each is read once per process):
 | `ARC_H8_SB`, `ARC_H8_INT`, `ARC_H8_D`, `ARC_H8_HB=N`, `ARC_H8_DEC_PRIV=1`, `ARC_H8_DEC_R=n` | off / off / off / 1024 / off / 4 | tests of H8: one scale per 256 values, the rotation from int8, random signs, the largest rotation block, `h8r_decode` loading each superblock into a lane's registers (as before 2026-11-14) instead of local memory, rotation blocks per work-group (1 / 2 / 4 / 8) | 8 |
 | `ARC_GEMV_GU=1` | off | one token: the FFN's gate and up GEMVs in one launch of 2F rows instead of two of F (QUEUE 33.5, 2026-11-11), each row as in its own launch; bit-identical. The laptop: no faster (27B ~3 % slower); `decode_try.ps1` row `GEMV_GU=1` | 7 |
 | `ARC_GDN_CONV_EPI=1` | off (2026-12-05) | one token: a DeltaNet layer's short conv and its history update run in the qkv GEMV's last step instead of the separate `gdn_conv` (one launch a layer fewer); not with the two-pass activations (Qwen4 / Flash Next precise), splits, drafts or batches; bit-identical. The laptop: not faster (the 35B-A3B 1.5-3 % slower, `gemm_qkvz` 73.0 -> 64.6 GB/s); B-series to measure | 2 |
+| `ARC_GDN_NORM_EPI=1` | off (2026-12-07) | one token: a DeltaNet layer's gated norm and int8 quantization (`gated_norm_quant`) run at the end of `gdn_recur` instead of a launch of their own: the last of a superblock's 4 work-groups to finish does them (one launch a layer fewer); any model with DeltaNet, Qwen4's precise mode included; not on splits, drafts, batches or H8's rows; bit-identical. The laptop: flat (launches a token 27B 837 -> 789, 35B-A3B 632 -> 602, Qwen4 892 -> 862); B-series to measure | 2 |
 | `ARC_X16_TM` / `_GRF` / `_CG` | 32 / 256 / 1 | its tiles and register file | 6 |
 | `ARC_GEMV_GRF=256` | 128 | the single-token GEMV's register file | 2 |
 | `ARC_GV_IQ3S=1` | off | single-token IQ3_S weights through `gemv_v` (straight into registers) instead of `gemv`'s local window; bit-identical; the 125H 6 % slower (27B step 210 -> 223 ms), a B60 to measure (2026-11-08) **A B60 (manoreken2, 2026-11-14): generation 23.0 -> 16.3 tok/s, slower: stays off.** | 2 |
@@ -282,7 +283,7 @@ The steps:
 4. Per model, the attention kernels' share of the profiled prompt pass at 16K and 32K, from the defaults' runs (two
    default runs where no candidate runs there).
 5. Per DeltaNet model, `ARC_GDN_CONV_EPI=1` as defaults, it, it, defaults: tg128 after a 4K prompt, and its 4K logits,
-   which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`.
+   which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`. Then `ARC_GDN_NORM_EPI=1` the same way.
 
 Every run has `--must-fit`. A context that does not fit the GPU is skipped with a line, and the kit goes on. It prints
 the expected time once the models are probed, and goes on where it stopped when run again. The estimate comes from
