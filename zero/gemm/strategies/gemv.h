@@ -80,12 +80,15 @@ std::string gv_words_def(const GpuWeight& w) const {
 // entries of two words, built with the codebook) instead of making them with multiplies; the same masks, so
 // bit-identical. ocloc 26.24, hot loops: bmg-g31 IQ3_XXS 178 -> 134 instructions at 1 row, 602 -> 424 at 4, IQ2_XXS
 // 559 -> 379, IQ3_S 189 -> 170; dg2-g10 and mtl IQ3_XXS 179 -> 146, IQ3_S 221 -> 179. Costs 1-2 KB more local memory
-// a work-group. gemv (the window path) has no such form: not passed there
+// a work-group. Also gemv (the window path) for plain IQ3_S (2026-12-07: decode32's IQ3_S signs from a 256 x 2 table,
+// decode.cl IQ3S_SIGNS; bmg-g31 -DGEMV_DB 240 -> 207 at 1 row, 860 -> 725 at 4, dg2-g10 220 / 788 -> 196 / 669); not
+// tiled IQ3_S (ARC_IQ3S_TILE), whose decode keeps its multiplies
 std::string gv_mask_def(const GpuWeight& w, bool vk) const {
   static const bool on = getenv("ARC_GV_SGNMASK") && atoi(getenv("ARC_GV_SGNMASK")) != 0;
   const bool t = w.type == GGML_IQ2_XXS || w.type == GGML_IQ2_XS || w.type == GGML_IQ2_S || w.type == GGML_IQ3_XXS ||
                  w.type == GGML_IQ3_S;
-  return on && vk && t ? " -DSGN_MASKS" : "";
+  const bool window = !vk && w.type == GGML_IQ3_S && !w.iq3t;
+  return on && ((vk && t) || window) ? " -DSGN_MASKS" : "";
 }
 // ARC_GEMV_WAVE (2026-11-15): the single-token GEMV's rows per sub-group (gemv and gemv_v) by the GPU's thread
 // count T (EUs x threads per EU: a Pro B70 2,048, a B60 1,280) instead of by type: a matrix of T < N <= 4T rows takes

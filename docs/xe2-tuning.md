@@ -1518,6 +1518,23 @@ the B70 is bound by issue, `ARC_GV_SGNMASK=1 ARC_GV_IQ3S=1` is the form to measu
 B-series cards before (the reads), which the calibration on #122 and `bench\gemv_probe.ps1`'s `masks_v` row show.
 On the A770 the IQ3_XXS gemv_v at 4 rows drops 27 %.
 
+**The same masks in `gemv`, the window path (2026-12-07, under the same switch).** Plain IQ3_S's default form,
+`gemv` with its local window, decodes through decode32, whose IQ3_S branches now take the masks from a 256 x 2
+table (`IQ3S_SIGNS`, staged as `MASK3_STAGE` beside the codebook: 2 KB more a work-group) when the build has
+`-DSGN_MASKS`. Tiled IQ3_S (`ARC_IQ3S_TILE`) keeps its multiplies. Hot loops, ocloc 26.24, spills 0:
+
+| Form, rows a sub-group | bmg-g31 | ptl-h | dg2-g10 | mtl |
+|---|---|---|---|---|
+| gemv IQ3_S `-DGEMV_DB` (the B-series' form), 1 / 4 | 240 / 860 -> **207 / 725** | 238 / 856 -> 202 / 704 | 220 / 788 -> 196 / 669 | 217 / 784 -> 195 / 673 |
+| the same with `-DGV_WORDS`, 1 / 4 | 214 / 750 -> 198 / 689 | 213 / 750 -> 198 / 683 | | |
+| gemv IQ3_S (the iGPUs' / A770's form), 1 / 2 / 4 | 227 / 423 / 810 -> 189 / 344 / 676 | 228 / 425 / 816 -> 188 / 353 / 673 | 208 / 385 / 752 -> 188 / 339 / 639 | 210 / 385 / 745 -> 187 / 337 / 645 |
+| gemv IQ3_S `-DGEMV_DB -DGU2`, 2 | 448 -> 383 | 447 -> 372 | 448 -> 390 | 448 -> 395 |
+
+(ptl-h and mtl from the prototype, within a few instructions of the branch's code.) On the B70 that is the default
+IQ3_S GEMV at 1.07 -> 0.92 instructions a byte at 1 row and 0.96 -> 0.81 at 4 rows (0.88 / 0.77 with `ARC_GV_WORDS=1`
+as well), so `ARC_GV_SGNMASK=1` alone now moves every IQ3 matrix of the 27B: the gates (IQ3_XXS, `gemv_v`) and up /
+down / qkv (IQ3_S, `gemv`).
+
 ## 17. H8 in two passes for exact work (`ARC_H8_Q2=1`, 2026-11-21)
 
 H8's int8 rounding of the rotated activations doubles the KL against f32 on every GPU where it runs (the laptop's 27B,
@@ -1640,7 +1657,7 @@ user's log could not show whether it ran).
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |
 | `ARC_GV_SGNPOP=1` | the GEMVs' sign table computed, not read (IQ2_XXS / IQ2_XS / IQ3_XXS); bit-identical |
 | `ARC_GV_WORDS=1` | plain IQ3_S's one-token `gemv` decodes its superblock from the window as 32-bit words, not bytes (16-lane GPUs only: B-series, Lunar / Panther Lake; 16c); bit-identical |
-| `ARC_GV_SGNMASK=1` | `gemv_v` / `gemv_mt_v` of IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S take their sign masks from a local table, not multiplies (every GPU; 15-35 % shorter loops, 16c); bit-identical |
+| `ARC_GV_SGNMASK=1` | `gemv_v` / `gemv_mt_v` of IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S, and `gemv` of plain IQ3_S, take their sign masks from a local table, not multiplies (every GPU; 10-35 % shorter loops, 16c); bit-identical |
 | `ARC_GPU_MEM_GB=N` | the fit checks (`--ctx auto`, the `--ctx` check, the expert cache's share) count at most N GiB, as on a smaller card. On an integrated GPU they count at most the RAM less max(4 GiB, 1/8 of it) in any case (since 2026-12-04, #127). On Linux they also count at most the RAM available at load less max(2 GiB, 1/16 of the RAM), read once per load, in steps of 0.5 GiB (`src/igpu_share.h`). A line at load says so when either binds. N lowers that further, never raises it |
 | `ARC_LOG_ROLL_KB=n` | the server log's roll within a run at n KB instead of 256 MB (a test, [logging.md](logging.md)) |
 | `ARC_TIGHT_SMALL=0` | a small spill to RAM kept as weights in RAM, not traded for 512-token chunks (the tight plan, 2026-11-23) |

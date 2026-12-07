@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-07, `ARC_GV_SGNMASK=1` extended to `gemv`, the window path, for plain IQ3_S** (opt-in; decode32's two IQ3_S
+  branches apply signs through `IQ3S_SIGNS`: with `-DSGN_MASKS` the masks from a 256 x 2 table every decode32 kernel
+  stages (`MASK3_STAGE`, 2 KB a work-group), without it `apply_signs4` as before; `gv_mask_def` passes it for plain
+  IQ3_S on `gemv` / `gemv -DGU2`, never with `ARC_IQ3S_TILE`).
+  - Hot loop, instructions, ocloc 26.24, spills 0 (`docs/xe2-tuning.md` 16c): bmg-g31 `-DGEMV_DB` 1 / 4 rows 240 / 860
+    -> 207 / 725 (1.07 / 0.96 -> 0.92 / 0.81 instructions a byte), with `-DGV_WORDS` 214 / 750 -> 198 / 689, gate + up
+    448 -> 383; dg2-g10 `-DGEMV_DB` 220 / 788 -> 196 / 669, plain 208 / 385 / 752 -> 188 / 339 / 639; ptl-h and mtl
+    alike (prototype). The other decode32 kernels (decode_w8_sb / _vb / _sl, gemv_mt) build with the table too.
+  - Accuracy: **bit-identical**: `bench/gemv_bench` `GB_CMP` on the 27B's 25 IQ3_S `ffn_up` matrices, masks on vs
+    off: 16 lanes 1 row `-DGEMV_DB`, 4 rows with `-DGV_WORDS`, 8 lanes 4 rows, identical; `--dump-logits` on the
+    golden prompt, the branch's runz off and on: 27B 5C199FD26C0DEF20 (8 lanes, `ARC_NO_SG8=1`, and with
+    `ARC_GV_WORDS=1`), 27B `--mtp` 7124CD2145DB132D, 35B-A3B EF37993715CC7D39, Qwen4 precise A509AFA87F48CDF2, fast
+    4FC8EF7D8258DBA3, each equal, and each "off" equal to main's (the default code is the same).
+  - Speed: not measured (opt-in; the laptop measured `gemv_v`'s masks ~2 % slower, the entry below). The B70 / A770
+    owners' `bench/gemv_probe` `masks` row now covers the up / down columns.
+
 - **2026-12-07, `ARC_GV_SGNMASK=1`, opt-in: the codebook types' sign masks from a local table in `gemv_v` /
   `gemv_mt_v`** (the 99 % row's B70 / A770 tg step; `gv_mask_def` in `zero/gemm/strategies/gemv.h` passes
   `decode.cl`'s `-DSGN_MASKS`, a form written 2026-10-16 that no plan took, for IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS /
