@@ -576,8 +576,11 @@
       }
       xmx = 0;
     }
-    // (the layouts with mins at their former tokens a step on the 64-byte-register kinds: gemm::GpuDefaults::w8min_tp_keep)
-    const bool tp_keep = (qtype == 102 || qtype == 103) && gemm_defaults().w8min_tp_keep;
+    // (the layouts with mins at their former tokens a step on the 64-byte-register kinds: gemm::GpuDefaults::w8min_tp_keep.
+    //  Only with 256 registers, where those forms were checked: at 128, the discrete cards' default (gemm_grf128),
+    //  103, 102 -DACT32 and 103 -DACT32 spilled with it, ocloc 26.40 bmg-g21 / bmg-g31 / lnl-m 29-73 scratch messages
+    //  (MaineTim's B60, #121: 1,024 / 1,920 / 2,176 bytes a thread), and 0 without it; 2026-12-08)
+    const bool tp_keep = (qtype == 102 || qtype == 103) && gemm_defaults().w8min_tp_keep && !grf.empty();
     return kernel("gemm", grf + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
                               (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +

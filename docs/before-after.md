@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the W8 tile's layouts with mins keep their former tokens a step only at 256 registers: the B-series'
+  spill gone, bit for bit** (`zero/engine_setup.h` `gemm_kernel`):
+  - Before: 2026-12-07 gave the kinds with 64-byte registers `-DW8M_TP_KEEP` (TP 16 / 8 for QTYPE 102 / 103), checked
+    at 256 registers. The discrete cards build the prompt GEMM at 128 (`gemm_grf128`), where it spilled. MaineTim's
+    B60 (#121, driver 26.40): "kernel gemm spills 1024 / 1920 / 2176 bytes per thread" for 103, 102 `-DACT32` and
+    103 `-DACT32`.
+  - Now: `-DW8M_TP_KEEP` only with 256 registers. At 128 those forms take the smaller TP, as the 32-byte-register
+    kinds do.
+  - Scratch messages at 128, ocloc 26.40, with → without it:
+    - bmg-g21, bmg-g31, lnl-m: 103 29 → 0, 102 `-DACT32` 73 → 0, 103 `-DACT32` 52 → 0;
+    - ptl-h: 103 27 → 0;
+    - 102 0 either way.
+    - The XMX forms (`-DXMX -DTP=8`) set TP themselves and are unchanged. Their 128-register spills (#121) are a
+      separate question: `ARC_GEMM_GRF=256` removes them, but 128 was measured faster on a B60 (2026-11-02).
+  - Accuracy: **bit-identical** by construction: each token's sums keep their terms and order at any TP (gemm.cl, as on
+    2026-12-07). Not run here: the laptop's Xe-LPG takes neither form, so its logits are unchanged by this. The B60 to
+    confirm.
+  - Speed: the B-series to measure (the Q4_K / Q5_K prompt chunks of the dense GEMMs).
+  - Memory: none.
+
 - **2026-12-08, `ARC_HC_CFUSE` on by default on every GPU kind (Qwen4 / Flash Next, one token), bit for bit**
   (`zero/engine_flashnext.h` `hc_cfuse_on`):
   - Before: opt-in (2026-12-07, the row below). Now on by default, with `ARC_HC_FLAT`, which it implies;

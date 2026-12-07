@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: register spills in the prompt GEMM on discrete Arc B-series cards, for Q4_K / Q5_K weights.**
+  - A B60 printed "kernel gemm spills 1024 / 1920 / 2176 bytes per thread" (#121).
+  - Those forms now process fewer tokens a step at the 128 registers these cards use, as the iGPUs already do.
+  - Same output bit for bit.
+
 - **Qwen4 / Flash Next generation a little faster on every GPU: `ARC_HC_CFUSE` is now on by default.**
   - The combine after each attention block runs inside the next mixer, one launch fewer a layer.
   - A B60: 52.54 -> 53.21 tok/s (+1.3 %); the laptop: +5 %. Same output bit for bit.
