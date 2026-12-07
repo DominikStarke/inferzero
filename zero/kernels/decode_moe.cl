@@ -73,7 +73,7 @@ inline int moe_dot(uint8 a8, const uint* w, int sc0, int sc1) {
   hi += dot_4x8packed_ss_int(a8.s5, w[5]);
   hi += dot_4x8packed_ss_int(a8.s6, w[6]);
   hi += dot_4x8packed_ss_int(a8.s7, w[7]);
-  return sc0 * lo + sc1 * hi;
+  return IMUL16(sc0) * lo + IMUL16(sc1) * hi;
 }
 // d * (scaled dot) - dmin * (mins x activation sums): the lane's block term before the activation scale
 inline float moe_term(uint8 a8, const uint* w, float d, float dmin, int sc0, int sc1, int mn0, int mn1) {

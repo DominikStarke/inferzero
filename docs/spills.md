@@ -81,7 +81,14 @@ lines, 50 kernel and GPU pairs. What it shows:
   `gemv -DQT=13 -DGROWS=4 -DQ2F` (Q5_K one-token GEMV, two-pass) 352 bytes: not new either, main's `decode.cl` gives 43
   scratch messages for it on mtl-h with the driver's compiler, 0 without `-DQ2F`. docs/before-after.md's 2026-11-26
   `ARC_GV_K4=1` entry names the same Q5_K two-pass spill for `gemv_v` (7 scratch messages), which is why two-pass
-  models stayed on `gemv`; `gemv` spills in that form as well.
+  models stayed on `gemv`; `gemv` spills in that form as well. **Fixed 2026-12-07** (phase2/q2f-spill): the fused
+  two-pass `gemv` / `gemv_v` at 4 or more rows a sub-group takes 256 registers on 8-lane GPUs; the laptop's scan
+  shows 0 for it, and Qwen4's rows are in `tests/spill_budget.txt` (the `-DQTYPE=103` GEMM above still spills).
+- **The two-pass `gemv_mt_v` on the B-series (to measure, 2026-12-07):** the fused form (`-DQ2F`, MTP verification in
+  Qwen4's precise mode and Gemma 4) is built with 128 registers on 16-lane cards. ocloc 26.24 bmg-g31 at rows x slots
+  >= 32: 4 rows and 4 tokens (TB 8) 14-50 scratch messages a thread, 2 rows and 8 tokens 21-55 (IQ3_S, IQ3_XXS, IQ4_XS,
+  Q6_K); 16 or fewer none; with 256 none. Kept at 128: a B60 measured 128 faster for MTP, and 256 halves the threads
+  an EU. A B60 / B70 MTP A B with `ARC_GEMV_MT_GRF=256` decides. 8-lane GPUs and iGPUs build it with 256 already.
 
 ## The rule
 
