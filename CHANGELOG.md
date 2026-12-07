@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **MoE prompts faster on the A770 / A-series and on Core Ultra iGPUs without XMX (Meteor Lake, Arrow Lake-S / U):
+  `ARC_MOE_RG_KQ` is now on by default there.**
+  - Layers whose experts include Q4_K / Q5_K matrices (Unsloth's UD files, such as Qwen4 35B-A3B UD-IQ4_XS) now take
+    the faster expert kernel there.
+  - Qwen4 35B-A3B UD-IQ4_XS, precise mode, 4K prompt: an A770 592.8 -> 771.7 tok/s (+29.5 %, #125); the laptop
+    (Core Ultra 5 125H) 160 -> 197 tok/s (+23 %).
+  - Not bit for bit: KL 0.0044 prose / 0.0013 code against f32, within the limit. `ARC_MOE_RG_KQ=0` gives the old
+    output; `=1` turns it on for other GPUs.
+- The start no longer prints the f32 mixer line when `ARC_HC_W8=1` is taken.
+
 - **Qwen4 / Flash Next precise mode: the mixers of a prompt chunk as int8 GEMMs, opt-in: `ARC_HC_W8=1`.**
   - Precise mode ran the mixers (`hc_down` / `hc_up`, 160 GEMMs a 4K prompt) with f32 FMAs: 14 % of a 4K prompt's
     time on the laptop. With the switch they run as int8 dot products on the exact int8 rows the model already keeps,

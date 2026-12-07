@@ -151,7 +151,7 @@
     }();
     const int f32_mode = hc_bf16() ? 1 : env_mode;
     static bool hc_logged = false;
-    if (!hc_logged) {
+    if (!hc_logged && !w8) {  // (ARC_HC_W8 taken: its own line below)
       hc_logged = true;
       static const char* names[] = {"int8", "f32 down + up", "f32 down", "f32 up", "two-pass int8 up"};
       zlog::eprintf("HC mixers of prompt chunks: %s (ARC_HC_F32=%d)\n", f32_mode >= 0 && f32_mode <= 4 ? names[f32_mode] : "int8", f32_mode);

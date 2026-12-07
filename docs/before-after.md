@@ -158,6 +158,25 @@ That property is what every speed change is held to:
   - Not measured on discrete cards: the A770's Q4_K / Q5_K forms spilled too; the B-series' did not, and theirs
     change only in the register file asked for.
 
+- **2026-12-08, `ARC_MOE_RG_KQ` on by default for Xe-LPG and Alchemist** (`zero/gemm/kind_defaults.h`
+  `KindEntry::moe_rg_kq`, `zero/gemm/strategies/expert.h` `moe_rg_kq_on`):
+  - Before: Q4_K / Q5_K experts through moe_rg only with `ARC_MOE_RG_KQ=1` (opt-in, the entry below).
+  - After: the default where the kind's entry says so, Xe-LPG (Meteor Lake, Arrow Lake-S / U) and Alchemist; `=0`
+    off there, `=1` on everywhere. The other kinds unchanged until their owners measure it.
+  - Speed, Qwen4 35B-A3B UD-IQ4_XS precise, pp4096:
+    - an A770 16 GB (#125, waskadegamo-cpu, 2026-12-07, release 2026.12.07.19, Windows driver 32.0.101.9175), runs 1 /
+      2: 592.8 / 592.9 off, 771.7 / 763.4 on (+29.5 %). One pair, not A B B A; an A B B A in both modes is asked, and
+      if it disagrees the default goes back off;
+    - the laptop's 125H: +23 % (A B B A, the entry below).
+  - Accuracy: the opt-in's KL (the entry below): precise 0.00440 prose / 0.00126 code against f32, the same top
+    token 98.5 % / 100 %.
+  - Goldens follow the defaults (the Researcher, 2026-12-08). `--dump-logits` on the golden prompt (`--chunk 512
+    --n 16`), the laptop: precise A509AFA87F48CDF2 -> **9B99C79E1BE920F6**, fast 4FC8EF7D8258DBA3 ->
+    **5AE479342CDF24CF**, `--mtp` CCF812E58282EC91 -> **E096BC6D27E9B94B**. `ARC_MOE_RG_KQ=0` gives the old three bit for
+    bit.
+  - Memory: none.
+  - Also: with `ARC_HC_W8=1` taken, the start no longer prints the f32 mixer line as well.
+
 - **2026-12-08, Flash Next's mixers of prompt chunks as int8 GEMMs, `ARC_HC_W8=1` (opt-in)**
   (`zero/engine_flashnext.h` `hc_mix`, `zero/kernels/ops_flashnext.cl` `hc_gemm_q8s` / `hc_xn_quant_res`):
   - Before: Qwen4's mixers take f32 in both modes (`hc_bf16()`), so every prompt chunk ran `hc_down` (K = 8,192,

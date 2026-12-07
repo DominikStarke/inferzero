@@ -441,16 +441,18 @@ bool ink_moe_gemm_on() const {
 //  files mix them in (Qwen4 35B-A3B UD-IQ4_XS: the down projection Q4_K), so their layers took no moe_rg: Qwen4's
 //  precise mode ran its prompt through the per-tile kernels, ~450 tok/s on a B60 against 818-1,085 for the files whose
 //  experts moe_rg takes)
-static bool moe_rg_kq_on() {
-  static const bool on = getenv("ARC_MOE_RG_KQ") && atoi(getenv("ARC_MOE_RG_KQ")) != 0;
-  return on;
+// (the default since 2026-12-08 on the kinds whose entry says so, gemm::KindEntry::moe_rg_kq: Xe-LPG and Alchemist;
+//  ARC_MOE_RG_KQ=0 off there, =1 on everywhere)
+bool moe_rg_kq_on() const {
+  static const int env = getenv("ARC_MOE_RG_KQ") ? (atoi(getenv("ARC_MOE_RG_KQ")) != 0 ? 1 : 0) : -1;
+  return env >= 0 ? env == 1 : gemm_defaults().moe_rg_kq;
 }
-static bool moe_rg_type(uint32_t t) {
+bool moe_rg_type(uint32_t t) const {
   return is_per32_type(t) || t == GGML_IQ4_XS || t == GGML_IQ3_S || t == GGML_IQ3_XXS || t == GGML_IQ2_XXS ||
          t == GGML_IQ2_XS || t == GGML_IQ2_S || t == GGML_Q6_K || t == GGML_Q3_K ||
          ((t == GGML_Q4_K || t == GGML_Q5_K) && moe_rg_kq_on());
 }
-static bool moe_rg_layer_ok(const Layer& L) {
+bool moe_rg_layer_ok(const Layer& L) const {
   for (int i = 0; i < 3; ++i)
     if (!moe_rg_type(L.ex_type[i])) return false;
   return true;
