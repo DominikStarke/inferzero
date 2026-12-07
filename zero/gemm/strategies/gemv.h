@@ -397,12 +397,10 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
   m.fused = q2_fuse_ && m.vk && acc <= 1;
   m.rows = gemv_mt_rows_by_threads(w, cur_T_, gr, m.fused);
   m.tb = m.fused ? 2 * cur_T_ : cur_T_;
-  // (the fused form with rows x slots >= 32 always in 256 registers: with 128 on 16-lane GPUs (the B-series' default) it
-  //  spilled, ocloc 26.24 bmg-g31: 4 rows and 4 tokens (TB 8) 14-50 scratch messages a thread, 2 rows and 8 tokens
-  //  21-55, by type (IQ3_S, IQ3_XXS, IQ4_XS, Q6_K); 16 or fewer none. 8-lane GPUs take 256 here already: there 128
-  //  spilled at every fused 4-row form. A register file: bit-identical. ARC_GEMV_MT_GRF=128 keeps 128 (2026-12-07))
-  static const bool mt128 = getenv("ARC_GEMV_MT_GRF") && std::string(getenv("ARC_GEMV_MT_GRF")) == "128";
-  m.grf256 = gemv_mt_grf256() || (m.fused && m.rows * m.tb >= 32 && !mt128);
+  // (the fused form at rows x slots >= 32 spills with the B-series' 128, ocloc 26.24 bmg-g31: 4 rows and 4 tokens 14-50
+  //  scratch messages a thread, 2 rows and 8 tokens 21-55; 16 or fewer none. Kept at 128 until a B60 / B70 MTP A B with
+  //  ARC_GEMV_MT_GRF=256 decides: 128 measured faster for MTP there (2026-12-07, docs/spills.md))
+  m.grf256 = gemv_mt_grf256();
   m.head = &w == &lm_head_;  // (its softcap in the epilogue, head_defs)
 }
 

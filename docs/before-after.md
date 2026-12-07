@@ -80,16 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2026-12-07, the fused two-pass GEMVs in 256 registers where they spilled** (the 99 % row's step 3;
-  `plan_gemv` and `plan_gemv_mt` in `zero/gemm/strategies/gemv.h`). A register file: the same kernels and sums.
+- **2026-12-07, the fused two-pass one-token GEMV in 256 registers on 8-lane GPUs** (the 99 % row's step 3;
+  `plan_gemv` in `zero/gemm/strategies/gemv.h`). A register file: the same kernels and sums.
   - One token (`gemv` / `gemv_v -DQ2F`): 256 on GPUs with 8-lane sub-groups (Alchemist, Xe-LPG) at 4 or more rows a
     sub-group. With 128, ocloc 26.24 (dg2-g10 and mtl alike), scratch messages a thread: gemv Q5_K 36, Q3_K 35, Q6_K
     23, Q2_K 12, Q4_K / Q8_0 6; gemv_v Q5_K / Q6_K 28; with 256 none, and Q5_K's hot loop 716 -> 689 instructions.
     The codebook types and 1-2 rows did not spill (Q5_K at 2 rows: 3 messages, left as it is). 16-lane GPUs'
     registers are twice as wide: no spill there, unchanged.
-  - 2-8 tokens (`gemv_mt_v -DQ2F`): 256 where rows x slots >= 32. The B-series built it with 128 (bmg-g31: 4 rows and 4
-    tokens 14-50 messages, 2 rows and 8 tokens 21-55, IQ3_S / IQ3_XXS / IQ4_XS / Q6_K; 16 or fewer none). 8-lane GPUs
-    and iGPUs took 256 there already.
+  - To measure, not changed: 2-8 tokens (`gemv_mt_v -DQ2F`) on the B-series, which builds it with 128, spill at rows x
+    slots >= 32 (bmg-g31: 4 rows and 4 tokens 14-50 messages, 2 rows and 8 tokens 21-55, IQ3_S / IQ3_XXS / IQ4_XS /
+    Q6_K; 16 or fewer none; with 256 none). 128 stays: a B60 measured it faster for MTP, and 256 halves the threads an
+    EU. A B60 / B70 MTP A B with `ARC_GEMV_MT_GRF=256` decides (docs/spills.md). 8-lane GPUs and iGPUs build it with 256
+    already.
   - Tried first and dropped: reading the residual's int8 values per row instead of once a step (fewer registers held):
     Q5_K's loop 716 -> 805 instructions and still 25 messages.
   - The laptop's driver (32.0.101.9175), `runz --spill-scan` on Qwen4-35B-A3B precise: before, `gemv -DQT=13 -DGROWS=4
