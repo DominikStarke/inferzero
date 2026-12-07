@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **runz and serverz say which kernel folder they read.** At load, a line gives the folder's full path. A warning
+  follows when it is not the `zero\kernels` next to the program (`bin\..\zero\kernels`, as in the packages and the
+  build). A program started from another folder reads that folder's kernels, so a program built in one copy of the
+  source could run another copy's kernels without a word. Nothing else changes.
+
 - **Fixed (Windows, discrete cards): the automatic expert cache no longer pushes the model's own buffers into system
   memory.** The cache was sized from the card's full memory. On a card that also drives the displays, Windows lets a
   program keep less than that on the card, and it quietly placed part of the model in system memory. On a desktop

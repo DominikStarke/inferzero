@@ -1,8 +1,41 @@
 // A part of class Engine (zero/engine.h), included inside the class body at the place it was cut from (the
 // class is the same text), not a header of its own: the kernels the forward passes use (build_kernels) and the Qwen weights (load_weights).
 
+  // the kernel folder this process reads, as an absolute path, once a process; a warning when the program's own
+  // zero\kernels (bin\..\zero\kernels, as in the packages and the build) is another folder: a runz built in one
+  // checkout but started from another runs the other checkout's kernels (2026-12-07)
+  static void note_kernel_dir(const std::string& dir) {
+    namespace fs = std::filesystem;
+    try {
+      std::error_code ec;
+      const fs::path abs = fs::weakly_canonical(fs::absolute(fs::path(dir)), ec);
+      LOG_INF("inferzero: kernels from %s\n", abs.string().c_str());
+      fs::path exe;
+#ifdef _WIN32
+      std::vector<wchar_t> b(32768);
+      const DWORD n = GetModuleFileNameW(nullptr, b.data(), (DWORD)b.size());
+      if (n > 0 && n < b.size()) exe = fs::path(std::wstring(b.data(), n));
+#else
+      exe = fs::read_symlink("/proc/self/exe", ec);
+#endif
+      if (exe.empty()) return;
+      for (const fs::path& own : {exe.parent_path().parent_path() / "zero" / "kernels", exe.parent_path() / "zero" / "kernels"}) {
+        if (!fs::is_directory(own, ec)) continue;
+        if (!fs::equivalent(own, abs, ec))
+          LOG_WRN("inferzero: these kernels are not the ones next to this program (%s): the program and its kernels may "
+                  "come from different checkouts\n", own.string().c_str());
+        return;
+      }
+    } catch (const std::exception&) {  // (a path the narrow string cannot hold: no line)
+    }
+  }
+
   void build_kernels() {
     const std::string dir = opt.kernel_dir;
+    {
+      static std::once_flag once;
+      std::call_once(once, [&] { note_kernel_dir(dir); });
+    }
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);

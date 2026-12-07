@@ -109,10 +109,12 @@ That property is what every speed change is held to:
     448 -> 383; dg2-g10 `-DGEMV_DB` 220 / 788 -> 196 / 669, plain 208 / 385 / 752 -> 188 / 339 / 639; ptl-h and mtl
     alike (prototype). The other decode32 kernels (decode_w8_sb / _vb / _sl, gemv_mt) build with the table too.
   - Accuracy: **bit-identical**: `bench/gemv_bench` `GB_CMP` on the 27B's 25 IQ3_S `ffn_up` matrices, masks on vs
-    off: 16 lanes 1 row `-DGEMV_DB`, 4 rows with `-DGV_WORDS`, 8 lanes 4 rows, identical; `--dump-logits` on the
-    golden prompt, the branch's runz off and on: 27B 5C199FD26C0DEF20 (8 lanes, `ARC_NO_SG8=1`, and with
-    `ARC_GV_WORDS=1`), 27B `--mtp` 7124CD2145DB132D, 35B-A3B EF37993715CC7D39, Qwen4 precise A509AFA87F48CDF2, fast
-    4FC8EF7D8258DBA3, each equal, and each "off" equal to main's (the default code is the same).
+    off: 16 lanes 1 row `-DGEMV_DB`, 4 rows with `-DGV_WORDS`, 8 lanes 4 rows, identical. `--dump-logits` (corrected
+    2026-12-07): the hashes first written here came from a run that started the previous branch's runz (gv-sgnmask),
+    so they did not check this change. The check that does: the 2026.12.07.11 package, each case started from inside
+    its own package folder, 27B on the golden prompt (`--chunk 512 --n 16`): 5C199FD26C0DEF20 with `ARC_GV_SGNMASK=1`,
+    with it and `ARC_NO_SG8=1`, with the IQ3_S path, and with the IQ3_S path plus `ARC_GV_SGNMASK=1`, each equal to
+    the switch off and to the .05 / .06 / .07 packages'.
   - Speed: not measured (opt-in; the laptop measured `gemv_v`'s masks ~2 % slower, the entry below). The B70 / A770
     owners' `bench/gemv_probe` `masks` row now covers the up / down columns.
 
