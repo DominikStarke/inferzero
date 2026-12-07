@@ -168,7 +168,7 @@ ARC_GPU_WAIT_S	the failsafe	no	kind,userdoc	stays: the failsafe
 ARC_GV_IQ3S	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GV_K4	the generation GEMVs and the head	yes	docs	catalog + tuner
 ARC_GV_PROBE	tests	no	kind	stays hidden: test / log / profile
-ARC_GV_SGNMASK	the generation GEMVs and the head	yes	none	opt-in everywhere (bit for bit): the A770 / B70 / B60 to measure, then the default where it wins
+ARC_GV_SGNMASK	the generation GEMVs and the head	yes	kind	opt-in everywhere (bit for bit): the A770 / B70 / B60 to measure, then the default where it wins
 ARC_GV_SGNPOP	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GV_SMALL	the generation GEMVs and the head	yes	docs	catalog + tuner
 ARC_GV_SMALL_ANY	the generation GEMVs and the head	yes	docs	catalog + tuner
