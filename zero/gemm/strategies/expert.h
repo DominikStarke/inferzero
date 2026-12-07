@@ -509,15 +509,23 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       cl_mem c = i == 2 ? my_ : (q2two && i == 1 && !fold_mul ? mh2_ : mh_);
       int ac = fold_mul ? 2 : q2two ? ps : acc;
       const size_t ny = x.rg_ny > 0 ? (size_t)x.rg_ny : x.max_tiles;
+      // (ARC_MOE_RG_XEMU, the DPAS emulated: a launch per 16 experts, tstart from the group's first entry, so a test's
+      //  slow launch stays far below the driver's timeout; the laptop's GPU was reset in one whole-chunk emulated launch,
+      //  2026-12-08. The same tiles and sums: the same results)
+      const int eg = rgx_emu() ? 16 : ne;
       auto launch = [&](cl_kernel kk, cl_mem cc) {
-        if (xc_)
-          set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, mtstart_, ne, stok_, um, swt_, us,
-                   kv, xc_->xtab[L.il], xoff(L, i));
-        else
-          set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, mtstart_, ne, stok_, um, swt_, us, kv);
-        if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
-        size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
-        run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);
+        for (int e0 = 0; e0 < ne; e0 += eg) {
+          cl_mem ts = e0 ? from(mtstart_, (size_t)e0 * sizeof(int)) : mtstart_;
+          int ng = std::min(eg, ne - e0);
+          if (xc_)
+            set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us,
+                     kv, xc_->xtab[L.il], xoff(L, i));
+          else
+            set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us, kv);
+          if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
+          size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
+          run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);
+        }
       };
       if (x_check && ps == 0) {
         // (c whole: a row per slot (gate / up mh_ / mh2_, down my_), slots_ x ldc floats, engine_alloc.h)
