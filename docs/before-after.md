@@ -80,6 +80,40 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, Q4_K / Q5_K experts on XMX (`ARC_MOE_RG_XMX=1`, 16 lanes), and `ARC_MOE_RG_FOLD=1`: a two-pass
+  model's moe_rg in one launch (opt-in)** (`zero/kernels/decode_moe.cl` `RG_MIN` under `RG_XMX`, `-DRG_Q2A` /
+  `-DRG_Q2S`; `zero/xe2/engine_moe_xw.h` `rgx_type`; `zero/gemm/strategies/expert.h` `moe_rg`):
+  - Before: moe_rg's XMX form took only the types with one scale per 32 values. In Unsloth's UD files a Q4_K down
+    projection (Qwen4 35B-A3B UD-IQ4_XS: every layer) kept the whole layer off XMX: with `ARC_MOE_RG_KQ=1` a B60's
+    Qwen4 prompt ran its experts on DP4a moe_rg. And a two-pass model (Qwen4) launched moe_rg twice a matrix (the
+    values, then their residual) plus `moe_gelu_mul`: 7 launches a layer against the per-tile kernels' 2 (the launch
+    budget's Qwen4 row, 1,688 -> 1,888 at a 512 chunk).
+  - After:
+    - Q4_K / Q5_K on 16-lane XMX where `ARC_MOE_RG_KQ` sends them to moe_rg: the integer sums as DPAS, and the mins'
+      activation sums as a DPAS against ones (every column gets the row's sum); the float steps are the DP4a form's.
+      Not on 8-lane XMX (Alchemist, the 140T): those keep DP4a moe_rg.
+    - `ARC_MOE_RG_FOLD=1`: both passes in one launch, each weight block decoded once for both, each pass's sums kept
+      apart and added at the store as the two launches did; and silu(gate) x up in the up pass's store. 7 launches a
+      layer -> 3 where all three matrices take it. Not Q4_K / Q5_K (their DP4a form spilled with both passes) nor
+      the 8-lane XMX form.
+    - Under `ARC_MOE_RG_XEMU` (the DPAS emulated, a test) a launch per 16 experts: the laptop's GPU was reset once in
+      a whole-chunk emulated launch (the folded Q4_K check, before Q4_K was taken out of the fold).
+  - Accuracy: **bit for bit**. `--dump-logits` on the golden prompt (`--chunk 512 --n 16`), the laptop: precise
+    9B99C79E1BE920F6, fast 5AE479342CDF24CF, `--mtp` E096BC6D27E9B94B with the defaults and with
+    `ARC_MOE_RG_FOLD=1`. The XMX forms emulated (`ARC_NO_SG8=1 ARC_MOE_RG_XMX=1 ARC_MOE_RG_XEMU=1`, with and without
+    the fold): the first-use checks "the same results as DP4a bit for bit" for IQ4_XS and Q4_K, precise
+    9B99C79E1BE920F6.
+  - Registers, ocloc 26.40, scratch messages: the XMX forms of IQ4_XS / Q4_K / Q5_K, with and without the fold and
+    the expert cache, 0 on bmg-g21 and ptl-h. The folded DP4a Q4_K / Q5_K form 104-168 on bmg-g21 / ptl-h and 68-120 on
+    mtl-h / arl-h / dg2-g10 at 1, 2 or 4 tokens a step: not used.
+  - Speed, the laptop (DP4a, Qwen4 UD-IQ4_XS precise, pp512, `--prof`): the fold made the IQ4_XS gate / up 829 ->
+    1,764 ms (200 -> 80 launches), so it stays opt-in; the XMX forms cannot be timed on the laptop. The B60 / B70
+    owners to measure: `ARC_MOE_RG_KQ=1 ARC_MOE_RG_XMX=1`, with and without `ARC_MOE_RG_FOLD=1`, pp4096 / pp16384.
+  - Memory: none.
+  - Found on the way, already on main: moe_rg's DP4a form spills on ocloc 26.40 for several types and kinds (IQ4_XS
+    on mtl-h 64 / arl-h 8 / dg2-g10 with the expert cache 58; IQ2_S, IQ3_S, IQ3_XXS on arl-h and dg2-g10), at every
+    step size on some; queued (a step size per GPU kind).
+
 - **2026-12-08, attn_fa (Qwen4 / Flash Next's precise mode) at 2 q heads a sub-group on the 140T and Alchemist, 1 on
   Xe-LP: their spill gone** (`zero/gemm/kind_defaults.h` `kAttnXeLPGPlus`, `kAttnDp4a`, `kAttnXeLP`, `kAttnXeLPG`):
   - Before: 2 only on Xe-LPG without DPAS (2026-12-02), else 4. tof06's 140T (#127, Linux) printed "kernel attn_fa

@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **MoE prompts on XMX for Unsloth's UD files too (B-series, Lunar Lake, Panther Lake), opt-in:
+  `ARC_MOE_RG_KQ=1 ARC_MOE_RG_XMX=1`.**
+  - Expert matrices in Q4_K / Q5_K can now run on XMX. Before, one such matrix in a layer (Qwen4 35B-A3B
+    UD-IQ4_XS's down projection) kept the whole layer off XMX.
+  - New, opt-in: `ARC_MOE_RG_FOLD=1` runs Qwen4's two passes over the experts in one launch per matrix (7 launches a
+    layer -> 3). Slower on the laptop's iGPU without XMX; for B-series owners to measure with XMX.
+  - Same output bit for bit. Speed to be measured on a B60 / B70.
+
 - **MoE prompts faster on the A770 / A-series and on Core Ultra iGPUs without XMX (Meteor Lake, Arrow Lake-S / U):
   `ARC_MOE_RG_KQ` is now on by default there.**
   - Layers whose experts include Q4_K / Q5_K matrices (Unsloth's UD files, such as Qwen4 35B-A3B UD-IQ4_XS) now take
