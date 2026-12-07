@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: a register spill in Qwen4 / Flash Next's precise-mode attention on the Arc 140T, the A770 and DG1.**
+  - The 140T printed "kernel attn_fa spills 2592 bytes per thread" (#127).
+  - The kernel now takes 2 query heads at a time on these GPUs (1 on DG1) instead of 4: no spills there.
+
 - **Faster Qwen4 prompts from Unsloth's UD files, opt-in: `ARC_MOE_RG_KQ=1`.**
   - The UD files mix Q4_K / Q5_K into the experts (Qwen4 35B-A3B UD-IQ4_XS: the down projection is Q4_K). The
     prompt's faster expert kernel (moe_rg) didn't take those types, so every layer fell back to the slower per-tile

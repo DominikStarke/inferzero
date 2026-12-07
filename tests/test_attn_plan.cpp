@@ -137,10 +137,10 @@ static Got before(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s) {
     const int qre_e = s.fx_qre ? (atoi(s.fx_qre) != 0 ? 1 : 0) : -1;
     g.qre = qre_e < 0 ? false : qre_e == 1;
   }
-  // fa_gq, xe2_fa_gq_cap
+  // fa_gq, xe2_fa_gq_cap (2026-12-08: 2 on every kind with 32-byte registers, the 8-lane ones, DPAS or not; 1 on Xe-LP)
   {
-    const bool xe_lpg = h.id >= 0x7D00 && h.id <= 0x7DFF;
-    const int cap = igpu && xe_lpg && !xmx ? 2 : 4;
+    const bool xe_lp = gemm::kind_of(h.id, h.igpu, h.xehpc, h.sg8) == gemm::Kind::XeLP;
+    const int cap = xe_lp ? 1 : h.sg8 ? 2 : 4;
     g.fa_gq = gq_div(hpg, s.fa_gq && atoi(s.fa_gq) > 0 ? atoi(s.fa_gq) : cap);
   }
   // attn_decode_rows
