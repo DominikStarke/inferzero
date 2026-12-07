@@ -80,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, precise generation's gate / up expert tile at 256 registers: its spill gone, bit for bit**
+  (`zero/gemm/strategies/expert.h` `plan_experts`, `gu_grf256`):
+  - Before: the per-tile gate / up kernel (`moe_gateup_q`) took the large register file for the fused two passes
+    (Q2F, precise mode) only at tiles of more than one slot, so a single token's tile (TM 1: precise generation and
+    `--mtp` verification) was built at 128. On the laptop, Qwen4 UD-IQ4_XS's `--mtp` run printed "kernel
+    moe_gateup_q spills 896 bytes per thread (... -DQT=13 -DTM=1 -DXCACHE -DGU_TWO -DQ2F ...)". The spill was there
+    before 2026-12-08's moe_rg change; ocloc counts the same before and after that change, and a cached kernel hid
+    the warning.
+  - Now: Q2F's gate / up tiles take 256 at every tile size, as the down projection's already did.
+  - Scratch messages, ocloc 26.40, TM 1 with Q2F, 128 → 256:
+    - mtl-h: Q4_K 32 → 0, Q5_K 70 → 0, Q6_K 44 → 0;
+    - dg2-g10: Q4_K 6 → 0, Q5_K 41 → 0;
+    - bmg-g21: 0 before;
+    - at 256, 0 on mtl-h, arl-h, lnl-m, dg2-g10, bmg-g21 and ptl-h for Q4_0, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL and
+      IQ4_XS, with and without XCACHE (84 forms).
+    - The forms without Q2F spill nothing at 128 and stay there.
+  - Accuracy: **bit-identical**. `--dump-logits` on the golden prompt (`--chunk 512 --n 16`) from the branch's
+    worktree: Qwen4 precise A509AFA87F48CDF2, fast 4FC8EF7D8258DBA3, `--mtp` CCF812E58282EC91, each equal to
+    main's. The spill warning is gone.
+  - Speed, laptop (Core Ultra 5 125H), Qwen4 UD-IQ4_XS, golden prompt then `--n 256`, main / fix / fix / main:
+    - precise: 15.68 / 16.45 / 16.32 / 16.92 tok/s;
+    - `--mtp`: 14.28 / 15.18 / 15.22 / 15.25 tok/s (52.2 % accepted in all four);
+    - flat within noise; the first run of each set ran cold.
+  - Memory: none.
+  - Not measured on discrete cards: the A770's Q4_K / Q5_K forms spilled too; the B-series' did not, and theirs
+    change only in the register file asked for.
+
 - **2026-12-08, Q4_K / Q5_K experts through moe_rg, `ARC_MOE_RG_KQ=1` (opt-in)** (`zero/kernels/decode_moe.cl`
   `RG_MIN`, `zero/gemm/strategies/expert.h` `moe_rg_type`):
   - Before: moe_rg took no expert type with mins, so a layer with a Q4_K or Q5_K expert matrix took none of it.

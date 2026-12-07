@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed: a register spill in precise mode's generation on MoE models with Q4_K / Q5_K / Q6_K experts.**
+  - The gate / up expert kernel for a single token was built with the small register file and spilled on Intel iGPUs
+    (Core Ultra) and the A770. The laptop printed "kernel moe_gateup_q spills 896 bytes per thread".
+  - It now uses the large register file, as larger tiles and the down projection already did. No spills on any GPU
+    family.
+  - Bit for bit the same output. Generation speed on the laptop: unchanged within noise (Qwen4 precise and `--mtp`).
+
 - **Faster Qwen4 prompts from Unsloth's UD files, opt-in: `ARC_MOE_RG_KQ=1`.**
   - The UD files mix Q4_K / Q5_K into the experts (Qwen4 35B-A3B UD-IQ4_XS: the down projection is Q4_K). The
     prompt's faster expert kernel (moe_rg) didn't take those types, so every layer fell back to the slower per-tile
