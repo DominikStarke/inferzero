@@ -78,7 +78,7 @@ $rules = @(
   @('^(140T|GEMM_XW|X8_W|XMX_|NO_XMX|NO_SG8|ARDEFS|ARSG)', 'the wide-tile XMX GEMM and the GPU kind', 'yes'),
   @('^(X16)', 'the f16 GEMM', 'yes'),
   @('^(H8)', 'H8 (rotated int8 prompt GEMMs)', 'yes'),
-  @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8_RESIDENT|W8_PARTIAL_GB|WIDE_ROWS|TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$|VCG|VGDEFS|VWGY)', 'the prompt GEMMs', 'yes'),
+  @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|WIDE_ROWS|TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$|VCG|VGDEFS|VWGY)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q)', 'the generation GEMVs and the head', 'yes'),
   @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
@@ -178,6 +178,7 @@ $overrides["MOE_RG_KQ"] = "the default on Xe-LPG, Alchemist, the B-series and Xe
 # (feat/rgx-kq: a two-pass model's moe_rg passes in one launch; bit for bit, opt-in: slower on Xe-LPG's DP4a)
 $overrides["MOE_RG_FOLD"] = "the default on the B-series since 2026-12-08 (bit for bit; a B60 +8 % precise pp4096 on top of XMX), =0 off; opt-in elsewhere (the laptop's DP4a 2x slower in gate / up)"
 $overrides["MOE_RG_TH"] = "opt-in (=8; bit for bit; removes the 32-byte-register kinds' spills with ocloc 26.40, but the laptop 18 % slower): the 140T / A770 owners to measure, then the default where it wins"
+$overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)"
 # (feat/qsa-fx16: precise QSA's prompt attention in f16 on XMX, kernels/attn_fx16.cl; KL-checked, opt-in until measured)
 $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"

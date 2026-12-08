@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, decode_w8_sb's loops unrolled on the 16-lane kinds (bit for bit)** (`zero/kernels/decode.cl`
+  `-DW8_UNROLL`; `zero/gemm/kind_defaults.h` `w8sb_unroll` / `w8sb_q4k256`; `zero/engine.h` `w8sb_defs`; `ARC_W8SB_UNROLL`):
+  - Before: the superblock decode loops rolled (but Q5_K's requantization), so the copy of the superblock was read at
+    run-time offsets and went to private memory. ocloc 26.40 bmg-g21 / bmg-g31 / lnl-m / ptl-h, scratch messages: Q6_K
+    22, IQ4_XS 18, Q4_K with mins 34, requantized Q4_K 82, Q2_K 62, the same at 256 registers.
+  - After, on the kinds with 16-lane sub-groups: unrolled, 0 on all four for every type checked (Q2_K-Q6_K, Q4_1, IQ3_XXS,
+    IQ3_S, IQ4_NL, IQ4_XS, Q4_K with mins, the XCACHE forms); requantized Q4_K / Q2_K at 256 registers on the B-series
+    and Lunar Lake (0; 15-22 at 128), at 128 on Panther Lake (0; 2-19 at 256).
+  - Bit for bit, checked on the laptop with the unroll forced (`ARC_W8SB_UNROLL=1`): Qwen3.5 9B UD-Q4_K_XL (Q4_K /
+    Q5_K / Q6_K through decode_w8_sb) 5E65E3BD605C2168 both, Qwen4 35B-A3B UD-IQ4_XS (Q5_K with mins) 9B99C79E1BE920F6
+    both. The laptop's default is unchanged: unrolled, mtl-h / dg2-g10 spill 14-16 in requantized Q4_K (rolled 0).
+  - Speed: the B-series / Lunar Lake / Panther Lake owners to measure (decode_w8 in `--prof`, `ARC_W8SB_UNROLL=0` against
+    the default). No extra memory.
+
 - **2026-12-08, the B-series and Xe3-LPG's MoE and mixer defaults from the owners' runs** (`zero/gemm/kind_defaults.h`
   `moe_rg_kq`, `moe_rg_xmx`, `moe_rg_fold`, `hc_w8`; read by `zero/gemm/strategies/expert.h`,
   `zero/xe2/engine_moe_xw.h`, `zero/engine_flashnext.h`):

@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series, Lunar Lake, Panther Lake: the prompt's weight decode (decode_w8) without spills.**
+  - Its loops over a weight block are now unrolled on these GPUs. Before, the block's copy sat in slow private
+    memory (Q4_K, Q2_K, Q6_K, IQ4_XS and Q4_K with mins), with 128 or 256 registers alike.
+  - Same output bit for bit. Speed to be measured by the owners. `ARC_W8SB_UNROLL=0` gives the old form; `=1` tries
+    it on other GPUs.
+
 - **Faster MoE prompts by default on the Arc B-series and Xe3 (B390 / Panther Lake).**
   - B-series (B60 / B580 / B70): `ARC_MOE_RG_KQ`, `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` and `ARC_HC_W8` are now on by
     default. A B60's Qwen4 35B-A3B UD-IQ4_XS precise 4K prompt: 447 -> 1,110 tok/s (2.5x, A B B A); a B580's expert kernels at 4K 5,767 -> 2,964 ms, its mixers 900 -> 231 ms.

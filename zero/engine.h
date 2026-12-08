@@ -1615,12 +1615,26 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
-    cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : ""),
+    cl_kernel k = kernel("decode", (vb ? std::string() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
+                         (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (vb ? std::string() : w8sb_defs()),
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
     size_t gws[2] = {(size_t)N, (size_t)K / 256}, lws[2] = {lx, 1};
     launch_bytes(dec_bytes);
     run(nm.c_str(), k, 2, gws, lws);
+  }
+
+  // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file: 256
+  // for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the scratch counts)
+  static int w8sb_unroll_env() {
+    static const int e = getenv("ARC_W8SB_UNROLL") ? (atoi(getenv("ARC_W8SB_UNROLL")) != 0 ? 1 : 0) : -1;
+    return e;
+  }
+  bool w8sb_unroll() const { return w8sb_unroll_env() >= 0 ? w8sb_unroll_env() == 1 : gemm_defaults().w8sb_unroll; }
+  std::string w8sb_defs() const { return w8sb_unroll() ? " -DW8_UNROLL" : ""; }
+  std::string w8sb_grf(uint32_t type, bool mins) const {
+    return w8sb_unroll() && (type == GGML_Q4_K || type == GGML_Q2_K) && !mins && gemm_defaults().w8sb_q4k256
+               ? "-cl-intel-256-GRF-per-thread " : "";
   }
 
   // Gemma's final logit soft-capping happens in the output head's GEMV (heads only ever see <= 8 rows).
