@@ -31,4 +31,8 @@ Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) Graphics 0x7d55	1387	385	2341	-	1
 # 2026-12-08: the 512 chunk 1,688 -> 1,888, ARC_MOE_RG_KQ on by default on Xe-LPG (the UD file's Q4_K down sends every
 # layer through moe_rg instead of the per-tile kernels: 5 launches more a layer, and the prompt +23 % faster on this
 # laptop, pp4096 precise A B B A). The Researcher's decision at the merge of feat/kq-default.
-Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf	Intel(R) Arc(TM) Graphics 0x7d55	852	403	1888	-	2 3 1 4 6 8 7	9093632	7887806976	3520
+# 2026-12-08: the 512 chunk 1,888 -> 2,128 and its activation bytes 7,887,806,976 -> 6,005,613,056, ARC_HC_W8 on by
+# default on Xe-LPG (the HC mixers as int8 GEMMs in two passes with their quantizers: 6 launches more a layer, and no
+# f32 activations for them; with ARC_HC_W8=0 the chunk is 1,888 / 7,887,806,976 as before). The prompt +10 % precise,
+# +7.6 % fast at pp4096 on this laptop despite the launches (fix/q4-laptop).
+Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf	Intel(R) Arc(TM) Graphics 0x7d55	852	403	2128	-	2 3 1 4 6 8 7	9093632	6005613056	3520
