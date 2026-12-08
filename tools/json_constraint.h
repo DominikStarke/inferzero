@@ -310,6 +310,41 @@ class Checker {
     ws(s, j);
     return j == s.size() && j - i <= 2 ? DONE : FAIL;  // (at most a little whitespace after the value)
   }
+  // True when `s` ends inside a string value that no rule limits (#145, 2026-12-08): no minLength / maxLength /
+  // pattern / format, not an enum / const, not an object key, under no allOf, with no escape and no UTF-8 character
+  // unfinished at its end. Then every text of plain_piece() bytes appended keeps check() PARTIAL: the string goes on,
+  // and the values around it (an object's member, an array's item, an anyOf's branch) return its PARTIAL as theirs.
+  // The sampler's candidates of such a step then need no parse each (top_k 0 tested most of the vocabulary).
+  bool free_string_after(const std::string& s) const {
+    watch_ = true;
+    free_end_ = false;
+    and_depth_ = 0;
+    const Res r = check(s);
+    watch_ = false;
+    return r == PARTIAL && free_end_;
+  }
+  // a token's text that free_string_after() covers: printable ASCII (0x20..0x7F) but " and \, and whole valid UTF-8
+  // characters
+  static bool plain_piece(const std::string& p) { return !p.empty() && plain_prefix(p) == p.size(); }
+  // the bytes of p's longest start of plain characters. After free_string_after(s), s + p and s + p[that..] get the
+  // same verdict (FAIL or not): the plain start only lengthens a string no rule measures, and the string's state after
+  // it (inside, no escape, a whole character) is the same, so the rest is read the same way (#145; tests/test_json.cpp
+  // checks it on every free state)
+  static size_t plain_prefix(const std::string& p) {
+    size_t i = 0;
+    while (i < p.size()) {
+      const unsigned char c = (unsigned char)p[i];
+      if (c < 0x80) {
+        if (c < 0x20 || c == '"' || c == '\\') break;
+        ++i;
+        continue;
+      }
+      const int n = utf8_len(p, i);
+      if (n <= 0) break;
+      i += (size_t)n;
+    }
+    return i;
+  }
   // The text every check until the next call starts with: the answer so far (#80, 2026-11-22). A value of the schema
   // that the parser completed inside it, at a position and a schema node, ends where it ended for every text that
   // starts with it, so it is kept (memo_) and a later check skips it: a check then costs the member being written,
@@ -324,6 +359,8 @@ class Checker {
  private:
   Json root_;
   bool object_only_;
+  mutable bool watch_ = false, free_end_ = false;  // (free_string_after)
+  mutable int and_depth_ = 0;                      // (allOf components being checked)
   struct MemoKey {
     const Json* sc;
     size_t i;
@@ -389,7 +426,13 @@ class Checker {
   // before minLength it may not, and a text the pattern can no longer match (within maxLength) is refused at once
   Res str_value(const Json& sc, const std::string& s, size_t& i) const {
     const StrRule& r = str_rule(sc);
-    if (!r.on) return string(s, i, nullptr);
+    if (!r.on) {
+      if (!watch_ || and_depth_) return string(s, i, nullptr);
+      std::string pend;  // (free_string_after: is this string where the text ends, at a whole character?)
+      const Res res = string(s, i, nullptr, &pend);
+      if (res == PARTIAL && pend.empty() && unfinished_utf8(s) == 0) free_end_ = true;
+      return res;
+    }
     std::string got, pend;
     size_t j = i;
     const Res res = string(s, j, &got, &pend);
@@ -638,7 +681,9 @@ class Checker {
       size_t end = std::string::npos;
       for (const Json* p : a.parts) {
         size_t j = i;
+        ++and_depth_;  // (a string in a component is limited by the others too: not free_string_after's)
         const Res r = value(*p, s, j, depth + 1);
+        --and_depth_;
         if (r == FAIL) return FAIL;
         if (r == PARTIAL) done = false;
         else if (end == std::string::npos) end = j;
