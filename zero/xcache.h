@@ -805,6 +805,7 @@ struct XCache {
       throw;
     }
     fills_.push_back(std::move(F));
+    if (comp()) note_wait();
   }
   // every batch in flight finished and committed (shrink, the destructor: no copy may still write a slot then)
   void fill_drain() {
@@ -881,6 +882,17 @@ struct XCache {
   ze_event_handle_t tc_ev_ = nullptr;
   bool tc_live_ = false;                                 // (tc_ev_ appended, not waited for yet)
   std::vector<Demo> pf_dem_;                             // (a deep prefetch's demotions, in the tier at join())
+  // (issue #133: the bytes of tier records waiting now, published or given back later; their peak for the end line)
+  void note_wait() {
+    uint64_t b = 0;
+    for (const Demo& d : tc_dem_) b += st.layers[d.l].rec;
+    for (const Demo& d : pf_dem_) b += st.layers[d.l].rec;
+    for (const auto& f : tc_free_) b += f.first;
+    for (const Fill& F : fills_)
+      for (const Demo& d : F.dem) b += st.layers[d.l].rec;
+    uint64_t p = st.comp_wait_peak.load();
+    while (b > p && !st.comp_wait_peak.compare_exchange_weak(p, b)) {}
+  }
   std::vector<std::pair<int, const void*>> pf_hits_;     // (its experts copied from the tier: left it at join())
   bool comp() const { return st.complement(); }
   bool fill_busy(size_t key) const { return !fill_pend_.empty() && fill_pend_[key]; }
@@ -1104,8 +1116,10 @@ struct XCache {
     // (complement mode: the SSD's reads stay out of the tier; the experts these slots held go into it, copied out on
     //  the copy engine's list before the thread's copies overwrite the slots (in order on that list); in the tier at
     //  join(), when the thread has waited for the list. Inside the try: a failed copy or record signals the event)
-    if (comp())
+    if (comp()) {
       for (auto& [k, a] : victims) demote(k, a, cc, pf_dem_);
+      note_wait();
+    }
     pf_hits_.clear();
     pf_ = std::thread([this, todo = std::move(todo), h, cc, rec, X, ev, pev, dev = &zrt::D(), guarded = zrt::tp_guarded,
                        comp_hits = comp()] {
@@ -1544,6 +1558,7 @@ struct XCache {
     if (cm) {
       for (auto& [rec, v] : chain)
         for (char* p : v) tc_free_.push_back({rec, p});
+      note_wait();
       if (!tc_dem_.empty() || !tc_free_.empty()) {
         if (!tc_pool_) {
           ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, 1};

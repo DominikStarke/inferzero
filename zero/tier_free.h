@@ -55,6 +55,11 @@ struct TierFree {
   uint64_t bytes() const { return bytes_; }  // (free bytes in all)
   size_t ranges() const { return by_addr_.size(); }
   uint64_t largest() const { return by_size_.empty() ? 0 : std::get<0>(*std::prev(by_size_.end())); }
+  uint64_t fits(uint64_t n) const {  // (records of n bytes the free space holds as it is cut now)
+    uint64_t k = 0;
+    for (auto it = by_size_.lower_bound({n, 0, nullptr}); it != by_size_.end(); ++it) k += std::get<0>(*it) / n;
+    return k;
+  }
   void clear() { by_addr_.clear(), by_size_.clear(), pieces_.clear(), bytes_ = 0; }
 
  private:

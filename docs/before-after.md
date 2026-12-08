@@ -99,8 +99,11 @@ That property is what every speed change is held to:
     with the merged space.
   - "GPU cache + RAM tier" (xbuf_auto) counts the cache's expert bytes without its pools' padding (files with more than
     two record sizes; with one or two, as before).
-  - The end line adds the tier's free bytes, its ranges and the largest, and the experts held by both the cache and the
-    tier, so the next owner's run shows what is left of the gap.
+  - The end line adds a "RAM tier room" line: the tier's free bytes, their ranges and the largest, how many records of
+    each size they hold now; the most bytes at once in records waiting to be published or given back (ensure's chain
+    until its copies ran, a deep prefetch's or a fill's demotions until they settle); and the experts held by both the
+    cache and the tier. The next owner's run shows which part of the gap is left; the waiting records are sized from
+    it before anything changes there.
   - Not measured on a card yet: the laptop's iGPU has no RAM tier. The same output bit for bit by construction (which
     expert a GPU slot holds and the bytes copied are unchanged; only where a tier record sits in RAM). No extra memory.
 

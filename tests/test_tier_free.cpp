@@ -45,6 +45,7 @@ int main() {
     f.put(b, 5 * KB4);
     f.put(b + 10 * KB4, 3 * KB4);
     f.put(b + 20 * KB4, 8 * KB4);
+    CHECK(f.fits(3 * KB4) == 1 + 1 + 2 && f.fits(6 * KB4) == 1 && f.fits(9 * KB4) == 0);
     CHECK(f.take(3 * KB4) == b + 10 * KB4);
     CHECK(f.take(4 * KB4) == b);
     CHECK(f.ranges() == 2 && f.bytes() == 9 * KB4);

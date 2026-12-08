@@ -840,16 +840,24 @@
                  (unsigned long long)x.st.comp_demoted.load(), (unsigned long long)x.st.comp_reused.load(),
                  (unsigned long long)x.st.comp_evicted.load(), (unsigned long long)x.st.comp_lost.load());
         r += m;
-        // (issue #133: the tier's bytes allocated but holding no expert, and experts held by both the cache and the
-        //  tier; either one is room the complement does not get)
+        // (issue #133: room of the tier the complement does not get: bytes allocated but holding no expert (and how
+        //  many records of each size they hold now), the most bytes at once in records waiting to be published or given
+        //  back (ensure's chain until its copies ran, a deep prefetch's or a fill's demotions until they settle), and
+        //  experts held by both the cache and the tier)
         uint64_t idle = 0, big = 0;
         size_t nr = 0, twice = 0;
         x.st.comp_idle(idle, nr, big);
         for (size_t k = 0; k < x.where.size(); ++k)
           twice += x.where[k] >= 0 && x.st.ram_src((int)(k / x.NE), (int)(k % x.NE)) != nullptr;
-        char w[160];
-        snprintf(w, sizeof w, " (free %.2f GB in %zu ranges, the largest %.2f MB; %zu experts in both the cache and the tier)",
-                 idle / 1e9, nr, big / 1e6, twice);
+        char w[200];
+        snprintf(w, sizeof w, "\nRAM tier room: free %.2f GB in %zu ranges (the largest %.2f MB), holding", idle / 1e9, nr, big / 1e6);
+        r += w;
+        for (uint64_t s : xpools::sizes(x.lrec)) {
+          snprintf(w, sizeof w, " %llu x %.2f MB", (unsigned long long)x.st.comp_fits(s), s / 1e6);
+          r += w;
+        }
+        snprintf(w, sizeof w, "; waiting at most %.2f GB; %zu experts in both the cache and the tier",
+                 x.st.comp_wait_peak.load() / 1e9, twice);
         r += w;
       }
     }

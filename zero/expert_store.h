@@ -560,6 +560,10 @@ struct ExpertStore {
     std::lock_guard<std::mutex> g(ram_mu_);
     bytes = comp_free_.bytes(), ranges = comp_free_.ranges(), largest = comp_free_.largest();
   }
+  uint64_t comp_fits(uint64_t rec) const {  // (records of rec bytes the free space holds now)
+    std::lock_guard<std::mutex> g(ram_mu_);
+    return comp_free_.fits(rec);
+  }
   // expert e of layer l's record taken out of the tier (the cache holds the expert now): the record, or nullptr
   char* unhook(int l, int e) {
     if (!ram_rec_) return nullptr;
@@ -578,6 +582,9 @@ struct ExpertStore {
     return false;
   }
   std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0}, comp_evicted{0};
+  // (issue #133: the most tier bytes at once in records copied into but not yet published, or freed but not yet
+  //  given back (ensure's chain until its copies ran, a deep prefetch's demotions until join): room not in the tier)
+  std::atomic<uint64_t> comp_wait_peak{0};
 
   // ---- reads: up to kQD unbuffered reads in flight. dst must be 4 KB aligned (host USM is). set: which of the two
   // sets of read slots (0: the caller's thread, 1: the expert cache's prefetch thread; two threads may read at once).
