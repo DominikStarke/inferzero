@@ -547,7 +547,7 @@ struct ExpertStore {
   //  - sizes within an eighth of each other: every record of the tier takes a slot of the largest size, so a freed
   //    record fits any demotion and no gap is left. Idle 0.32-0.34 GB whatever the mix of sizes, where the merged ranges
   //    of before left 0.76 GB (7.5 GiB tier) to 1.26 GB (8.5 GiB) idle, with 3,157 evictions at 7.5, once the mix
-  //    moved; his own 8.5 GiB run showed 1.10 GB free in 1,437 ranges;
+  //    moved; their own 8.5 GiB run showed 1.10 GB free in 1,437 ranges;
   //  - sizes further apart (a slot would waste more than an eighth): the merged ranges with no slivers
   //    (zero/tier_free.h): idle 0.18 -> 0.13 GB at a steady mix;
   //  - one size: neither, every choice as before)

@@ -70,7 +70,7 @@
       ram = (uint64_t)(ram_gb * 1073741824.0);
       // (a size the user set, more than the RAM free at load less 2 GiB: capped to it, with a line, 2026-12-08.
       //  StealthDrifter's B580 (#133, 32 GB): --expert-ram-gb 7.5 with 6.9 GiB free paged Windows out as the tier
-      //  filled (now 4.9); his 8.5 with 11.0 free, the run that stopped his SSD reads, stays as it is (9.0). The
+      //  filled (now 4.9); their 8.5 with 11.0 free, the run that stopped their SSD reads, stays as it is (9.0). The
       //  automatic size keeps its own margins. A split model: that over its GPUs. A layer split's stage share is the
       //  engine's own (expert_ram_auto), sized from its budget)
       if (!opt.expert_ram_auto) {

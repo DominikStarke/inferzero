@@ -6,11 +6,11 @@
   safer (#133).**
   - Where a file's expert records differ by at most an eighth (StealthDrifter's 35B Q3_K_M: 1.38 and 1.51 MB), each
     record in the tier now takes a slot of the larger size. Any freed slot then fits any expert, and no gaps are left
-    when the mix of sizes changes. In a model of his B580's tier, idle room went from 0.76-1.26 GB to 0.32 GB and
+    when the mix of sizes changes. In a model of their B580's tier, idle room went from 0.76-1.26 GB to 0.32 GB and
     evictions from 3,157 to 0. Records further apart are placed so they leave no gap too small for a record. Files
     with one record size are unchanged.
   - `--expert-ram-gb` / `ARC_XRAM_GB` above the RAM free at load less 2 GiB is lowered to that, with a line: his
-    7.5 GiB with 6.9 GiB free made Windows page out (now 4.9 GiB). His 8.5 GiB with 11.0 GiB free stays as it is.
+    7.5 GiB with 6.9 GiB free made Windows page out (now 4.9 GiB). Their 8.5 GiB with 11.0 GiB free stays as it is.
   - The automatic size is no larger than the experts the GPU's cache does not hold plus room to pack them, so RAM the
     tier would never use stays free. A line says how far short the tier is when RAM is short.
   - The session's end line now shows the slot size and its padding, and which part of the waiting records is free

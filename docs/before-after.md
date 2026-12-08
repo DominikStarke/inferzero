@@ -117,7 +117,7 @@ That property is what every speed change is held to:
     line now gives that part on its own, and the slot size with its padding.
   - The tier's size:
     - `--expert-ram-gb` / `ARC_XRAM_GB` above the RAM free at load less 2 GiB is lowered to it, with a line (his 7.5
-      with 6.9 free paged Windows out: now 4.9; his 8.5 with 11.0 free, the run that stopped his SSD reads, stays);
+      with 6.9 free paged Windows out: now 4.9; their 8.5 with 11.0 free, the run that stopped their SSD reads, stays);
     - the automatic size is lowered to the complement (in slot bytes where slots apply) plus max(1 GiB, an eighth),
       never raised, with a line when RAM leaves it short.
   - Memory: never more pinned RAM than before: the automatic size only shrinks, a hand-set size only where the RAM
