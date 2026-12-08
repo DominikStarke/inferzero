@@ -224,6 +224,8 @@
     int N = w.N, K = w.K;
     set_args(k, 0, w.raw, N, K, tabs_, wq, col);
     size_t gws[2] = {(size_t)N / 16 * 256, (size_t)((K / hb + rb - 1) / rb)}, lws[2] = {256, 1};
+    // (--prof's bytes: the raw rows read, the rotated W8 rows written with their header, as decode_w8's)
+    launch_bytes((uint64_t)N * (K / 256) * (raw_padded_sb_bytes(w.type) + 256 + w8_hdr_bytes(w.gemm_qtype)));
     run("h8_decode", k, 2, gws, lws);
   }
   // W8 / Q8_0 weights (wq, wh) into H8 in place, their scales into hh

@@ -197,22 +197,38 @@ static std::pair<double, double> peak_tops(Engine& eng) {
   eng.profile = prof;
   return known[&eng] = v;
 }
-// whether some kernel of the profile counted int8 operations (a generation profile has none: no probe then)
-static bool prof_has_ops(Engine& eng) {
-  for (auto& [n, o] : eng.prof_ops) if (o > 0) return true;
-  for (auto& [n, o] : eng.prof_ops_x) if (o > 0) return true;
+// this engine's GPU's f32 peak in TFLOPS (Engine::f32_tflops: measured once per device in a process), 0 where not
+static double peak_f32(Engine& eng) {
+  static std::map<const Engine*, double> known;
+  auto it = known.find(&eng);
+  if (it != known.end()) return it->second;
+  double v = 0;
+  const bool prof = eng.profile;
+  eng.profile = false;  // (its own launches are no kernel of the model's)
+  try { v = eng.f32_tflops(); } catch (const std::exception&) { v = 0; }
+  eng.profile = prof;
+  return known[&eng] = v;
+}
+// whether some kernel of the profile counted operations of a kind (no probe for a kind nothing counted)
+static bool prof_any(const std::map<std::string, double>& m) {
+  for (auto& [n, o] : m) if (o > 0) return true;
   return false;
 }
-// the profile header's " and their share of this GPU's measured int8 TOPS (D on DP4a[, X on XMX])", or nothing when
-// no row has operations or the peak was not measured
+static bool prof_has_ops(Engine& eng) { return prof_any(eng.prof_ops) || prof_any(eng.prof_ops_x) || prof_any(eng.prof_ops_h); }
+// the profile header's " and their share of this GPU's measured int8 TOPS (D on DP4a[, X on XMX])[, f32 TFLOPS]", or
+// nothing when no row has operations or the peaks were not measured
+// (2026-12-08, docs/kernel-limits.md: f32 for the float kernels, f16 on XMX against half the XMX int8 peak)
 static std::string tops_note(Engine& eng) {
-  if (!prof_has_ops(eng)) return "";
-  const auto [dp4a, xmx] = peak_tops(eng);
-  if (dp4a <= 0) return "";
-  char s[256];  // (the fixed text is ~120 characters: 128 cut the XMX figure off, audit 2026-12-01)
-  int k = snprintf(s, sizeof s, " (the products as launched, tokens padded to the tile) and their share of this GPU's measured "
-                   "int8 TOPS: %.1f on DP4a", dp4a);
-  if (xmx > 0) snprintf(s + k, sizeof s - k, ", %.1f on XMX", xmx);
+  const bool i8 = prof_has_ops(eng), f = prof_any(eng.prof_ops_f);
+  if (!i8 && !f) return "";
+  const auto [dp4a, xmx] = i8 ? peak_tops(eng) : std::pair<double, double>{0, 0};
+  const double f32 = f ? peak_f32(eng) : 0;
+  if (dp4a <= 0 && f32 <= 0) return "";
+  char s[320];  // (the fixed text is ~120 characters: 128 cut the XMX figure off, audit 2026-12-01)
+  int k = snprintf(s, sizeof s, " (the products as launched, tokens padded to the tile) and their share of this GPU's measured peaks:");
+  if (dp4a > 0) k += snprintf(s + k, sizeof s - k, " int8 %.1f TOPS on DP4a", dp4a);
+  if (xmx > 0) k += snprintf(s + k, sizeof s - k, ", %.1f on XMX (f16 on XMX: half)", xmx);
+  if (f32 > 0) snprintf(s + k, sizeof s - k, "%s f32 %.2f TFLOPS", dp4a > 0 ? "," : "", f32);
   return s;
 }
 // the profile header's read bandwidth: "measured N GB/s", or "read bandwidth (not measured)" when the probe could not run
@@ -242,16 +258,25 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   if (nb == 0) return "  -";
   if (nb != nn) return "  (bytes for " + std::to_string(nb) + " of " + std::to_string(nn) + " launches)";
   const double bytes = e.prof_bytes[n], od = e.prof_ops[n], ox = e.prof_ops_x[n], s = ms / 1000.0, peak = peak_gbs(e);
-  char b[160];
+  const double of = e.prof_ops_f[n], oh = e.prof_ops_h[n];  // (float on the vector engines; f16 on XMX)
+  char b[200];
   int k = snprintf(b, sizeof b, "  %8.3f MB a call  %7.1f GB/s", bytes / nb / 1e6, s > 0 ? bytes / s / 1e9 : 0.0);
   if (peak > 0 && s > 0) k += snprintf(b + k, sizeof b - k, "  %4.0f %%", bytes / s / 1e9 / peak * 100);
-  if (od + ox > 0 && s > 0) {
-    k += snprintf(b + k, sizeof b - k, "  %6.2f TOPS%s", (od + ox) / s / 1e12, ox > 0 ? (od > 0 ? " DP4a+XMX" : " XMX") : "");
+  if (od + ox + of + oh > 0 && s > 0) {
+    // (the kinds: int8 on DP4a / XMX, f32 for float on the vector engines, f16 XMX)
+    std::string kinds;
+    for (const auto& [o, nm] : {std::pair<double, const char*>{od, "DP4a"}, {ox, "XMX"}, {of, "f32"}, {oh, "f16 XMX"}})
+      if (o > 0) kinds += (kinds.empty() ? " " : "+") + std::string(nm);
+    if (kinds == " DP4a") kinds.clear();  // (int8 on DP4a alone: as before)
+    k += snprintf(b + k, sizeof b - k, "  %6.2f TOPS%s", (od + ox + of + oh) / s / 1e12, kinds.c_str());
     // (the share: the time the operations need at their engines' peaks over the time they took; launches on DP4a
-    //  against its peak, on XMX against XMX's, so a kernel whose launches took either is measured right)
-    const auto [pd, px] = peak_tops(e);
-    if ((od == 0 || pd > 0) && (ox == 0 || px > 0)) {
-      const double need = (od > 0 ? od / (pd * 1e12) : 0.0) + (ox > 0 ? ox / (px * 1e12) : 0.0);
+    //  against its peak, on XMX against XMX's, so a kernel whose launches took either is measured right; float
+    //  against the f32 peak, f16 on XMX against half of XMX's int8 peak)
+    const auto [pd, px] = od + ox + oh > 0 ? peak_tops(e) : std::pair<double, double>{0, 0};
+    const double pf = of > 0 ? peak_f32(e) : 0;
+    if ((od == 0 || pd > 0) && (ox + oh == 0 || px > 0) && (of == 0 || pf > 0)) {
+      const double need = (od > 0 ? od / (pd * 1e12) : 0.0) + (ox > 0 ? ox / (px * 1e12) : 0.0) +
+                          (oh > 0 ? oh / (px / 2 * 1e12) : 0.0) + (of > 0 ? of / (pf * 1e12) : 0.0);
       snprintf(b + k, sizeof b - k, "  %4.0f %%", need / s * 100);
     }
   }

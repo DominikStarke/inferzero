@@ -310,6 +310,33 @@ static std::string expert_nv_defs(const gemm::ExpertParams& x, uint32_t t) {
 }
 static constexpr const char* kGrf256 = "-cl-intel-256-GRF-per-thread ";
 
+// ---- --prof's bytes and operations of a prompt chunk's expert launches (logging only)
+// (the chunk's experts e0..e1 that have slots, their slots, and the slots padded to tiles of tm: from prof_cnt_, read
+//  back after moe_scan when profiling, engine_moe.h. known false: not profiling, or not known (a split model))
+struct ProfX {
+  bool known = false;
+  uint64_t experts = 0, slots = 0, padded = 0;
+};
+ProfX prof_x(int tm, int e0 = 0, int e1 = -1) const {
+  ProfX p;
+  if (prof_cnt_.empty()) return p;
+  p.known = true;
+  if (e1 < 0 || e1 > (int)prof_cnt_.size()) e1 = (int)prof_cnt_.size();
+  for (int e = e0; e < e1; ++e) {
+    const int c = prof_cnt_[e];
+    if (c <= 0) continue;
+    p.experts++, p.slots += c, p.padded += (uint64_t)(c + tm - 1) / tm * tm;
+  }
+  return p;
+}
+// (one expert launch's bytes, the least it moves: each used expert's N rows of wrow bytes (its weights, K values a
+//  row), each slot's int8 row of K values with an f32 scale per 32 (passes: a two-pass launch reads two), and each
+//  slot's N f32 outputs, read too where it accumulates (acc). Operations: 2 x the padded slots x N x K a pass)
+static uint64_t prof_x_bytes(const ProfX& p, uint64_t N, uint64_t K, uint64_t wrow, int acc, int passes = 1) {
+  return p.experts * N * wrow + p.slots * passes * (K + K / 32 * 4) + p.slots * N * 4 * (acc ? 2 : 1);
+}
+static uint64_t prof_x_ops(const ProfX& p, uint64_t N, uint64_t K, int passes = 1) { return 2ull * p.padded * N * K * passes; }
+
 // ExpertSmall, gate / up: standard expert types per tile (zero/kernels/decode.cl moe_gateup_q) over the tiles in
 // `tiles`, the expert table xtab (the layer's row in host memory, or its copy on the GPU for a split token's misses)
 void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int Mp, cl_mem tiles, cl_mem xtab) {
@@ -337,6 +364,7 @@ void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
     int MM = Mp, KB = E / 32;
     set_args(t, 0, asc_, MM, KB, asct_);
     size_t g2[2] = {((size_t)KB + 15) / 16 * 16, (size_t)Mp};
+    launch_bytes(2ull * Mp * KB * 4);  // (--prof: the scales read and written)
     run("moe_gateup", t, 2, g2, nullptr);
     sc = asct_;
   }
@@ -350,8 +378,18 @@ void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
   size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' gate and up rows, its int8 row and scales,
   //  the h rows written. A prompt's tiles and their experts are known on the GPU only: no figure there)
-  if (T == 1 && tiles == mtiles_)
-    launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + (uint64_t)F * 4) + E + E / 32 * 4);
+  // (2026-12-08: and its int8 operations, both passes where -DQ2F runs two; a prompt chunk's from prof_x, --prof only)
+  const int gp = x.q2f ? 2 : 1;
+  if (T == 1 && tiles == mtiles_) {
+    launch_bytes((uint64_t)NU * (2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + (uint64_t)F * 4) + E + E / 32 * 4,
+                 2ull * NU * 2 * F * E * gp);
+  } else if (tiles == mtiles_) {
+    const ProfX p = prof_x(tm);
+    if (p.known)
+      launch_bytes(p.experts * 2ull * F * (E / 256) * gguf_sb_bytes(L.ex_type[0]) + p.slots * gp * (E + E / 32 * 4) +
+                       p.slots * (uint64_t)F * 4,
+                   prof_x_ops(p, 2ull * F, E, gp));
+  }
   run("moe_gateup", k, 2, gws, lws);
 }
 // ExpertSmall, down: decode.cl moe_down_q over the tiles in `tiles`, routing-weighted into my_
@@ -373,8 +411,15 @@ void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_m
   size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' down rows, their int8 h rows and scales,
   //  each expert's output row written)
-  if (T == 1 && tiles == mtiles_)
-    launch_bytes((uint64_t)NU * ((uint64_t)E * (Fp / 256) * gguf_sb_bytes(L.ex_type[2]) + Fp + Fp / 32 * 4 + (uint64_t)E * 4));
+  const int dp = x.q2f ? 2 : 1;
+  if (T == 1 && tiles == mtiles_) {
+    launch_bytes((uint64_t)NU * ((uint64_t)E * (Fp / 256) * gguf_sb_bytes(L.ex_type[2]) + Fp + Fp / 32 * 4 + (uint64_t)E * 4),
+                 2ull * NU * E * Fp * dp);
+  } else if (tiles == mtiles_) {
+    const ProfX p = prof_x(tm);
+    if (p.known)
+      launch_bytes(prof_x_bytes(p, E, Fp, (uint64_t)(Fp / 256) * gguf_sb_bytes(L.ex_type[2]), 0, dp), prof_x_ops(p, E, Fp, dp));
+  }
   run("moe_down", k, 2, gws, lws);
 }
 // ExpertTile: the GSQ experts (not moe_std) per tile, moe.cl moe_gateup / moe_down, built with the routing's options
@@ -591,6 +636,12 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
             set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, tl, ts, ng, stok_, um, swt_, us, kv);
           if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
           size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
+          // (--prof: this launch's experts from the chunk's counts, in its own tiles; both passes where folded; on XMX
+          //  when it is the XMX form)
+          const ProfX p = prof_x(big ? x.rg_tm : x.tm, e0, e0 + ng);
+          if (p.known)
+            launch_bytes(prof_x_bytes(p, N, K, (uint64_t)(K / 256) * gguf_sb_bytes(L.ex_type[i]), ac, fold ? 2 : 1),
+                         prof_x_ops(p, N, K, fold ? 2 : 1), kk == kx);
           run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);
         }
       };
@@ -608,6 +659,7 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       int ld = Fp, fv = F;
       set_args(g, 0, mh_, mh2_, ld, fv);
       size_t gws[2] = {(size_t)Fp, (size_t)cur_T_ * hp.n_expert_used};  // (the pass's slots: T x NU rows)
+      launch_bytes(3ull * cur_T_ * hp.n_expert_used * F * 4);  // (--prof: gate and up read, their product written)
       run("moe_gateup", g, 2, gws, nullptr);
     }
   }
@@ -681,6 +733,15 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
                  swt_, us);
         if (ink_up) set_last_arg(k, ink_esc_gu(L.il));  // (gemm.cl -DMOE_SITU: the last argument, 19)
         size_t gws[2] = {(size_t)N, ny}, lws[2] = {16 * (size_t)cg, (size_t)mwy};
+        // (--prof: the group's experts from the chunk's counts, their decoded W8 rows (K int8 values and a header per
+        //  superblock); on XMX as moe_gemm_kernel picks it)
+        const ProfX p = prof_x(x.tm, e0, e1);
+        if (p.known) {
+          const bool gx = gxmx < 0 ? xmx_ : gxmx != 0;
+          const bool on_x = cl_.sg8 ? gx && moe_x8_ok_ && moe_x8_env() : gx;
+          launch_bytes(prof_x_bytes(p, N, K, (uint64_t)K + (uint64_t)(K / 256) * w8_hdr_bytes(gqt), acc),
+                       prof_x_ops(p, N, K), on_x);
+        }
         run(i == 2 ? "moe_down" : "moe_gateup", k, 2, gws, lws);
       }
     }
@@ -690,6 +751,7 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       int ld = Fp, fv = F;
       set_args(g, 0, mh_, mh2_, ld, fv);
       size_t gws[2] = {(size_t)Fp, (size_t)cur_T_ * hp.n_expert_used};
+      launch_bytes(3ull * cur_T_ * hp.n_expert_used * F * 4);  // (--prof: gate and up read, their product written)
       run("moe_gateup", g, 2, gws, nullptr);  // (counted with gate / up, as moe_rg's product)
     }
   }

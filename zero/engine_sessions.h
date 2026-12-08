@@ -948,7 +948,7 @@
   std::vector<float> logits_host_, x_host_;
   // (a profiled launch: its name, its event, the bytes it reads and writes and the integer operations it does, where
   //  the launching code knows them (launch_bytes; 0: not known), for --prof's GB/s per kernel)
-  struct ProfEvent { std::string n; cl_event e; uint64_t bytes, ops; bool xmx; };
+  struct ProfEvent { std::string n; cl_event e; uint64_t bytes, ops; bool xmx; uint8_t kind; };
   std::vector<ProfEvent> events_;
   int cur_T_ = 0;
 
