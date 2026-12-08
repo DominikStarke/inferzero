@@ -97,6 +97,10 @@ What this shows:
 - **The rule:** this kernel is built at 128 on Xe-LPG. On Meteor Lake, every 256 form tried was slower than the
   128 build. The 140T (the same 32-byte registers) follows the 125H until its owner's A B B A (#127). The other kinds
   keep the 256 build, unmeasured. `ARC_MOE_Q2F_GRF=256` / `fit` force either.
+- **The exception, tried and not taken: a Q4_K down at 128.** At its 4 rows a sub-group it spills at 128 (ocloc 26.40:
+  23 scratch messages on mtl-h, 2 on arl-h), so it stays at 256, where it spills nothing. At 2 rows it fits 128 with
+  no spills and the same sums, but the 125H measured it slower: `moe_down` 341 / 332 ms (4 rows, 256) against 382 /
+  381 ms (2 rows, 128) over 64 tokens, A B B A, Qwen4 35B precise, 2026-12-09. Don't retry it on Xe-LPG.
 
 How the tables were made: every `GPU time by kernel` table in the logs attached to issues #121-#131 (212 tables), per
 card, model and phase (generation or prompt), the median over tables of each kernel's share of GPU time, % of

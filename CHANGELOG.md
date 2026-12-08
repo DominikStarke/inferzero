@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4's precise mode: the MoE down projection of long prompts through decode + GEMM, opt-in
+  (`ARC_MOE_Q2_DOWN=1`).** With `ARC_MOE_Q2_GEMM` (the default on Meteor Lake and the 140T), the Q4_K / Q5_K down
+  projection now has its own decode + GEMM form, which keeps the K-quants' mins (the old attempt without them gave KL
+  0.0104). The laptop: `moe_down` about 27 % less GPU time, the whole 4K prompt about 1.7 % faster, KL 0.0057 / 0.0033
+  (prose / code) against moe_rg's 0.0035 / 0.0018. Off by default until an owner measures it. Costs about 4 MiB of
+  VRAM with the switch. Also tried and not taken: the one-token Q4_K down at 128 registers (slower; see
+  docs/kernel-limits.md).
+
 - **Meteor Lake and the 140T: precise mode's MoE generation builds its one-token expert tile at 128 registers
   again.** Since 2026-12-08 that tile (`moe_gateup_q` / `moe_down_q`, one token) was built at 256 registers on
   every GPU. On these 32-byte-register kinds that halves the threads, and the tile uses only about 100 registers.

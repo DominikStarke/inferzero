@@ -1774,6 +1774,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   //  does; 13,921-token prompt: attn_global 11.8 s of 29.7 s GPU. Generation stays float. ARC_G4_ATT8=0: off)
   bool g4_att8_ = false;
   cl_mem qf_ = nullptr, mh2_ = nullptr;
+  cl_mem msum_ = nullptr;  // (two-pass mode: the down input.s per-16 sums, int16 [F / 16][S], the residual.s after; moe_quant -DMSUM)
   size_t q2m_hq_ = 0, q2m_sc_ = 0;  // (the experts' down input: residual offsets in mhq_ / mhsc_, bytes)
   bool q2_off_ = false;
   bool q2_nocap_ = false;  // (the output head's two passes run without their softcap epilogue)

@@ -138,6 +138,14 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                       !w8_requant(L.ex_type[0]) && !w8_requant(L.ex_type[1]) &&
                       (q2gm_env >= 0 ? q2gm_env == 1 : gd.moe_q2_gemm);
   x.q2gemm = q2gemm;
+  // (ARC_MOE_Q2_DOWN=1 / 0, else the kind's gemm::GpuDefaults::moe_q2_down, 2026-12-09: such a chunk's down projection
+  //  through decode + GEMM too where it is Q4_K / Q5_K, decoded with its mins (decode_w8 -DW8_MINS, gemm.cl 103) and
+  //  the per-16 activation sums moe_quant writes (-DMSUM, msum_): moe_rg's arithmetic, its terms summed per superblock
+  //  instead of per 32-block. DP4a tiles only)
+  static const int q2dn_env = getenv("ARC_MOE_Q2_DOWN") ? (atoi(getenv("ARC_MOE_Q2_DOWN")) != 0 ? 1 : 0) : -1;
+  const bool q2dn = q2gemm && msum_ && (L.ex_type[2] == GGML_Q4_K || L.ex_type[2] == GGML_Q5_K) &&
+                    (q2dn_env >= 0 ? q2dn_env == 1 : gd.moe_q2_down);
+  x.q2dn = q2dn;
   // (ARC_INK_MOE_GEMM=1: this layer's gate / up through decode + GEMM where its types take it; see ink_moe_gemm_on)
   // (integrated GPUs since 2026-12-02: from 1,024 rows by default (more than 1,023), the per-tile kernels below, where
   //  they are faster: the laptop's 125H at chunk 4096, per tile / GEMM: pp512 151 / 112-123, pp1024 141-143 /
@@ -204,7 +212,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  superblocks with zero bytes, which decode to zero codes and zero scales, and moe_quant (-DFV) writes h's tail as
   //  zeros with scale 0, so the padded blocks add exact zeros. Ahead of moe_rg and the per-tile down)
   const bool ink_dn = ink_g && ink_gemm_part_ok(L, 2) && Fp % 256 == 0;
-  const bool rg_down = !ink_dn && !down_tile && rg_ok && (rgx || q2g || T < rg_max || !gemm_ok);
+  const bool rg_down = !ink_dn && !down_tile && rg_ok && !q2dn && (rgx || q2g || T < rg_max || !gemm_ok);
   const bool use_gemm = !use_rg && gemm_ok && tm == 16 && T >= gemm_min;
   // (ARC_MOE_GEMM_PAD: gate / up alone through decode + GEMM, padded experts; their down stays on moe_rg, rg_down)
   const bool use_gemm_gu = use_gemm || ink_g ||
@@ -277,6 +285,9 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   const bool q2f_fit = q2f_e == "256" ? false : q2f_e == "fit" ? true : gd.q2f_fit;
   const bool gu_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[0], false) &&
                                   q2f_t1_fits128(L.ex_type[1], false));
+  // (a Q4_K down stays at 4 rows and 256 registers: at 2 rows it fits 128 without spills (ocloc 26.40, mtl-h / arl-h)
+  //  and is bit for bit, but the laptop's 125H measured moe_down 341 / 332 -> 382 / 381 ms over 64 tokens, A B B A,
+  //  Qwen4 35B precise, 2026-12-09: slower, not taken)
   const bool dn_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[2], true));
   x.gu_grf256 = gu_q2f256 || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
   x.dn_grf256 = dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35));
@@ -719,7 +730,9 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     // (per-32 types: the Q8_0 form, ARC_INK_MOE_GEMM only; NVFP4 there exact per 16, the Q8_16 form (gemm.cl QTYPE
     //  9, decode.cl -DW8_NV16), as the per-tile kernels read it, from the expert cache; ARC_NVFP4_FOLD=1 folded per 32)
     const bool nv16g = xc_ && hp.inkling && L.ex_type[i] == GGML_NVFP4 && !x.nv_fold;
-    const int gqt = nv16g ? 9 : moe_gemm_qtype(L.ex_type[i]);
+    // (x.q2dn: a two-pass model's Q4_K / Q5_K down with its mins, layout 103, on DP4a tiles)
+    const bool dmin = x.q2dn && i == 2;
+    const int gqt = nv16g ? 9 : dmin ? 100 + w8_variant_mins(L.ex_type[i]) : moe_gemm_qtype(L.ex_type[i]);
     // (the native forms ARC_INK_MOE_GEMM brings, Q8_0 (8) and Q8_16 (9), on DP4a tiles: gemm_x8.cl (8-lane XMX,
     //  ARC_MOE_X8) takes W8 and H8 layouts only and stops with an #error for them, and the XMX start check
     //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
@@ -734,7 +747,7 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
               cl_.sg8 ? "8-lane XMX has no native-type tile"
               : gqt == 9 ? "Q8_16 has no XMX tile"
                          : "the XMX start check did not pass the Q8_0 tile");
-    const int gxmx = native && (cl_.sg8 || gqt == 9 || q8_dp4a) ? 0 : -1;
+    const int gxmx = dmin || (native && (cl_.sg8 || gqt == 9 || q8_dp4a)) ? 0 : -1;
     // (ARC_MOE_XW8: the wide 8-lane XMX tile, its own launch shape: XW_NC column groups a sub-group, XW_WGX sub-groups
     //  side by side)
     int xnc = 0, xwg = 0;
@@ -748,22 +761,24 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     const size_t ny = (std::max<size_t>(64, (size_t)cur_T_ * hp.n_expert_used / 16 / (NE / G) + G) + mwy - 1) / mwy * mwy;
     for (int e0 = 0; e0 < NE; e0 += G) {
       if (xc_)
-        decode_w8_x(L, i, e0, G, N, K, nv16g ? " -DW8_NV16" : "");
+        decode_w8_x(L, i, e0, G, N, K, nv16g ? " -DW8_NV16" : dmin ? " -DW8_MINS" : "");
       else
-        decode_w8(L.ex_sub[i][e0 / G], L.ex_type[i], G * N, K, moe_wq_, moe_wh_);
+        decode_w8(L.ex_sub[i][e0 / G], L.ex_type[i], G * N, K, moe_wq_, moe_wh_, false, dmin);
       // (gate / up: h rows of Fp, as the per-tile kernels and moe_rg write them; Fp = F unless the experts are padded)
       int M = i == 2 ? slots_ : Mp, NN = N, KK = K, ldc = i == 2 ? N : Fp, e1 = e0 + G, um = i == 2 ? 0 : 1,
           us = i == 2 ? 1 : 0;
       // (x.q2gemm, a two-pass model's gate / up (its down stays on moe_rg, plan_experts): the GEMM on the values, then
       //  on their residual (the quantizer's second rows, q2_aq_), added; the up projection into mh2_ and silu(gate) x up
       //  after both, as moe_rg does)
-      if (x.q2gemm && i == 2) throw std::logic_error("moe_gemm: a two-pass model's down projection (moe_rg's)");
+      if (x.q2gemm && i == 2 && !x.q2dn) throw std::logic_error("moe_gemm: a two-pass model's down projection (moe_rg's)");
       for (int ps = 0; ps < (x.q2gemm ? 2 : 1); ++ps) {
-        cl_mem a = i == 2 ? mhq_ : ps ? from(aq_, q2_aq_) : aq_;
-        cl_mem as = i == 2 ? mhsc_ : ps ? from(asc_, q2_sc_) : asc_;
+        // (the down's second pass: the residual rows moe_quant wrote at q2m_hq_ / q2m_sc_, and their sums)
+        cl_mem a = i == 2 ? (ps ? from(mhq_, q2m_hq_) : mhq_) : ps ? from(aq_, q2_aq_) : aq_;
+        cl_mem as = i == 2 ? (ps ? from(mhsc_, q2m_sc_) : mhsc_) : ps ? from(asc_, q2_sc_) : asc_;
+        cl_mem ab = dmin ? (ps ? from(msum_, (size_t)slots_ * (Fp / 16) * 2) : msum_) : absum_;
         cl_mem c = i == 2 ? my_ : (x.q2gemm && i == 1 ? mh2_ : mh_);
         int acc = x.q2gemm ? ps : i == 1 ? 2 : 0;
-        set_args(k, 0, moe_wq_, moe_wh_, a, as, absum_, c, M, NN, KK, ldc, acc, mtiles_, mtstart_, e0, e1, stok_, um,
+        set_args(k, 0, moe_wq_, moe_wh_, a, as, ab, c, M, NN, KK, ldc, acc, mtiles_, mtstart_, e0, e1, stok_, um,
                  swt_, us);
         if (ink_up) set_last_arg(k, ink_esc_gu(L.il));  // (gemm.cl -DMOE_SITU: the last argument, 19)
         size_t gws[2] = {(size_t)N, ny}, lws[2] = {16 * (size_t)cg, (size_t)mwy};

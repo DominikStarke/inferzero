@@ -312,7 +312,15 @@ __kernel void moe_gateup(__global const uint* wg, __global const ushort* sg, __g
 #define FV F
 #endif
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void moe_quant(__global const float* h, int F, int S, __global char* hq, __global float* hsc) {
+// (-DMSUM, the two-pass down through decode + GEMM with mins, gemm.cl 103: each 16-value block's sum of its int8 codes
+//  too, int16 [F / 64][S][4] in hs (a slot's four sums of a 64-value group side by side: the GEMM's tile gathers them
+//  per lane by its slot in one 8-byte read), the residual's MSUM shorts further on: the min term's activation sums)
+#ifdef MSUM
+#define MSUM_ARG , __global short* hs
+#else
+#define MSUM_ARG
+#endif
+__kernel void moe_quant(__global const float* h, int F, int S, __global char* hq, __global float* hsc MSUM_ARG) {
   const int s = get_group_id(0), r = get_group_id(1), lane = get_sub_group_local_id();
   const int base = s * 256 + 16 * lane;
   float v[16];
@@ -326,6 +334,14 @@ __kernel void moe_quant(__global const float* h, int F, int S, __global char* hq
   uint pk[4] = {0, 0, 0, 0};
 #pragma unroll
   for (int i = 0; i < 16; ++i) pk[i / 4] |= (uint)(convert_int_rte(v[i] * inv) & 0xFF) << (8 * (i % 4));
+#ifdef MSUM
+  {
+    int sm = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) sm += convert_int_rte(v[i] * inv);
+    hs[(((size_t)s * 4 + lane / 4) * S + r) * 4 + (lane & 3)] = (short)sm;
+  }
+#endif
   vstore4((uint4)(pk[0], pk[1], pk[2], pk[3]), 0, (__global uint*)(hq + (size_t)r * F + base));
   if ((lane & 1) == 0) hsc[((size_t)s * 8 + lane / 2) * S + r] = amax / 127.0f;
 #ifdef Q2M  // (two-pass mode: the rounding residual, same layout, Q2M bytes / Q2MS floats further on)
@@ -340,6 +356,14 @@ __kernel void moe_quant(__global const float* h, int F, int S, __global char* hq
   uint rk[4] = {0, 0, 0, 0};
 #pragma unroll
   for (int i = 0; i < 16; ++i) rk[i / 4] |= (uint)(convert_int_rte(v[i] * rinv) & 0xFF) << (8 * (i % 4));
+#ifdef MSUM
+  {
+    int sm = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) sm += convert_int_rte(v[i] * rinv);
+    hs[MSUM + (((size_t)s * 4 + lane / 4) * S + r) * 4 + (lane & 3)] = (short)sm;
+  }
+#endif
   vstore4((uint4)(rk[0], rk[1], rk[2], rk[3]), 0, (__global uint*)(hq + Q2M + (size_t)r * F + base));
   if ((lane & 1) == 0) hsc[Q2MS + ((size_t)s * 8 + lane / 2) * S + r] = rmax / 127.0f;
 #endif
