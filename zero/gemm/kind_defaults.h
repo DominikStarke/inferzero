@@ -45,7 +45,8 @@ namespace gemm {
 //    card measures it (the SLM's banks differ by family)
 //  - fa_vb: attn_fa reads a value row as two sub-group block reads and writes its output the same way (-DFA_VB, the
 //    plan's vb, bit for bit; not in the QSA decode's key split): on for Xe-LPG (Meteor Lake, Qwen4 precise pp4096 A B B A:
-//    attention 2,581 -> 1,889 ms, -27 %; 271.8 -> 287.2 tok/s, 2026-12-08), off elsewhere until a card measures it
+//    attention 2,581 -> 1,889 ms, -27 %; 271.8 -> 287.2 tok/s, 2026-12-08) the 140T (with HC_W8 and MOE_Q2_GEMM below, #127)
+//    and the B390 (#126, pp16384 +7 %), off elsewhere until a card measures it
 struct KindAttn {
   bool fx, q8x;
   int fa_gq, fa_gq_nodpas;
@@ -65,9 +66,12 @@ inline constexpr KindAttn kAttnDp4a{false, false, 2, 2, 32, 2, false, 1, false, 
 // (Xe-LP, an iGPU or DG1: kAttnDp4a with attn_fa at 1 q head a sub-group)
 inline constexpr KindAttn kAttnXeLP{false, false, 1, 1, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
 inline constexpr KindAttn kAttnXeLPG{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, true, 0, true};
-// (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured)
-inline constexpr KindAttn kAttnXeLPGPlus{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
+// (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured; vb since 2026-12-08, #127)
+inline constexpr KindAttn kAttnXeLPGPlus{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 0, true};
 inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
+// (Xe3-LPG, the B390: the 16-lane XMX values with vb since 2026-12-08: gee456, #126, Qwen4 pp16384 A B B A on .11,
+//  vb=0 409 / 390 -> vb=1 434 / 423 tok/s, about +7 %)
+inline constexpr KindAttn kAttnXe3LPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 0, true};
 // (the B-series: the iGPUs' 16-lane XMX values, attn_fa's 8 q heads a sub-group on Linux)
 inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 8};
 inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
@@ -122,7 +126,9 @@ struct KindEntry {
   // prose / 0.0017 code against f32): on the B-series and Xe3-LPG since 2026-12-08 (a B580, #123: the mixers' kernels at
   // 4K 900 -> 231 ms; a B390, #126: 276 -> 289 tok/s, one order). On Xe-LPG too since the same day: the laptop's 125H,
   // Qwen4 UD-IQ4_XS pp4096 A B B A, fast +7.6 %, precise +10 %; dramaDM's 125H (#129) precise 183.27 -> 199.38 tok/s,
-  // the mixers 4,053 -> 620 / 542 ms. Not the 140T until its owner measures it. Off elsewhere until measured
+  // the mixers 4,053 -> 620 / 542 ms. On the 140T too since 2026-12-08, with MOE_Q2_GEMM and the attention's vb (tof06,
+  // #127, Qwen4 precise pp4096 A B B A on .10, the three together: 177.2 / 178.9 -> 196.9 / 197.7 tok/s, +10.9 %).
+  // Off elsewhere until measured
   bool hc_w8 = false;
   // moe_rg's XMX form on 16 lanes in tiles of 32 / 64 slots (decode_moe.cl -DRG_TM, ARC_MOE_RG_TM; bit for bit, each
   // slot's steps the 16-slot tile's): each weight row decoded once for 32 / 64 slots, not once per 16. 0 scratch
@@ -137,9 +143,9 @@ inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
       {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLP},
       {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG, true, 16, false, false, true},
-      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus},
+      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, false, 16, false, false, true},
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
-      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16, true, 16, false, false, true},
+      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXe3LPG, true, 16, false, false, true},
       {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true},
       {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG, true, 16, true, true, true},
       {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
@@ -169,7 +175,8 @@ struct GpuDefaults {
   int moe_rg_th = 16;      // (KindEntry::moe_rg_th)
   int moe_rg_tm = 16;      // (KindEntry::moe_rg_tm)
   bool moe_rg_xmx = false, moe_rg_fold = false, hc_w8 = false;  // (KindEntry's)
-  bool moe_q2_gemm = false;  // a two-pass model's long chunks' gate / up through decode + GEMM (expert.h q2gemm)
+  bool moe_q2_gemm = false;  // a two-pass model's long chunks' gate / up through decode + GEMM (expert.h q2gemm): Xe-LPG,
+                             // and the 140T since 2026-12-08 (#127, with hc_w8 and vb: +10.9 % precise pp4096)
 
   // decode_w8_sb (decode.cl) with its superblock loops unrolled (-DW8_UNROLL; ARC_W8SB_UNROLL=0 / 1): on the kinds with
   // 64-byte registers (lanes16), where the rolled loops read the superblock's copy at run-time offsets and it went to
@@ -210,7 +217,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   // (Xe-LPG, 2026-12-08: the laptop's 125H, Qwen4 UD-IQ4_XS precise mode pp4096 A B B A 238.4 -> 279.2 tok/s, its
   //  IQ4_XS gate / up 4,913 -> 1,808 ms plus 676 ms of decode_w8, KL against f32 as moe_rg's; the other kinds
   //  unmeasured)
-  d.moe_q2_gemm = k == Kind::XeLPG;
+  d.moe_q2_gemm = k == Kind::XeLPG || k == Kind::XeLPGPlus;
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
