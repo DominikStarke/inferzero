@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **New, opt-in: `ARC_MOE_RG_TH=8` for the Arc 140T and the A770 / A-series to try on MoE prompts.**
+  - The MoE expert kernel works on half its tokens at a time, so its sums fit in the registers. With the compiler
+    those GPUs use, it otherwise spills to memory in many expert types (IQ4_XS, IQ2_S, IQ3_S, IQ3_XXS among them).
+  - Same output bit for bit. 18 % slower on the laptop's Core Ultra 5 125H, which does not spill without it, so it is
+    off by default; it becomes the default on a GPU where its owner measures it faster.
+
 - **MoE prompts on XMX for Unsloth's UD files too (B-series, Lunar Lake, Panther Lake), opt-in:
   `ARC_MOE_RG_KQ=1 ARC_MOE_RG_XMX=1`.**
   - Expert matrices in Q4_K / Q5_K can now run on XMX. Before, one such matrix in a layer (Qwen4 35B-A3B

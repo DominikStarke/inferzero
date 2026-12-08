@@ -696,6 +696,9 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #define RG_TP 4  // tokens per step (no spills with 256 registers for IQ3_XXS / IQ4_XS / Q3_K; 8 or 16 spill)
 #endif
 #define RG_TM 16
+#ifndef RG_TH
+#define RG_TH RG_TM  // (slots a half-pass of the tile: 16, one pass; 8 with ARC_MOE_RG_TH=8, zero/gemm/kind_defaults.h moe_rg_th)
+#endif
 // -DRG_Q2A=<bytes> -DRG_Q2S=<floats> (2026-12-08, zero/gemm/strategies/expert.h moe_rg): a two-pass model's (Qwen4's)
 // values and their residual in one launch, the residual's int8 rows RG_Q2A bytes after aq and its scales RG_Q2S floats
 // after asc. Each block's weights are decoded once for both; each pass keeps its own sums in the order of its own launch,
@@ -985,11 +988,16 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #else
     __global const uchar* wrow = raw + ((size_t)e * N + n) * nsb * BBP;
 #endif
-    float res[RG_NP][RG_TM];
+    // (-DRG_TH=8: the tile's 16 slots in two halves of 8, each over the whole row: half the sums live, the weights
+    //  decoded twice; each slot's steps in the same order, so the same results bit for bit)
+#pragma unroll 1
+    for (int h0 = 0; h0 < RG_TM; h0 += RG_TH) {
+    if (h0 >= nr) break;  // (a tile of 8 slots or fewer: one half)
+    float res[RG_NP][RG_TH];
 #pragma unroll
     for (int ps = 0; ps < RG_NP; ++ps)
 #pragma unroll
-      for (int m = 0; m < RG_TM; ++m) res[ps][m] = 0.0f;
+      for (int m = 0; m < RG_TH; ++m) res[ps][m] = 0.0f;
     for (int s = 0; s < nsb; ++s) {
 #ifdef RG_VB
       __global const uchar* sbp = wrow + (size_t)s * BBP;
@@ -1006,11 +1014,11 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
       }
       const uchar* p = (const uchar*)sbu;
 #endif
-      float tq[RG_NP][RG_TM];
+      float tq[RG_NP][RG_TH];
 #pragma unroll
       for (int ps = 0; ps < RG_NP; ++ps)
 #pragma unroll
-        for (int m = 0; m < RG_TM; ++m) tq[ps][m] = 0.0f;
+        for (int m = 0; m < RG_TH; ++m) tq[ps][m] = 0.0f;
       float d = 0.0f;
 #pragma unroll
       for (int j = 0; j < 4; ++j) {
@@ -1037,11 +1045,11 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
         const int8 blo = as_int8((uint8)(lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7]));
         const int8 bhi = as_int8((uint8)(hi[0], hi[1], hi[2], hi[3], hi[4], hi[5], hi[6], hi[7]));
 #pragma unroll
-        for (int tg = 0; tg < RG_TM / 8; ++tg) {
+        for (int tg = 0; tg < RG_TH / 8; ++tg) {
           short al[8], ah[8];
 #pragma unroll
           for (int r = 0; r < 8; ++r) {
-            __global const ushort* ap = (__global const ushort*)(aqp + (size_t)RG_B(tokl, tg * 8 + r) * K + s * 256 + j * 64);
+            __global const ushort* ap = (__global const ushort*)(aqp + (size_t)RG_B(tokl, h0 + tg * 8 + r) * K + s * 256 + j * 64);
             al[r] = as_short(intel_sub_group_block_read_us(ap));       // values 0 .. 31 of the chunk
             ah[r] = as_short(intel_sub_group_block_read_us(ap + 16));  // values 32 .. 63
           }
@@ -1062,25 +1070,25 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
           for (int r = 0; r < 8; ++r) {
             const int m = tg * 8 + r;
 #if PER32
-            res[ps][m] = fma(RG_B(avl, m) * dl, (float)cv0[r], fma(RG_B(avh, m) * d, (float)cv1[r], res[ps][m]));
+            res[ps][m] = fma(RG_B(avl, h0 + m) * dl, (float)cv0[r], fma(RG_B(avh, h0 + m) * d, (float)cv1[r], res[ps][m]));
 #elif RG_MIN
             // (the DP4a form's steps below, the same integers: bit for bit)
             const float tlo = dl * (float)(cv0[r] * a0) - dmin * (float)(mn0 * sv0[r]);
             const float thi = d * (float)(cv1[r] * b0) - dmin * (float)(hm0 * sv1[r]);
-            res[ps][m] = fma(RG_B(avl, m), tlo, fma(RG_B(avh, m), thi, res[ps][m]));
+            res[ps][m] = fma(RG_B(avl, h0 + m), tlo, fma(RG_B(avh, h0 + m), thi, res[ps][m]));
 #else
             const float plo = (float)cv0[r] * (float)a0, phi = (float)cv1[r] * (float)b0;
-            tq[ps][m] = fma(RG_B(avl, m), plo, fma(RG_B(avh, m), phi, tq[ps][m]));
+            tq[ps][m] = fma(RG_B(avl, h0 + m), plo, fma(RG_B(avh, h0 + m), phi, tq[ps][m]));
 #endif
           }
         }
 #else
 #pragma unroll
-        for (int mg = 0; mg < RG_TM; mg += RG_TP) {
+        for (int mg = 0; mg < RG_TH; mg += RG_TP) {
           uint aw[RG_TP];
 #pragma unroll
           for (int q = 0; q < RG_TP; ++q)
-            aw[q] = intel_sub_group_block_read((__global const uint*)(aqp + (size_t)RG_B(tokl, mg + q) * K + s * 256 + j * 64));
+            aw[q] = intel_sub_group_block_read((__global const uint*)(aqp + (size_t)RG_B(tokl, h0 + mg + q) * K + s * 256 + j * 64));
 #if RG_SC32 || RG_MIN
           int c0[RG_TP], c1[RG_TP];
 #pragma unroll
@@ -1096,7 +1104,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
           for (int q = 0; q < RG_TP; ++q) {
             const int m = mg + q;
 #if PER32
-            res[ps][m] = fma(RG_B(avl, m) * dl, (float)c0[q], fma(RG_B(avh, m) * d, (float)c1[q], res[ps][m]));
+            res[ps][m] = fma(RG_B(avl, h0 + m) * dl, (float)c0[q], fma(RG_B(avh, h0 + m) * d, (float)c1[q], res[ps][m]));
 #elif RG_MIN
             // (each block's term as the per-tile kernels' moe_term: d x (scale x dot) - dmin x (min x the slot's
             //  activation sum), both products exact in int, then times the block's activation scale into the sum; the
@@ -1108,16 +1116,16 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
             const int slo = RG_B(sa, 0), shi = RG_B(sa, 8);
             const float tlo = dl * (float)(c0[q] * a0) - dmin * (float)(mn0 * slo);
             const float thi = d * (float)(c1[q] * b0) - dmin * (float)(hm0 * shi);
-            res[ps][m] = fma(RG_B(avl, m), tlo, fma(RG_B(avh, m), thi, res[ps][m]));
+            res[ps][m] = fma(RG_B(avl, h0 + m), tlo, fma(RG_B(avh, h0 + m), thi, res[ps][m]));
 #elif defined(RG_IMUL)
             const int plo = c0[q] * (short)a0, phi = c1[q] * (short)b0;
-            tq[ps][m] = fma(RG_B(avl, m), (float)plo, fma(RG_B(avh, m), (float)phi, tq[ps][m]));
+            tq[ps][m] = fma(RG_B(avl, h0 + m), (float)plo, fma(RG_B(avh, h0 + m), (float)phi, tq[ps][m]));
 #else
             // (the scale multiply in float: the int product is exact (abs(c0) < 2^20) and both forms round it once,
             //  so the same values; the int32 multiply is emulated (mul + mach) and broke the DP4a chains: ocloc
             //  IQ3_S 288 -> 764 of 1024 DP4a without a wait; -DRG_IMUL: the int form)
             const float plo = (float)c0[q] * (float)a0, phi = (float)c1[q] * (float)b0;
-            tq[ps][m] = fma(RG_B(avl, m), plo, fma(RG_B(avh, m), phi, tq[ps][m]));
+            tq[ps][m] = fma(RG_B(avl, h0 + m), plo, fma(RG_B(avh, h0 + m), phi, tq[ps][m]));
 #endif
           }
 #else
@@ -1137,7 +1145,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
           for (int q = 0; q < RG_TP; ++q) {
             const int m = mg + q;
             const int plo = c0[q] * (short)a0 + c1[q] * (short)a1, phi = c2[q] * (short)b0 + c3[q] * (short)b1;
-            tq[ps][m] = fma(RG_B(avl, m), (float)plo, fma(RG_B(avh, m), (float)phi, tq[ps][m]));
+            tq[ps][m] = fma(RG_B(avl, h0 + m), (float)plo, fma(RG_B(avh, h0 + m), (float)phi, tq[ps][m]));
           }
 #endif
         }
@@ -1148,21 +1156,21 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #pragma unroll
       for (int ps = 0; ps < RG_NP; ++ps)
 #pragma unroll
-        for (int m = 0; m < RG_TM; ++m) res[ps][m] = fma(d, tq[ps][m], res[ps][m]);
+        for (int m = 0; m < RG_TH; ++m) res[ps][m] = fma(d, tq[ps][m], res[ps][m]);
 #endif
     }
     const float rsc = use_scale ? rowscale[rl] : 1.0f;
 #pragma unroll
-    for (int m = 0; m < RG_TM; ++m) {
-      if (m >= nr) break;
-      __global uint* cp = (__global uint*)(C + (size_t)(r0 + m) * ldc + gc * 16);
+    for (int m = 0; m < RG_TH; ++m) {
+      if (h0 + m >= nr) break;
+      __global uint* cp = (__global uint*)(C + (size_t)(r0 + h0 + m) * ldc + gc * 16);
 #if RG_NP > 1
       // (the two launches' steps: the values' pass stored res x rsc, the residual's added res x rsc to it)
-      const float v0 = res[0][m] * RG_B(rsc, m);
-      float v = res[1][m] * RG_B(rsc, m);
+      const float v0 = res[0][m] * RG_B(rsc, h0 + m);
+      float v = res[1][m] * RG_B(rsc, h0 + m);
       v += v0;
 #else
-      float v = res[0][m] * RG_B(rsc, m);
+      float v = res[0][m] * RG_B(rsc, h0 + m);
 #endif
       if (accumulate == 1) {
         v += as_float(intel_sub_group_block_read(cp));
@@ -1177,6 +1185,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
       }
       intel_sub_group_block_write(cp, as_uint(v));
     }
+    }  // (h0)
   }
 }
 #endif  // RG_SG8
