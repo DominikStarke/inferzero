@@ -80,6 +80,50 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the RAM tier in slots where record sizes are close, no slivers elsewhere, and its size checked
+  (#133)** (`ExpertStore::set_complement` / `tier_bytes` in `zero/expert_store.h`, `TierFree::set_sizes` in
+  `zero/tier_free.h`, `fit_tier_to_complement` and the hand-set cap in `zero/engine_stream.h`; host model
+  `tests/test_tier_free.cpp` case 8):
+  - Before: in complement mode, a free record was a range merged with its neighbours, and a record was cut from the
+    best fit. StealthDrifter's B580 (the 35B Q3_K_M, records of 1.38 and 1.51 MB, a 6.85 GiB complement) showed:
+    - `--expert-ram-gb 7.5`: free 0.39 GB in 1,157 ranges, the largest 1.38 MB, ~0.39 GB waiting, the tier full and
+      evicting;
+    - `--expert-ram-gb 8.5`: free 1.10 GB in 1,437 ranges.
+  - After:
+    - Record sizes within an eighth of each other: every record takes a slot of the largest size.
+    - Sizes further apart: the best-fitting range that leaves nothing, or at least the smallest record (else the
+      plain best fit).
+    - One record size: neither applies. Every choice is the one of before, call for call (case 6).
+  - The model (5,086 experts, 1 GiB pieces, 300,000 cache events, xcache.h's eviction). Idle: bytes counted as the
+    tier's that hold no expert, the mean over the second half. End: the free bytes and ranges at the end, as in the
+    room line:
+
+    | tier, mix of sizes | merged (before) | no slivers | slots at 1.51 MB (now, for these sizes) | his run |
+    |---|---|---|---|---|
+    | 7.5 GiB, steady 50 / 50 | idle 0.18 GB; end 0.19 GB in 802 ranges; 0 evicted | 0.13; 0.13 in 109; 0 | 0.34; 0 | free 0.39 GB in 1,157 ranges, evicting |
+    | 7.5 GiB, moving 90 / 10 to 10 / 90 | 0.76; 0.91 in 1,628; 3,157 evicted | 0.80; 0.91 in 1,455; 4,377 | 0.32; 0 | |
+    | 8.5 GiB, steady | 0.18; 0.19 in 802 | 0.13; 0.13 in 109 | 0.34 | free 1.10 GB in 1,437 ranges |
+    | 8.5 GiB, moving | 1.26; 1.49 in 1,641 | 1.24; 1.47 in 1,050 | 0.32 | |
+
+    His two states sit between the model's two mixes, nearer the moving one (at 8.5 GiB: 1.10 GB in 1,437 ranges
+    against the model's 1.49 GB / 1,641 moving and 0.19 GB / 802 steady). The model leaves out the waiting records,
+    which split ranges too.
+  - Slots cost a fixed ~0.33 GB here (each 1.38 MB record pads to 1.51) whatever the mix. No-sliver is better on a
+    steady mix (0.13) but no help on a moving one. Slots apply only where the padding is at most an eighth.
+  - Tried and dropped: slabs, one record size per 1 GiB piece with a piece back to the pool once empty. Idle 0.28 GB
+    steady, but 2.13 GB on the moving mix with 58,376 evictions: a piece rarely empties.
+  - Waiting records: a demotion's record holds its expert while the copy runs, so it is room the complement uses.
+    Only records freed and not yet given back (`tc_free_`, given back at the next `settle_imm`) hold none. The end
+    line now gives that part on its own, and the slot size with its padding.
+  - The tier's size:
+    - `--expert-ram-gb` / `ARC_XRAM_GB` above the RAM free at load less 4 GiB is lowered to it, with a line (his 7.5
+      with 6.9 free paged Windows out);
+    - the automatic size is lowered to the complement (in slot bytes where slots apply) plus max(1 GiB, an eighth),
+      never raised, with a line when RAM leaves it short.
+  - Memory: never more pinned RAM than before: the automatic size only shrinks, a hand-set size only where the RAM
+    is not there. Speed: to be measured by the owner (the room line and the SSD's bytes, A B B A).
+  - The laptop (125H, which has no tier): golden 50C7814142361C7A, also with `ARC_XRAM_GB=64`.
+
 - **2026-12-08, structured output: what llama.cpp enforces enforced, other keywords refused (#144)**
   (`tools/json_regex.h`, new: a pattern compiled once per schema node into an NFA over code points, run without
   backtracking; `tools/json_constraint.h` `str_value`, `int_value`, `all_of`, prefixItems in `array`, `utf8_len`,

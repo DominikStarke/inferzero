@@ -542,16 +542,37 @@ struct ExpertStore {
   // no reserve()). Records are reused only once nothing still reads them (xcache.h keeps that order), and every
   // decision is made on the caller's thread at fixed points: run to run the same.
   bool complement() const { return comp_ && ram_rec_; }
-  void set_complement(bool on) { comp_ = on; }
-  // a record of `rec` bytes for a demotion, not yet in the tier: cut from the free space (records of any size freed
+  // (the file's expert record sizes, issue #133, 2026-12-08; tests/test_tier_free.cpp case 8 models StealthDrifter's
+  //  B580 with the 35B Q3_K_M, records of 1.38 and 1.51 MB:
+  //  - sizes within an eighth of each other: every record of the tier takes a slot of the largest size, so a freed
+  //    record fits any demotion and no gap is left. Idle 0.32-0.34 GB whatever the mix of sizes, where the merged ranges
+  //    of before left 0.76 GB (7.5 GiB tier) to 1.26 GB (8.5 GiB) idle, with 3,157 evictions at 7.5, once the mix
+  //    moved; his own 8.5 GiB run showed 1.10 GB free in 1,437 ranges;
+  //  - sizes further apart (a slot would waste more than an eighth): the merged ranges with no slivers
+  //    (zero/tier_free.h): idle 0.18 -> 0.13 GB at a steady mix;
+  //  - one size: neither, every choice as before)
+  void set_complement(bool on) {
+    comp_ = on;
+    uint64_t lo = 0, hi = 0;
+    for (const LayerInfo& L : layers)
+      if (L.rec) lo = lo ? std::min(lo, L.rec) : L.rec, hi = std::max(hi, L.rec);
+    slot_ = lo < hi && hi - lo <= lo / 8 ? hi : 0;
+    comp_free_.set_sizes(slot_ ? 0 : lo, slot_ ? 0 : hi);
+  }
+  // the bytes a record of `rec` bytes takes in the tier in complement mode (its slot, where the sizes share one)
+  uint64_t tier_bytes(uint64_t rec) const { return slot_ && rec <= slot_ ? slot_ : rec; }
+  uint64_t slot() const { return slot_; }
+  // a record for a demotion of a `rec`-byte expert, not yet in the tier: cut from the free space (records freed
   // before, merged: zero/tier_free.h), else a new one; nullptr: full
   char* comp_new(uint64_t rec) {
+    rec = tier_bytes(rec);
     std::lock_guard<std::mutex> g(ram_mu_);
     if (char* p = comp_free_.take(rec)) return p;
     return ram_bump(rec);
   }
-  // record p (of rec bytes) free again: nothing reads or writes it any more
+  // the record p of a `rec`-byte expert free again: nothing reads or writes it any more
   void give_back(uint64_t rec, char* p) {
+    rec = tier_bytes(rec);
     std::lock_guard<std::mutex> g(ram_mu_);
     comp_free_.put(p, rec);
   }
@@ -562,7 +583,7 @@ struct ExpertStore {
   }
   uint64_t comp_fits(uint64_t rec) const {  // (records of rec bytes the free space holds now)
     std::lock_guard<std::mutex> g(ram_mu_);
-    return comp_free_.fits(rec);
+    return comp_free_.fits(tier_bytes(rec));
   }
   // expert e of layer l's record taken out of the tier (the cache holds the expert now): the record, or nullptr
   char* unhook(int l, int e) {
@@ -585,6 +606,7 @@ struct ExpertStore {
   // (issue #133: the most tier bytes at once in records copied into but not yet published, or freed but not yet
   //  given back (ensure's chain until its copies ran, a deep prefetch's demotions until join): room not in the tier)
   std::atomic<uint64_t> comp_wait_peak{0};
+  std::atomic<uint64_t> comp_wait_free_peak{0};  // (of them, records freed but not yet given back: no expert in them)
 
   // ---- reads: up to kQD unbuffered reads in flight. dst must be 4 KB aligned (host USM is). set: which of the two
   // sets of read slots (0: the caller's thread, 1: the expert cache's prefetch thread; two threads may read at once).
@@ -672,6 +694,7 @@ struct ExpertStore {
     return r;
   }
   bool comp_ = false;
+  uint64_t slot_ = 0;  // (complement mode: every record's bytes in the tier where the sizes share a slot; 0: own size)
   TierFree comp_free_;  // (complement mode: the free records, merged, zero/tier_free.h)
   std::unique_ptr<std::atomic<char*>[]> ram_rec_;  // (layer * n_expert + expert -> its record in RAM, kPending, null)
   // (key -> the record reserve() set aside, until read() claims it: written before the prefetch thread starts, then
