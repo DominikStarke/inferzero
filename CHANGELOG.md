@@ -8,6 +8,15 @@
     lane. The laptop's 125H, Qwen4 35B-A3B UD-IQ4_XS precise, 4K prompt: attention 2,581 -> 1,889 ms, 272 -> 287 tok/s.
   - Other GPUs try it with `ARC_ATTN_PLAN=vb=1`; `vb=0` gives the old form.
 
+- **MoE models on discrete cards with a RAM tier: the tier no longer leaves room idle in files whose experts come in
+  several sizes (#133).**
+  - A free spot in the tier can now take an expert of any size, where before it waited for one of its own size while
+    experts of another size were dropped and read from the SSD again. On StealthDrifter's B580 with the 35B Q3_K_M,
+    about 0.7 GB of a 7.5 GiB tier sat unused that way.
+  - The session's end line now also shows the tier's free space and how many experts sit in both the GPU's cache and
+    the tier.
+  - Same output. To be measured on the owners' cards.
+
 - **Qwen4 / Flash Next prompts faster on Core Ultra (Meteor Lake) iGPUs: `ARC_HC_W8` is now on by default there.**
   - The mixers run as int8 GEMMs instead of f32. Qwen4 35B-A3B UD-IQ4_XS, 4K prompt: the laptop's 125H precise +10 %,
     fast +7.6 %; another 125H (#129) precise 183.3 -> 199.4 tok/s, its mixers 4,053 -> ~580 ms.

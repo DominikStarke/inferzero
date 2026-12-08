@@ -244,7 +244,8 @@
     ExpertStore& st = xc_->st;
     const int forced = ExpertStore::xbuf_forced();
     const int N = tp_on() ? std::max(1, opt.tp_size) : 1;
-    const uint64_t all = xc_->all_bytes(), held = xc_->cache_bytes + st.ram_cap();
+    // (held: the experts the cache holds, its padding left out (issue #133), and the tier)
+    const uint64_t all = xc_->all_bytes(), held = xc_->cache_real_bytes() + st.ram_cap();
     const double free_ram = (double)plat::ram_available(), after = free_ram - (double)st.ram_cap() * N - 8.0 * GiB;
     // (the rule on discrete cards only, as the tier: an iGPU's cache is that RAM already, and the rule untested there;
     //  ARC_XBUF=1 still forces it. The Researcher's review)
@@ -839,6 +840,25 @@
                  (unsigned long long)x.st.comp_demoted.load(), (unsigned long long)x.st.comp_reused.load(),
                  (unsigned long long)x.st.comp_evicted.load(), (unsigned long long)x.st.comp_lost.load());
         r += m;
+        // (issue #133: room of the tier the complement does not get: bytes allocated but holding no expert (and how
+        //  many records of each size they hold now), the most bytes at once in records waiting to be published or given
+        //  back (ensure's chain until its copies ran, a deep prefetch's or a fill's demotions until they settle), and
+        //  experts held by both the cache and the tier)
+        uint64_t idle = 0, big = 0;
+        size_t nr = 0, twice = 0;
+        x.st.comp_idle(idle, nr, big);
+        for (size_t k = 0; k < x.where.size(); ++k)
+          twice += x.where[k] >= 0 && x.st.ram_src((int)(k / x.NE), (int)(k % x.NE)) != nullptr;
+        char w[200];
+        snprintf(w, sizeof w, "\nRAM tier room: free %.2f GB in %zu ranges (the largest %.2f MB), holding", idle / 1e9, nr, big / 1e6);
+        r += w;
+        for (uint64_t s : xpools::sizes(x.lrec)) {
+          snprintf(w, sizeof w, " %llu x %.2f MB", (unsigned long long)x.st.comp_fits(s), s / 1e6);
+          r += w;
+        }
+        snprintf(w, sizeof w, "; waiting at most %.2f GB; %zu experts in both the cache and the tier",
+                 x.st.comp_wait_peak.load() / 1e9, twice);
+        r += w;
       }
     }
     char h[160];
