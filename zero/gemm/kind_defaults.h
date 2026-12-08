@@ -159,6 +159,22 @@ struct GpuDefaults {
   int moe_rg_th = 16;      // (KindEntry::moe_rg_th)
   bool moe_rg_xmx = false, moe_rg_fold = false, hc_w8 = false;  // (KindEntry's)
   bool moe_q2_gemm = false;  // a two-pass model's long chunks' gate / up through decode + GEMM (expert.h q2gemm)
+
+  // decode_w8_sb (decode.cl) with its superblock loops unrolled (-DW8_UNROLL; ARC_W8SB_UNROLL=0 / 1): on the kinds with
+  // 64-byte registers (lanes16), where the rolled loops read the superblock's copy at run-time offsets and it went to
+  // private memory, ocloc 26.40 bmg-g21 / bmg-g31 / lnl-m / ptl-h: Q6_K 22, IQ4_XS 18, Q4_K with mins 34, requantized
+  // Q4_K 82, Q2_K 62 scratch messages, at 128 or 256 alike; unrolled 0 (Q3_K, Q5_K, IQ types, Q4_1, XCACHE included),
+  // but requantized Q4_K / Q2_K 15-22 at 128 on bmg / lnl-m, 0 at 256 (ptl-h 0 at 128, 2-19 at 256): w8sb_q4k256 builds
+  // those forms at 256. The 32-byte-register kinds keep the rolled loops
+  // (unrolled, mtl-h / dg2-g10 spill 14-16 in requantized Q4_K, rolled 0). 2026-12-08
+  bool w8sb_unroll = false, w8sb_q4k256 = false;
+
+  // the per-tile expert kernels' (moe_gateup_q / moe_down_q) smaller forms at 256 registers where they spill at 128:
+  // the 140T and Alchemist (32-byte registers; their owners' driver 26.40 spills these forms, an A770's logs #125). Not
+  // Xe-LPG: the laptop's 125H (Windows driver 9175) took Qwen4 fast pp512 at 128-token chunks 203.6 / 207.7 -> 196.7 /
+  // 195.2 tok/s with them (A B B A, 2026-12-08); ARC_MOE_SMALL_GRF=256 there to try. Not Xe-LP (no 256 mode). Which
+  // forms: zero/gemm/strategies/expert.h, 2026-12-08
+  bool moe_small256 = false;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -183,6 +199,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  IQ4_XS gate / up 4,913 -> 1,808 ms plus 676 ms of decode_w8, KL against f32 as moe_rg's; the other kinds
   //  unmeasured)
   d.moe_q2_gemm = k == Kind::XeLPG;
+
+  d.w8sb_unroll = e.lanes16;
+  d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
+
+  d.moe_small256 = k == Kind::XeLPGPlus || k == Kind::XeHPG;
   return d;
 }
 

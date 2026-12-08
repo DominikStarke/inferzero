@@ -281,6 +281,7 @@ ARC_MOE_RG_XEMU	tests	no	kind	stays hidden: test / log / profile
 ARC_MOE_RG_XMX	the experts	yes	sweep,kind	the default on the B-series since 2026-12-08 where moe_rg runs anyway (bit for bit; a B60 +4.5 % precise pp4096), =0 off; in place of decode + GEMM only with =1 (a B70 slower so, 2026-11-17)
 ARC_MOE_RL_DN	the experts	yes	kind	catalog + tuner
 ARC_MOE_RL_GU	the experts	yes	kind	catalog + tuner
+ARC_MOE_SMALL_GRF	the experts	yes	kind	the default (256) on the 140T and Alchemist since 2026-12-08 (bit for bit; removes the per-tile expert forms' spills with driver 26.40), =128 off; =256 elsewhere to try (the laptop's 125H 4 % slower at 128-token chunks)
 ARC_MOE_TM	the experts	yes	sweep,kind	catalog + tuner
 ARC_MOE_TM_SMALL	the experts	yes	kind	catalog + tuner
 ARC_MOE_WY	the experts	yes	sweep,kind	catalog + tuner
@@ -376,6 +377,7 @@ ARC_VWGY	the prompt GEMMs	yes	docs	retire
 ARC_W8_MINS	the prompt GEMMs	yes	docs	registry row
 ARC_W8_PARTIAL_GB	the prompt GEMMs	yes	sweep,kind	registry row
 ARC_W8_RESIDENT	the prompt GEMMs	yes	kind	registry row
+ARC_W8SB_UNROLL	the prompt GEMMs	yes	kind	the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)
 ARC_WAIT_STATS	the failsafe	no	kind,userdoc	stays: a documented diagnostic
 ARC_WDDM_BUDGET	memory and the memory plan	no	kind	registry row
 ARC_WH_ARSG	the encoders (vision, audio, speech)	yes	docs	catalog + tuner

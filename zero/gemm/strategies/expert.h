@@ -235,8 +235,21 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  is. At 128 it spilled, ocloc 26.40: Xe-LPG Q4_K / Q5_K / Q6_K 32-70 scratch messages, Alchemist Q4_K / Q5_K
   //  6-41 (the laptop's driver: Q5_K 896 bytes a thread); at 256 none on mtl-h / arl-h / lnl-m / dg2-g10 / bmg-g21 /
   //  ptl-h, Q4_0 / Q8_0 / the K-quants / IQ4_NL / IQ4_XS, with and without XCACHE)
-  x.gu_grf256 = q2f || tm >= 16 || moe_grf256;
-  x.dn_grf256 = q2f || (tm >= 8 && moe_grf256);
+  //  2026-12-08 too: on the 140T and Alchemist (gemm::GpuDefaults::moe_small256) the smaller forms that spill at
+  //  128, ocloc 26.40 (scratch messages at 128, dg2-g10 / arl-h / mtl-h; 0 at 256 on all three, every type checked): gate / up TM 8 the K-quants 22-68, the others 0 / 0 / 21-46; TM 4
+  //  the K-quants 0-37; TM 1 Q3_K / Q5_K 16-42. Down TM 8 every type 67-219; TM 4 every type on mtl-h 14-88, the
+  //  K-quants on dg2-g10 / arl-h 16-42; TM 1-2 Q3_K / Q5_K 10-36, Q4_K TM 2 on mtl-h 12. An A770's logs (#125,
+  //  driver 26.40) showed these spills: TM 8 1,056-1,216 bytes a thread, down TM 8 1,024-1,696.
+  //  Bit for bit: the register file only. ARC_MOE_SMALL_GRF=256 / 128: these forms at 256 / as before on any kind,
+  //  else the kind's default)
+  const auto kq_t = [](uint32_t t) { return t >= GGML_Q2_K && t <= GGML_Q6_K; };
+  const auto k35_t = [](uint32_t t) { return t == GGML_Q3_K || t == GGML_Q5_K; };
+  static const int small_e = getenv("ARC_MOE_SMALL_GRF") ? atoi(getenv("ARC_MOE_SMALL_GRF")) : 0;
+  const bool s256 = small_e == 256 ? true : small_e == 128 ? false : gd.moe_small256;
+  const bool gu_kq = kq_t(L.ex_type[0]) || kq_t(L.ex_type[1]), gu_k35 = k35_t(L.ex_type[0]) || k35_t(L.ex_type[1]);
+  const bool dn_kq = kq_t(L.ex_type[2]), dn_k35 = k35_t(L.ex_type[2]);
+  x.gu_grf256 = q2f || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
+  x.dn_grf256 = q2f || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35));
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
