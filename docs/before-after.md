@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, `--prof`'s bytes and operations for MoE experts, attention, `hc_gemm_f32` and `h8_decode`**
+  (`launch_bytes` / `launch_flops` at their launches: `zero/gemm/strategies/expert.h`, `zero/engine_qwen.h`,
+  `zero/engine.h` `attn_ops` / `attn_f_bytes`, `zero/gemm/strategies/f32.h`, `zero/engine_h8.h`; the chunk's slots per
+  expert read after routing, `zero/engine_moe.h`, only when profiling; the f32 peak probe `f32_tflops`, the
+  operation kinds and the note in `zero/runz.cpp`):
+  - Before: these kernels printed time only ("-"): 63-78 % of a Qwen4 prompt in the owners' logs
+    ([kernel-limits.md](kernel-limits.md)).
+  - What is counted:
+    - Experts: each launch's experts' weight rows once, the slots' activation rows (two passes where precise mode
+      takes two), the outputs (read and written where they accumulate); operations 2 x slots x N x K a pass, slots
+      padded to the tile.
+    - Attention: the K / V of every position up to the chunk's end once, the query and output rows; operations
+      4 x head dim x q heads a (row, key) pair, a row's keys up to its position, at most the window or QSA's top keys.
+      int8 routes on DP4a or XMX, float routes as f32 or f16 on XMX.
+    - `hc_gemm_f32`: the rows, the inputs and the f32 outputs; 2 x M x N x K. `h8_decode`: as `decode_w8`.
+  - The laptop (125H), Qwen4 35B IQ4_XS, README.md (8,172 tokens), 2,048-token chunks, `--prof`:
+    - Precise mode: `attention` 9,532 ms, 82.7 MB a call, 0.25 TFLOPS f32 (7 % of the probed 3.58); `moe_down`
+      337.6 MB a call, 29 % of bandwidth, 2.04 TOPS (16 %); `moe_gateup` 88.2 MB, 79 %, 5.04 TOPS (39 %);
+      `hc_gemm_f32` 79.7 MB, 0.46 TFLOPS (13 %).
+    - Fast mode: `attention` 47.3 MB a call, 3.27 TOPS on DP4a (25 %); `moe_gateup` 87.4 MB, 71 %, 5.31 TOPS (41 %);
+      `moe_down` 101.2 MB, 72 %, 4.61 TOPS (36 %).
+  - Logits: the 35B's golden 50C7814142361C7A with and without `--prof`. No extra memory; the slots' read (one
+    small read a MoE layer) only when profiling.
+
 - **2026-12-08, the RAM tier in slots where record sizes are close, no slivers elsewhere, and its size checked
   (#133)** (`ExpertStore::set_complement` / `tier_bytes` in `zero/expert_store.h`, `TierFree::set_sizes` in
   `zero/tier_free.h`, `fit_tier_to_complement` and the hand-set cap in `zero/engine_stream.h`; host model

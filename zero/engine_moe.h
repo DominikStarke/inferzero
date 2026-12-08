@@ -127,6 +127,16 @@
         run("moe_scatter", k, 1, &g1, &l1);
       }
     }
+    // (--prof only: each expert's slots in this chunk, from moe_scan's offsets (it clears the counts), for the expert
+    //  kernels' bytes and operations (prof_x, expert.h). One read a layer in profiled runs; nothing else reads it.
+    //  Not on a split model, whose masked experts' slots the last offset would count)
+    prof_cnt_.clear();
+    if (profile && !(T == 1 && !q2g) && !tp_moe()) {
+      std::vector<int> off(hp.n_expert);
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, moffs_, CL_TRUE, 0, off.size() * 4, off.data(), 0, nullptr, nullptr));
+      prof_cnt_.resize(hp.n_expert);
+      for (int e = 0; e < hp.n_expert; ++e) prof_cnt_[e] = (e + 1 < hp.n_expert ? off[e + 1] : n) - off[e];
+    }
     // (ARC_DUMP_ROUTES=file: append the experts every token chose in this layer, for expert-cache studies:
     //  int32 layer, int32 tokens, then tokens x NU int32 expert ids)
     static FILE* routes = getenv("ARC_DUMP_ROUTES") ? fopen(getenv("ARC_DUMP_ROUTES"), "ab") : nullptr;

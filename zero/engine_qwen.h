@@ -311,6 +311,8 @@
       set_args(k, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, win, nlo, nhi, qsa_mask_, qmw);
       const int tpw = attn_tpw(), lsz = attn_lsz();  // (the attention plan's: zero/gemm/attn_plan.h)
       size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
+      // (--prof: the masks keep each row's top qsa_topk keys)
+      launch_bytes(attn_bytes(nkv, hd, pos0 + T, T, nh, 0), attn_ops(nh, hd, pos0, T, hp.qsa_topk));
       run("attention", k, 2, gws, lws);
       return;
     }
@@ -325,9 +327,11 @@
       int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
       size_t gws[2] = {(size_t)ns * 16, (size_t)(nkv * nsp)}, lws[2] = {16, (size_t)nsp};
+      launch_bytes(attn_bytes(nkv, hd, p + 1, 1, nh, ns), attn_ops(nh, hd, p, 1, hp.qsa_topk));
       run("attention", kd, 2, gws, lws);
       set_args(k_attn_comb_, 0, apart_, ns, nn, o_, row, hdd, prow);
       size_t g1 = (size_t)nn * hd, l1 = 64;
+      launch_bytes(attn_comb_bytes(hd, nn, ns));
       run("attn_combine", k_attn_comb_, 1, &g1, &l1);
     }
   }
@@ -379,6 +383,7 @@
         set_args(k, 0, from(qf_, (size_t)r0 * nh * hd * 4), L.kc, L.vc, cp, nn, nk, pp, MM, from(o_, (size_t)r0 * nh * hd * 4),
                  w, nlo, nhi, ns, fa_part_);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)n * ns}, lws[3] = {16, 1, 1};
+        launch_flops(attn_f_bytes(nkv, hd, p0 + n, n, nh), attn_ops(nh, hd, p0, n, 0));
         run("attention", k, 3, gws, lws);
         cl_kernel kc2 = kernel("ops", fd, "attn_fa_gc");
         set_args(kc2, 0, fa_part_, nn, pp, MM, from(o_, (size_t)r0 * nh * hd * 4), w, nlo, nhi);
@@ -395,6 +400,7 @@
       set_args(k, 0, from(qf_, (size_t)r0 * nh * hd * 4), L.kc, L.vc, cp, nn, nk, pp, MM, from(o_, (size_t)r0 * nh * hd * 4),
                w, nlo, nhi);
       size_t gws[3] = {(size_t)16 * fs, (size_t)nkv, (size_t)(n + gr - 1) / gr}, lws[3] = {(size_t)16 * fs, 1, 1};
+      launch_flops(attn_f_bytes(nkv, hd, p0 + n, n, nh), attn_ops(nh, hd, p0, n, 0));
       run("attention", k, 3, gws, lws);
     };
     if (!batch_.empty()) {  // a batched pass: each sequence's rows with its slot's caches and position (T <= 8)
@@ -532,6 +538,8 @@
         set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, pp, tt, o_, qsa_mask_, qmw, qr);
         const int hpg = hp.n_head / hp.n_head_kv, tq = 8 * nt, lsz = 16 * nt * nhw;
         size_t gws[2] = {(size_t)(T + tq - 1) / tq * lsz, (size_t)hp.n_head_kv * (hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+        // (--prof: f16 products on XMX; the sparse masks keep each row's top qsa_topk keys)
+        launch_flops(attn_f_bytes(hp.n_head_kv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0), true);
         run("attention", k, 2, gws, lws);
         return;
       }
@@ -546,6 +554,7 @@
     set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, nkv, pp, tt, o_, qsa_mask_, qmw, qr);
     if (split) set_args(k, 12, ns, fa_part_);
     size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)((T * ns + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
+    launch_flops(attn_f_bytes(nkv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0));
     run("attention", k, 3, gws, lws);
     if (split) {
       cl_kernel combine = kernel("ops", defs, "qsa_fa_combine");
@@ -630,7 +639,7 @@
       int p0 = pos, cx = ctx, nn = nh, TT = T, w = 0;
       set_args(kp, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nn, p0, TT, o_, w);
       size_t gws[2] = {(size_t)(T + ap.ps_tpw - 1) / ap.ps_tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
-      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));  // (--prof's bytes: every position to the chunk's end)
+      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0), attn_ops(nh, hd, pos, T, 0));  // (--prof: every position to the chunk's end)
       run("attention", kp, 2, gws, lws);
     } else if (ar == gemm::AttnRoute::Fx) {
       // (plain causal prompts as flash attention on XMX: zero/xe2/engine_xe2.h)
@@ -640,7 +649,7 @@
       set_args(k_attn_fx_, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nh, p0, T, o_, win, nlo, nhi);
       size_t gws[2], lws[2];
       attnfx_grid(T, nkv, gws, lws);
-      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));
+      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0), attn_ops(nh, hd, pos, T, 0), true);
       run("attention", k_attn_fx_, 2, gws, lws);
     } else if (ar == gemm::AttnRoute::Q8 || ar == gemm::AttnRoute::Q8x) {
       attn_note(ar, T, ar == gemm::AttnRoute::Q8x ? "on XMX, checked" : "DP4a");
@@ -649,13 +658,14 @@
       set_args(k_attn_q8_, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nh, p0, T, o_, win, nlo, nhi);
       const int tpw = attn_tpw(), lsz = attn_lsz();
       size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
-      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0));
+      launch_bytes(attn_bytes(nkv, hd, pos + T, T, nh, 0), attn_ops(nh, hd, pos, T, 0), ar == gemm::AttnRoute::Q8x);
       run("attention", k_attn_q8_, 2, gws, lws);
     } else {
       attn_note(ar, T, "float");
       int p0 = pos, cx = ctx;
       set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
       size_t gws[3] = {16, (size_t)(nh / ap.fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
+      launch_flops(attn_f_bytes(nkv, hd, pos + T, T, nh), attn_ops(nh, hd, pos, T, 0));
       run("attention", k_attn_, 3, gws, lws);
     }
     const int a_out = act32_for(true);

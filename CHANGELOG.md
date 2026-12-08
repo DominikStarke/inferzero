@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **`--prof` counts bytes and operations for the biggest prompt kernels too.** `moe_gateup` and `moe_down` (every
+  per-tile, `moe_rg` and `moe_gemm` form, from the chunk's slots per expert), `attention` (every route: the int8
+  ones, XMX included, and the float ones), `hc_gemm_f32` and `h8_decode` now print MB a call, GB/s and the share of
+  bandwidth, and the products' TOPS with their share of the peak. Together they were 63-78 % of a Qwen4 prompt with
+  no counts. Float kernels print TFLOPS against a measured f32 peak (a probe at the first profile, `f32_peak`); f16
+  products on XMX count against half the int8 XMX peak; the note above the table names the peaks. Profiling only: the
+  logits are unchanged.
 - **MoE models on discrete cards: the RAM tier wastes less room in files with two record sizes, and its size is
   safer (#133).**
   - Where a file's expert records differ by at most an eighth (StealthDrifter's 35B Q3_K_M: 1.38 and 1.51 MB), each
