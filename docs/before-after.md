@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the per-tile expert kernels' smaller forms at 256 registers on the 140T and Alchemist (bit for bit)**
+  (`zero/gemm/strategies/expert.h` `gu_grf256` / `dn_grf256`; `zero/gemm/kind_defaults.h` `moe_small256`;
+  `ARC_MOE_SMALL_GRF`):
+  - Before: `moe_gateup_q` / `moe_down_q` at 128 registers below 16 tokens a tile (fast mode; precise mode's fused two
+    passes were at 256 already). An A770's logs (#125, driver 26.40): gate / up TM 8 1,056-1,216 bytes a thread, down
+    TM 8 1,024-1,696. ocloc 26.40 at 128, scratch messages (dg2-g10 / arl-h / mtl-h): gate / up TM 8 the K-quants
+    22-68 and the other types 0 / 0 / 21-46, TM 4 the K-quants 0-37, TM 1 Q3_K / Q5_K 16-42; down TM 8 every type
+    67-219, TM 4 every type on mtl-h 14-88 and the K-quants on dg2-g10 / arl-h 16-42, TM 1-2 Q3_K / Q5_K 10-36.
+  - After, on the 140T and Alchemist: those forms at 256 (gate / up TM 8, the K-quants from TM 4, Q3_K / Q5_K at any
+    TM; down from TM 4, the K-quants from TM 2, Q3_K / Q5_K at any TM): 0 scratch messages on all three, every type.
+  - Bit for bit (the register file only): Qwen4 35B-A3B UD-IQ4_XS on the laptop with the forms at 256, the hashes
+    the same as before for fast mode with `--mtp` (6FD05C36C51036BD), fast at 128-token chunks (4FC8EF7D8258DBA3),
+    `ARC_MOE_RG_KQ=0` fast (4FC8EF7D8258DBA3), precise at 128-token chunks (9B99C79E1BE920F6) and precise `--mtp`
+    (E096BC6D27E9B94B); the plan lines showed the forms at 256.
+  - Speed: the laptop's 125H (Windows driver 9175, whose compiler does not spill these as much), fast mode pp512 at
+    128-token chunks, A B B A: 203.6 / 207.7 -> 196.7 / 195.2 tok/s (-4 %), so not Xe-LPG's default
+    (`ARC_MOE_SMALL_GRF=256` to try). The 140T / A770 owners to measure: fast mode with `--mtp`, and prompts at
+    `--chunk 128`, with `ARC_MOE_SMALL_GRF=128` against the default.
+  - No extra memory.
+
 - **2026-12-08, the B-series and Xe3-LPG's MoE and mixer defaults from the owners' runs** (`zero/gemm/kind_defaults.h`
   `moe_rg_kq`, `moe_rg_xmx`, `moe_rg_fold`, `hc_w8`; read by `zero/gemm/strategies/expert.h`,
   `zero/xe2/engine_moe_xw.h`, `zero/engine_flashnext.h`):
