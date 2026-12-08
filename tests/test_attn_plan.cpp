@@ -389,6 +389,20 @@ int main() {
       }
     }
   }
+  // attn_fa's value rows as block reads (2026-12-08): on by default on Meteor Lake only; vb=0 / 1 by hand on any GPU
+  for (const Hw& hw : hws) {
+    gemm::AttnIn in;
+    in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = false, in.integrated = hw.igpu;
+    in.hpg = 4, in.hd = 256, in.fx_hd = 256;
+    const bool def = gemm::plan_attention(in, env_of(Sw{})).fa_vb;
+    Sw on, off;
+    on.plan = "vb=1", off.plan = "vb=0";
+    std::string notes;
+    const bool hon = gemm::plan_attention(in, env_of(on), &notes).fa_vb, hoff = gemm::plan_attention(in, env_of(off), &notes).fa_vb;
+    check(def == (in.kind == gemm::Kind::XeLPG) && hon && !hoff && notes.empty(),
+          std::string("attn_fa's vb, ") + hw.what + ": default " + std::to_string(def) + ", vb=1 " + std::to_string(hon) +
+              ", vb=0 " + std::to_string(hoff) + " (notes: " + notes + ")");
+  }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");
   return fails ? 1 : 0;

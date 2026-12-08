@@ -138,6 +138,7 @@ struct AttnPlan {
   int q8x = -1;
   bool q8x_kind = false;
   int fa_gq = 1;  // attn_fa: q heads a sub-group
+  bool fa_vb = false;  // attn_fa: value rows read and the output written as sub-group blocks (-DFA_VB, bit for bit)
   // up to 8 rows (attn_decode_rows): the key split's target sub-groups and longest split, the register file, 8-word K
   // reads; attn_dsplit: ds (-1 the rules, 0 never, 1 every Qwen model in the 2-head form), from ds_hpg q heads a kv
   // head, its keys a split, and below ds_hpg from position ds_from (-1 never)
@@ -186,12 +187,12 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     bool set = false;
     int v = 0;
   };
-  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom;
+  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom;
   {
     const struct { const char* n; Kv* kv; } keys[] = {
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
-        {"qre", &qre}, {"gq", &gq},     {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
+        {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
         {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}};
     size_t i = 0;
     const std::string& s = env.plan;
@@ -332,6 +333,8 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     }
     p.fa_gq = attn_gq_div(hpg, cap);
   }
+  // (its value rows as block reads: the kind's default, or vb=0 / 1)
+  p.fa_vb = vb.set ? vb.v != 0 : k.fa_vb;
 
   // ---- up to 8 rows
   p.dec_sg = dsg.set ? std::clamp(dsg.v, 1, 512) : env.dec_sg_set ? std::clamp(env.dec_sg, 1, 512) : k.dec_sg;  // (at most 512: apart_ holds that many splits a row)
@@ -375,7 +378,7 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
       snprintf(b, sizeof b, "nt %d nh %d pf %d pfd %d grf %d qre %d", p.fx_nt, p.fx_nh, p.fx_pf ? 1 : 0, p.fx_pfd,
                p.fx_grf128 ? 128 : 256, p.fx_qre ? 1 : 0);
       break;
-    case AttnRoute::Fa: snprintf(b, sizeof b, "gq %d", p.fa_gq); break;
+    case AttnRoute::Fa: snprintf(b, sizeof b, "gq %d vb %d", p.fa_gq, p.fa_vb ? 1 : 0); break;
     case AttnRoute::Dec:
       snprintf(b, sizeof b, "split sg %d smax %d grf %d kw8 %d | dsplit %s from %d q heads, len %d, else from position %d",
                p.dec_sg, p.dec_smax, p.dec_grf128 ? 128 : 256, p.dec_kw8 ? 1 : 0,

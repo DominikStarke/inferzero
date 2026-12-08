@@ -218,7 +218,16 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #pragma unroll 2
 #endif
     for (int j = 0; j < 16; ++j) {
+#ifdef FA_VB
+      // (-DFA_VB: the value row as two sub-group block reads, one load at one address each, where vload_half16 at
+      //  16 * lane is a gather with an address a lane; element i of a lane is dim 16 * i + lane (not 16 * lane + i),
+      //  each dim's sum as before: bit for bit. Not with FA_QSA_SPLIT, whose parts keep the 16 * lane layout)
+      __global const ushort* vr = (__global const ushort*)(vb + (size_t)(t0 + j) * 256);
+      const float16 vv = (float16)(convert_float8(as_half8(intel_sub_group_block_read_us8(vr))),
+                                   convert_float8(as_half8(intel_sub_group_block_read_us8(vr + 128))));
+#else
       const float16 vv = vload_half16(0, vb + (size_t)(t0 + j) * 256 + 16 * lane);
+#endif
 #pragma unroll
       for (int r = 0; r < GQ; ++r) o[r] = fma((float16)sub_group_broadcast(s[r], j), vv, o[r]);
     }
@@ -227,12 +236,22 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
   for (int r = 0; r < GQ; ++r) {
     const float L = sub_group_reduce_add(lp[r]);
 #ifdef FA_QSA_SPLIT
+#ifdef FA_VB
+#error "FA_VB: not with FA_QSA_SPLIT"
+#endif
     const size_t at = (((size_t)m * nh + hg * GQ + r) * nsplits + split) * 258;
     vstore16(o[r], 0, parts + at + 16 * lane);
     if (lane == 0) { parts[at + 256] = mx[r]; parts[at + 257] = L; }
 #else
     // (a row that saw no key, QSA: 0, not 0 / 0; audit 2026-11-18)
+#ifdef FA_VB
+    const float16 ov = L > 0.0f ? o[r] / L : (float16)(0.0f);
+    __global uint* orow = (__global uint*)(out + ((size_t)m * nh + hg * GQ + r) * 256);
+    intel_sub_group_block_write8(orow, as_uint8(ov.lo));
+    intel_sub_group_block_write8(orow + 128, as_uint8(ov.hi));
+#else
     vstore16(L > 0.0f ? o[r] / L : (float16)(0.0f), 0, out + ((size_t)m * nh + hg * GQ + r) * 256 + 16 * lane);
+#endif
 #endif
   }
 }

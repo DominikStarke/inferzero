@@ -373,6 +373,8 @@
   //  ARC_ATTN_FA_GQ=n); each head's arithmetic unchanged, so the same results bit for bit. The attention plan's since
   //  2026-12-05, zero/gemm/attn_plan.h)
   int fa_gq() const { return attn_plan().fa_gq; }
+  // (attn_fa's value rows as sub-group block reads, the plan's vb: -DFA_VB, every build but the QSA decode's key split)
+  std::string fa_vb_def() const { return attn_plan().fa_vb ? " -DFA_VB" : ""; }
   // the largest number of q heads <= cap that divides hpg: a sub-group of the attention kernels holds GQ consecutive
   // q heads and reads the kv head of the first (hpg 5 with GQ 4 gave heads 5-7 kv head 0)
   static int gq_div(int hpg, int cap) {
