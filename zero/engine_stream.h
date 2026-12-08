@@ -68,18 +68,20 @@
         zlog::eprintf("inferzero: --expert-ram-gb / ARC_XRAM_GB ignored: an integrated GPU's memory is the RAM already\n");
     } else if (ram_gb > 0) {
       ram = (uint64_t)(ram_gb * 1073741824.0);
-      // (a size the user set, more than the RAM free at load less 4 GiB (the automatic size's floor below): capped to
-      //  it, with a line, 2026-12-08. StealthDrifter's B580 (#133, 32 GB): --expert-ram-gb 7.5 with 6.9 GiB free, and
-      //  Windows paged out as the tier filled. A split model: that over its GPUs. A layer split's stage share is the
+      // (a size the user set, more than the RAM free at load less 2 GiB: capped to it, with a line, 2026-12-08.
+      //  StealthDrifter's B580 (#133, 32 GB): --expert-ram-gb 7.5 with 6.9 GiB free paged Windows out as the tier
+      //  filled (now 4.9); his 8.5 with 11.0 free, the run that stopped his SSD reads, stays as it is (9.0). The
+      //  automatic size keeps its own margins. A split model: that over its GPUs. A layer split's stage share is the
       //  engine's own (expert_ram_auto), sized from its budget)
       if (!opt.expert_ram_auto) {
-        const uint64_t avail = plat::ram_available(), floor = 4ull << 30;
+        const uint64_t avail = plat::ram_available(), floor = 2ull << 30;
         const int N = tp_on() ? std::max(1, opt.tp_size) : 1;
         const uint64_t cap = (avail > floor ? avail - floor : 0) / N;
         if (avail > 0 && ram > cap) {
           if (!tp_on() || opt.tp_rank == 0)
-            zlog::eprintf("inferzero: --expert-ram-gb / ARC_XRAM_GB %.1f GiB%s asked, %.1f GiB used: the RAM free now is "
-                          "%.1f GiB, and the tier leaves 4 GiB of it to the system (#133)\n",
+            zlog::eprintf("inferzero: --expert-ram-gb / ARC_XRAM_GB %.1f GiB%s asked, %.1f GiB used: the RAM free at "
+                          "load (%.1f GiB) less 2 GiB for the system; close programs to free RAM for the asked size "
+                          "(#133)\n",
                           ram_gb, N > 1 ? " a GPU" : "", cap / 1073741824.0, avail / 1073741824.0);
           ram = cap;
         }
