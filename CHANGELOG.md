@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series, Lunar Lake, Panther Lake: the prompt's weight decode (decode_w8) without spills.**
+  - Its loops over a weight block are now unrolled on these GPUs. Before, the block's copy sat in slow private
+    memory (Q4_K, Q2_K, Q6_K, IQ4_XS and Q4_K with mins), with 128 or 256 registers alike.
+  - Same output bit for bit. Speed to be measured by the owners. `ARC_W8SB_UNROLL=0` gives the old form; `=1` tries
+    it on other GPUs.
+
 - **A770 / A-series and Arc 140T: MoE expert kernels without register spills in short prompt chunks and MTP.**
   - With the drivers those GPUs' owners use (26.40), the expert kernels for 2-8 tokens at a time spilled to memory
     (an A770's logs: 1,024-1,696 bytes a thread), mostly in K-quant expert types (Q3_K-Q6_K) and in every type's

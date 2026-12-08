@@ -847,7 +847,7 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
   //  indexed at run time through the address register: a Pro B70's Q5_K decode_w8 7.26 ms a launch against Q4_K's
   //  0.71. Unrolled: 0 indirect accesses, no spill on bmg / mtl / dg2 / tgllp. Q2_K and Q4_K as before: unrolled they
   //  spill (8-16 registers) on several of those)
-#if QT == Q5_K
+#if QT == Q5_K || defined(W8_UNROLL)
 #define W8RQ_UNROLL _Pragma("unroll")
 #else
 #define W8RQ_UNROLL
@@ -903,6 +903,9 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
 #else
   uint scw[4] = {0, 0, 0, 0}, mnw[4] = {0, 0, 0, 0};
   float d0 = 0.0f, dm0 = 0.0f;
+#ifdef W8_UNROLL
+#pragma unroll
+#endif
   for (int ib = 0; ib < 8; ++ib) {
     uint w[8];
     int sc0, sc1, mn0, mn1;

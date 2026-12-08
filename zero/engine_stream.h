@@ -896,7 +896,8 @@
     }
     size_t lx = 256;
     while (NN % lx) lx /= 2;
-    cl_kernel k = kernel("decode", "-DXCACHE -DQT=" + std::to_string(type) + extra, "decode_w8_sb");
+    cl_kernel k = kernel("decode", w8sb_grf(type, std::string(extra).find("W8_MINS") != std::string::npos) + "-DXCACHE -DQT=" +
+                                         std::to_string(type) + extra + w8sb_defs(), "decode_w8_sb");
     set_args(k, 0, tab, NN, K, tabs_, moe_wq_, moe_wh_, tab, e0, N, xo);
     size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, 1};
     run("decode_w8", k, 2, gws, lws);
