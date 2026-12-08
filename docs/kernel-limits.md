@@ -56,7 +56,15 @@ supply that for free; at 256, the kernel's own reads ahead must.
   instructions per byte.
 - **The biggest prompt kernels can't be classified yet:** `moe_gateup`, `moe_down`, `attention`, `hc_gemm_f32` and
   `h8_decode` print no byte or operation counts, and XMX kernels print no TOPS. Together they are 63-78 % of a Qwen4
-  prompt. Adding those counts to `--prof` comes first.
+  prompt. `--prof` prints those counts since release 2026.12.08.13; the owners' next logs fill them in.
+
+From the compiled code (ocloc 26.40, 2026-12-08):
+- **Precise mode's one-token expert tile** (`moe_gateup_q` / `moe_down_q`, TM 1) is built at 256 registers on every
+  kind, but uses ~100 of them for the 35B's IQ4_XS gate / up on the 140T and Alchemist. So the 256 build halves the
+  threads and spends nothing on loads in flight, which matches #127's 13-17 % slower generation at 256. The fix is a
+  256 form that uses the other registers for bytes in flight, with the 128 build as the bar.
+- **Xe-LP (Iris Xe, `tgllp`) spills precise mode's expert tiles**, with no 256 mode to move to: TM 8 gate / up 122 and
+  down 340 scratch messages, TM 1 IQ4_XS gate / up 5. The fix is a smaller prompt tile there.
 
 How the tables were made: every `GPU time by kernel` table in the logs attached to issues #121-#131 (212 tables), per
 card, model and phase (generation or prompt), the median over tables of each kernel's share of GPU time, % of
