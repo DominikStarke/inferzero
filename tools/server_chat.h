@@ -850,9 +850,34 @@
               buf.append(p, n);
               return jc->check(buf) != jcon::FAIL;
             };
+            // (#145, 2026-12-08: inside a string value no rule limits, a token of plain characters always fits,
+            //  json_constraint.h free_string_after; its verdict without a parse. With top_k 0 the sampler tests most
+            //  of the vocabulary there: 2 tok/s on a B580. The same verdicts, so the same tokens. ARC_JSON_FREE=0:
+            //  every candidate parsed)
+            static const bool free_on = !getenv("ARC_JSON_FREE") || atoi(getenv("ARC_JSON_FREE")) != 0;
+            const bool free_now = free_on && jc->free_string_after(ans);
+            if (free_now && plain_tok_.size() != (size_t)eng_.hp.n_vocab) plain_tok_.assign((size_t)eng_.hp.n_vocab, -1);
+            std::unordered_map<std::string, bool> tails;  // (the step's verdicts on pieces' rests after a plain start)
             t = sampler.sample_allowed(full_logits("constrained output"), gen, [&](int tok) {
               if (tok_.is_special(tok)) return false;  // (control tokens are never part of the JSON text)
               const std::string& pc = tok_.piece(tok);
+              if (free_now && (size_t)tok < plain_tok_.size()) {
+                int8_t& pl = plain_tok_[(size_t)tok];
+                if (pl < 0) pl = jcon::Checker::plain_piece(pc) ? 1 : 0;
+                if (pl == 1) {
+                  if (first < 0) first = tok;  // (first_ok stays true)
+                  return true;
+                }
+                // (a plain start, then a quote / backslash / control byte: the rest's verdict, parsed once a step)
+                const size_t k = jcon::Checker::plain_prefix(pc);
+                if (k > 0) {
+                  const std::string rest = pc.substr(k);
+                  auto it = tails.find(rest);
+                  if (it == tails.end()) it = tails.emplace(rest, fits(rest.data(), rest.size())).first;
+                  if (first < 0) { first = tok; first_ok = it->second; }
+                  return it->second;
+                }
+              }
               bool ok = !pc.empty();
               static const bool prefix_on = !getenv("ARC_JSON_PREFIX") || atoi(getenv("ARC_JSON_PREFIX")) != 0;
               if (ok && prefix_on && ++tried > 8) {  // (ARC_JSON_PREFIX=0: every candidate parsed, as before)

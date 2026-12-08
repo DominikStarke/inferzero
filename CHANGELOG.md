@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The server: sampling without top-k, and JSON-constrained output, cost less a token (#145).** The texts are the
+  same as before, token for token.
+  - With `top_k` 0 (or below 0), the sampler sorted the whole vocabulary each token. It now radix-sorts the logits
+    alone and gives ids only to the tokens it can draw, when no two of those have equal logits (otherwise it takes the
+    old path). The sum it divides by is added in the same order, so the draws are the same. The constrained sampler
+    (`sample_allowed`) does the same without top-k.
+  - Inside a JSON string value bound by no `pattern`, `format`, `maxLength` or `allOf`, a token made only of plain
+    characters (no quote, backslash or control byte; whole UTF-8) is accepted without running the checker. Any other
+    token is judged by what follows its plain start, once per distinct rest a step. `ARC_JSON_FREE=0` turns this off.
+  - On the laptop (Qwen4 35B-A3B IQ4_XS, 120 tokens): `top_k` 0 13.7 -> 16.3 tok/s; `top_k` 0 with a `json_schema`
+    4.9 -> 8.1 tok/s; `top_k` 40 unchanged (17.6).
+
 - **`--prof` counts bytes and operations for the biggest prompt kernels too.** `moe_gateup` and `moe_down` (every
   per-tile, `moe_rg` and `moe_gemm` form, from the chunk's slots per expert), `attention` (every route: the int8
   ones, XMX included, and the float ones), `hc_gemm_f32` and `h8_decode` now print MB a call, GB/s and the share of

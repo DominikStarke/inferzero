@@ -99,7 +99,7 @@ $rules = @(
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
-  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
+  @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|JSON_FREE|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
 # fates no rule gives, from the review of 502ad96 (a fresh reader against the code, 2026-12-01): name without ARC_ ->
 # fate. A rerun keeps them; a name here that no program reads any more fails -Check (remove its line)
@@ -125,6 +125,7 @@ $overrides = @{
   DIST_KEEP = "stays hidden: packaging"
   # (the failsafes, ZE_KPROPS the spill gate's source, docs/spills.md)
   SELF_CHECK = "stays: the failsafe"; H8_E2E = "stays: the failsafe"; PACK_CHECK = "stays: the failsafe"
+  JSON_FREE = "stays: the failsafe"
   EXPERTS_CHECK = "stays: the failsafe"; XBUILD_VERIFY = "stays: the failsafe"; ZE_KPROPS = "stays: the failsafe"
   CHECK_ROUTES = "stays: the failsafe"  # (a debug check of the experts' routing and cache table, docs/gpu-failsafe.md)
   # (engine settings outside the GEMM layer)

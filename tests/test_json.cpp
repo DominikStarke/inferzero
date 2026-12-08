@@ -4,6 +4,7 @@
 #include "../src/json.h"
 #include "../tools/json_constraint.h"
 #include <chrono>
+#include <random>
 #include <cstdio>
 #include <string>
 
@@ -337,6 +338,92 @@ int main() {
       printf("     (3,000 prefixes, %s: %.1f ms, %.2f us a check)\n", pl + 52, ms, ms * 1000 / text.size());
       check("long string: every prefix open", open);
     }
+  }
+  // #145: free_string_after() + plain_piece(): wherever it says the text ends in a free string, every plain piece must
+  // be one the full check keeps (not FAIL), with and without set_prefix's memo; strings under maxLength / pattern /
+  // allOf / enum / format and object keys never count as free; random pieces as well as the edge cases
+  {
+    const char* schemas[][2] = {
+        {R"({"type":"object","properties":{"narration":{"type":"string"},"mood":{"enum":["a","b"]},"n":{"type":"integer"}},"required":["narration"]})",
+         "{\"narration\": \"H\xC3\xA9 said \\\"hi\\\" \\u00e9 ok \\ud83d\\ude00!\", \"mood\": \"a\", \"n\": 3}"},
+        {R"({"type":"array","items":{"type":"string"}})", "[\"ab\", \"c\\nd\", \"\xC3\xA9\xE6\x97\xA5\"]"},
+        {R"({"anyOf":[{"type":"string","maxLength":5},{"type":"string"}]})", "\"abcdefgh\""},
+        {R"({"type":"string","pattern":"^[a-z]+$"})", "\"abc\""},
+        {R"({"allOf":[{"type":"string"},{"maxLength":3}]})", "\"ab\""},
+        {R"({"type":"object","properties":{"s":{"type":"string","maxLength":4},"t":{"type":"string"}}})", "{\"s\": \"abcd\", \"t\": \"xyz\"}"},
+        {R"({})", "{\"a\": [\"x\", {\"b\": \"yy\"}], \"c\": \"zz\"}"},
+        {R"({"type":"object","properties":{"k":{"anyOf":[{"type":"integer"},{"type":"string"}]}}})", "{\"k\": \"abc\"}"},
+        {R"({"type":"string","format":"date"})", "\"2026-12-08\""},
+        {R"({"type":"object","properties":{"e":{"type":"string","enum":["xy","xz"]},"f":{"type":"string","minLength":2}}})", "{\"e\": \"xy\", \"f\": \"abc\"}"},
+    };
+    std::vector<std::string> pieces = {" a", "abc", "\xC3\xA9", "\xC3", "\"", "\\", "x\"", "\n", "\xE6\x97\xA5\xE6\x9C\xAC",
+                                       "\xF0\x9F\x98\x80", "}", ",", " ", "\x7F", "a\\n", "\xE2\x82", "\xED\xA0\x80",
+                                       "\xC0\xAF", "\t", "\"}", "123", "-", "\xE2\x82\xAC", "\xF4\x90\x80\x80"};
+    std::mt19937_64 g(145);
+    for (int k = 0; k < 400; ++k) {  // (random pieces: ASCII, UTF-8 characters, stray bytes)
+      std::string p;
+      const int n = 1 + (int)(g() % 6);
+      for (int j = 0; j < n; ++j) {
+        const int kind = (int)(g() % 10);
+        if (kind < 6) p += (char)(0x20 + g() % 0x60);
+        else if (kind == 6) p += "\xC3\xB6";
+        else if (kind == 7) p += "\xE2\x80\x94";
+        else if (kind == 8) p += (char)(0x80 + g() % 0x80);
+        else p += (char)(g() % 0x20);
+      }
+      pieces.push_back(p);
+    }
+    int states = 0, free_states = 0, checks = 0, wrong = 0, tails = 0, tail_wrong = 0, free_by_schema[16] = {};
+    for (int si = 0; si < (int)(sizeof schemas / sizeof schemas[0]); ++si) {
+      Json sc;
+      Json::try_parse(schemas[si][0], sc);
+      const std::string text = schemas[si][1];
+      for (int memo = 0; memo < 2; ++memo) {
+        jcon::Checker c(sc, false);
+        for (size_t n = 0; n <= text.size(); ++n) {
+          const std::string pre = text.substr(0, n);
+          if (memo) c.set_prefix(pre);
+          ++states;
+          if (!c.free_string_after(pre)) continue;
+          ++free_states;
+          ++free_by_schema[si];
+          for (const std::string& p : pieces) {
+            const size_t k = jcon::Checker::plain_prefix(p);
+            if (k > 0 && k < p.size()) {  // (a plain start, then the rest: the same verdict as the rest alone)
+              ++tails;
+              const bool a = c.check(pre + p) != jcon::FAIL, b = c.check(pre + p.substr(k)) != jcon::FAIL;
+              if (a != b) {
+                ++tail_wrong;
+                if (tail_wrong <= 5) printf("     tail verdict differs: schema %d, text [%s], piece [%s]\n", si, pre.c_str(), p.c_str());
+              }
+            }
+            if (!jcon::Checker::plain_piece(p)) continue;
+            ++checks;
+            if (c.check(pre + p) == jcon::FAIL) {
+              ++wrong;
+              if (wrong <= 5) printf("     free state wrong: schema %d, text [%s], piece [%s]\n", si, pre.c_str(), p.c_str());
+            }
+          }
+        }
+      }
+    }
+    char what[200];
+    snprintf(what, sizeof what, "free strings: every plain piece kept (%d states, %d free, %d pieces checked, %d wrong)",
+             states, free_states, checks, wrong);
+    check(what, wrong == 0 && free_states > 0);
+    snprintf(what, sizeof what, "free strings: a piece's verdict is its rest's after the plain start (%d pieces, %d differ)",
+             tails, tail_wrong);
+    check(what, tail_wrong == 0 && tails > 0);
+    check("free strings: none under pattern, allOf + maxLength or format",
+          free_by_schema[3] == 0 && free_by_schema[4] == 0 && free_by_schema[8] == 0);
+    check("free strings: found in objects, arrays, {} and an anyOf branch",
+          free_by_schema[0] > 0 && free_by_schema[1] > 0 && free_by_schema[2] > 0 && free_by_schema[6] > 0 &&
+              free_by_schema[7] > 0);
+    check("plain_piece: quotes, backslashes, control bytes, cut or invalid UTF-8 refused",
+          !jcon::Checker::plain_piece("\"") && !jcon::Checker::plain_piece("\\") && !jcon::Checker::plain_piece("\n") &&
+              !jcon::Checker::plain_piece("\xC3") && !jcon::Checker::plain_piece("\xED\xA0\x80") &&
+              !jcon::Checker::plain_piece("\xC0\xAF") && !jcon::Checker::plain_piece("") &&
+              jcon::Checker::plain_piece("\xE6\x97\xA5 ok") && jcon::Checker::plain_piece("\x7F"));
   }
   printf(fails ? "test_json: %d failed\n" : "test_json: all passed\n", fails);
   return fails ? 1 : 0;

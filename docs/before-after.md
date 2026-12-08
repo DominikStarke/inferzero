@@ -80,6 +80,32 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the server's sampling without top-k and JSON output in free strings (#145)** (`Sampler::draw_wide`
+  / `allowed_wide` in `tools/sampler.h`; `Checker::free_string_after` / `plain_prefix` in `tools/json_constraint.h`;
+  the JSON predicate's plain tokens and tails in `tools/server_chat.h`; `ARC_JSON_FREE`):
+  - Before: with `top_k` 0 every token sorted the whole vocabulary (pairs of logit and id); under a `json_schema`,
+    every candidate token ran the checker on its bytes.
+  - After:
+    - The logits alone go through a radix sort (11 / 11 / 10 bits); only the drawn prefix gets its ids. Equal logits
+      inside that prefix take the old path. The sum is added in the same order as before, so the same tokens come out.
+    - In a string value bound by no `pattern`, `format`, `maxLength` or `allOf`, a plain token is accepted at once;
+      any other token is judged by its rest after the plain start, one check per distinct rest a step.
+  - Checks: `tests/test_sampler.cpp` (720 draws and 600 constrained draws against the old path, 0 differ);
+    `tests/test_json.cpp` (474 states, 112 free; 22,288 plain pieces kept, 0 wrong; 15,792 rests, 0 differ).
+  - The sampler alone, a 248K vocabulary with `top_k` 0: 20.5 -> 5.5 ms a token.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, `serverz`, #145's settings (temperature 0.8, `min_p` 0.05,
+    `repeat_penalty` 1.05, seed 7), 120 tokens, the same texts before and after:
+
+    | request | before tok/s | after tok/s |
+    |---|---|---|
+    | `top_k` 40 | 17.6 | 17.6 |
+    | `top_k` 0 | 13.7 | 16.2-16.4 |
+    | `top_k` 40, `json_schema` | 14.6-15.8 | 15.7 |
+    | `top_k` 0, `json_schema` | 4.9 | 8.1 |
+
+  - No extra GPU memory; host memory: one byte a vocabulary entry for the plain flags and four arrays of the row's
+    size for the radix sort.
+
 - **2026-12-08, `--prof`'s bytes and operations for MoE experts, attention, `hc_gemm_f32` and `h8_decode`**
   (`launch_bytes` / `launch_flops` at their launches: `zero/gemm/strategies/expert.h`, `zero/engine_qwen.h`,
   `zero/engine.h` `attn_ops` / `attn_f_bytes`, `zero/gemm/strategies/f32.h`, `zero/engine_h8.h`; the chunk's slots per

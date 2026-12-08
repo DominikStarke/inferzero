@@ -577,6 +577,9 @@ class Server {
   SamplingParams defaults_;
   int im_start_ = -1;
   std::vector<int> stop_ids_;
+  // per token: 1 when its text is jcon::Checker::plain_piece() (and not special), 0 when not, -1 not yet classified
+  // (#145: a JSON string's candidates without a parse each; made as tokens are first tested, kept with the tokenizer)
+  std::vector<int8_t> plain_tok_;
   std::mutex mu_;
   std::vector<int> cached_;  // tokens whose state the engine currently holds (positions 0..pos)
   // ---- conversation slots (--slots N, inferzero): the engine holds N conversations (Engine::bind). A request

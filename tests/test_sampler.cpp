@@ -422,6 +422,107 @@ int main() {
              "compacted row, %d differ)", pen ? "with penalties / bias" : "default parameters", n, exact, bad);
     expect(bad == 0 && exact > n / 4, what);
   }
+  // ---- no top-k over a large vocabulary (#145): draw_wide() against draw()'s sort of every pair (the reference below,
+  //      draw() as it was), the same tokens; rows with ties (mode 1) take draw() itself
+  {
+    auto ref = [](const std::vector<float>& l, const SamplingParams& p, std::mt19937_64& rng) {
+      const float best = *std::max_element(l.begin(), l.end()), thr = best - 40.0f * p.temperature;
+      std::vector<std::pair<float, int>> c;
+      for (int i = 0; i < (int)l.size(); ++i)
+        if (l[i] >= thr) c.push_back({l[i], i});
+      const int k = (int)c.size();
+      std::partial_sort(c.begin(), c.begin() + k, c.end(), [](auto& a, auto& b) { return a.first > b.first; });
+      const float mx = c[0].first;
+      double z = 0;
+      std::vector<double> pr(k);
+      for (int i = 0; i < k; ++i) z += pr[i] = std::exp((c[i].first - mx) / p.temperature);
+      int n = k;
+      double cum = 0;
+      for (int i = 0; i < k; ++i) {
+        pr[i] /= z;
+        if (p.min_p > 0 && pr[i] < p.min_p * pr[0]) { n = std::max(1, i); break; }
+        cum += pr[i];
+        if (cum >= p.top_p) { n = i + 1; break; }
+      }
+      double tot = 0;
+      for (int i = 0; i < n; ++i) tot += pr[i];
+      std::uniform_real_distribution<double> u(0.0, tot);
+      double r = u(rng);
+      for (int i = 0; i < n; ++i) {
+        r -= pr[i];
+        if (r <= 0) return c[i].second;
+      }
+      return c[n - 1].second;
+    };
+    int n = 0, bad = 0, wide = 0;
+    for (int row = 0; row < 120; ++row) {
+      const int V = 4000 + (int)(g() % 60000);
+      std::vector<float> l = rand_logits(g, V, row % 3 == 1 ? 1 : 0);
+      if (row % 3 == 2)  // (a peaked row: a few tokens far above the rest, as a model's logits)
+        for (int j = 0; j < 8; ++j) l[g() % V] += 12.0f + (float)(g() % 8);
+      SamplingParams p;
+      const float temps[] = {0.3f, 0.8f, 1.0f, 1.5f};
+      const float tps[] = {0.9f, 0.95f, 1.0f};
+      const float mps[] = {0.0f, 0.05f, 0.1f};
+      p.temperature = temps[g() % 4];
+      p.top_p = tps[g() % 3];
+      p.min_p = mps[g() % 3];
+      p.top_k = -1;
+      p.seed = g() | 1;
+      p.has_seed = true;
+      Sampler s(p);
+      std::mt19937_64 rr(p.seed);
+      for (int step = 0; step < 6; ++step) {
+        const int a = s.sample(l, {}), b = ref(l, p, rr);
+        ++n;
+        bad += a != b;
+      }
+      wide += s.wide_draws();
+    }
+    char what[200];
+    snprintf(what, sizeof what, "no top-k, large rows: draw_wide() draws the same tokens as the full sort (%d draws, %d "
+             "without the sort, %d differ)", n, wide, bad);
+    expect(bad == 0 && wide > n / 2, what);
+  }
+  // ---- sample_allowed() with no top-k (#145): allowed_wide() against the loop over the sorted vocabulary (set_wide
+  //      off), the same tokens; predicates that allow most tokens (a JSON string), a few, or only far-down ones
+  {
+    int n = 0, bad = 0, wide = 0;
+    for (int row = 0; row < 150; ++row) {
+      const int V = 600 + (int)(g() % 40000);
+      std::vector<float> l = rand_logits(g, V, row % 3 == 1 ? 1 : 0);
+      if (row % 3 == 2)
+        for (int j = 0; j < 8; ++j) l[g() % V] += 12.0f + (float)(g() % 8);
+      SamplingParams p;
+      const float temps[] = {0.3f, 0.8f, 1.0f, 1.5f};
+      const float tps[] = {0.9f, 0.95f, 1.0f};
+      const float mps[] = {0.0f, 0.05f, 0.1f};
+      p.temperature = temps[g() % 4];
+      p.top_p = tps[g() % 3];
+      p.min_p = mps[g() % 3];
+      p.top_k = -1;
+      p.seed = g() | 1;
+      p.has_seed = true;
+      if (row % 5 == 4) p.logit_bias.push_back({(int)(g() % V), -100.0f});
+      const int kind = row % 4, mod = 2 + (int)(g() % 7);
+      auto ok = [&](int t) {
+        return kind == 0 ? t % 13 != 0 : kind == 1 ? t % mod == 0 : kind == 2 ? (t * 7919) % 1000 < 3 : true;
+      };
+      Sampler s(p), o(p);
+      o.set_wide(false);
+      const auto rec = rand_recent(g, V);
+      for (int step = 0; step < 4; ++step) {
+        const int a = s.sample_allowed(l, rec, ok), b = o.sample_allowed(l, rec, ok);
+        ++n;
+        bad += a != b;
+      }
+      wide += s.wide_draws();
+    }
+    char what[200];
+    snprintf(what, sizeof what, "sample_allowed(), no top-k: allowed_wide() takes the same tokens as the sorted loop "
+             "(%d draws, %d without the sort, %d differ)", n, wide, bad);
+    expect(bad == 0 && wide > n / 3, what);
+  }
   if (fails) {
     printf("%d FAILED\n", fails);
     return 1;
