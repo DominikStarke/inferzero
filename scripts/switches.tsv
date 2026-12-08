@@ -202,7 +202,7 @@ ARC_HC_RINV	a model's own path: Flash Next	yes	kind	the default since 2026-12-07
 ARC_HC_UPN	a model's own path: Flash Next	yes	kind	the default since 2026-12-07 with HC_UPQSG / HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off
 ARC_HC_UPQ	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HC_UPQSG	a model's own path: Flash Next	yes	kind	the default since 2026-12-07 with HC_UPN / HC_RINV (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off
-ARC_HC_W8	a model's own path: Flash Next	yes	kind	the default on the B-series and Xe3-LPG since 2026-12-08 (DP4a, KL-checked; a B580's mixers 4x faster), =0 off; opt-in elsewhere (the laptop +7 % precise pp4096)
+ARC_HC_W8	a model's own path: Flash Next	yes	kind	the default on the B-series, Xe3-LPG and Xe-LPG since 2026-12-08 (DP4a, KL-checked; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096), =0 off; opt-in elsewhere
 ARC_HCF_NB	a model's own path: Flash Next	yes	kind	catalog + tuner
 ARC_HCF_ROWS	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HEAD_Q	the generation GEMVs and the head	yes	docs	registry row
@@ -270,6 +270,7 @@ ARC_MOE_GR_GU	the experts	yes	sweep,kind	catalog + tuner
 ARC_MOE_GRF	the experts	yes	sweep,kind	catalog + tuner (since 2026-12-01 also the down projection's prompt tiles, TM 8 / 16)
 ARC_MOE_GU_MC	the experts	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_MOE_GU2	the experts	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
+ARC_MOE_Q2_GEMM	the experts	yes	kind	on for Xe-LPG (KL as moe_rg's): Qwen4 precise mode's long chunks' gate / up through decode + GEMM, two passes on one decode; K-quant parts stay on moe_rg; =0 off, =1 on other kinds
 ARC_MOE_RG_FOLD	the experts	yes	kind	the default on the B-series since 2026-12-08 (bit for bit; a B60 +8 % precise pp4096 on top of XMX), =0 off; opt-in elsewhere (the laptop's DP4a 2x slower in gate / up)
 ARC_MOE_RG_KQ	the experts	yes	kind	the default on Xe-LPG, Alchemist, the B-series and Xe3-LPG since 2026-12-08 (KL-checked; the laptop +23 %, a B390 +66 % precise pp4096), =0 off; opt-in elsewhere until measured
 ARC_MOE_RG_MAX	the experts	yes	docs	catalog + tuner
