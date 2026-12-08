@@ -120,6 +120,19 @@ That property is what every speed change is held to:
       0.02118 / 0.417 / 95.0 % (fast mode's budget ~0.05).
   - Not the 140T (Xe-LPG+) until its owner measures it. No extra memory.
 
+- **2026-12-08, attn_fa at 8 q heads a sub-group without spills: its loops one row at a time (bit for bit)**
+  (`zero/gemm/attn_plan.h` the plan's `u1`; `zero/engine_setup.h` fa_u1_def; `-DFA_U1`, `zero/kernels/ops_attn.cl`):
+  - Before: the B-series' Linux default (gq 8, 2026-12-07) built attn_fa with its key and value loops two rows at a
+    time; ocloc 26.40 at 256 registers, scratch messages a thread, plain / FA_QSA / FA_QSA_SPLIT: 169 / 197 / 198 on
+    bmg-g21, and FA_QSA 197 on bmg-g31, lnl-m and ptl-h.
+  - After: above 6 q heads a sub-group the loops run one row at a time (FA_U1: the same fma chains in the same order),
+    0 on all four for every form (FA_QSA with FA_VB too). GQ 6 is 0 either way and keeps two rows; the kinds' other
+    defaults (2 and 4) are unchanged.
+  - Speed: not measured; the Linux B-series' gq 8 gains (+3.4 % to +7.4 % at 32K) were measured with the spills. The
+    owners' A B B A: `ARC_ATTN_PLAN=u1=0` (the spilling form) against the default, and against `gq=4`.
+  - Accuracy: the laptop's golden prompt in chunks of 512, 50C7814142361C7A by default (gq 2), with `u1=1` and with
+    `gq=8` (u1 on by itself; the prompt, QSA and split builds all at GQ 8 with FA_U1).
+
 - **2026-12-08, attn_fa's value rows as sub-group block reads on Xe-LPG (bit for bit)** (`zero/kernels/ops_attn.cl`
   `-DFA_VB`; the attention plan's `vb`, `zero/gemm/attn_plan.h`; the kind's `fa_vb`, `zero/gemm/kind_defaults.h`):
   - Before: attn_fa's P·V loop read a value row with `vload_half16` at 16 x lane, one address a lane (a gather), and

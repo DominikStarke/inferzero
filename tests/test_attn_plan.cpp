@@ -403,6 +403,23 @@ int main() {
           std::string("attn_fa's vb, ") + hw.what + ": default " + std::to_string(def) + ", vb=1 " + std::to_string(hon) +
               ", vb=0 " + std::to_string(hoff) + " (notes: " + notes + ")");
   }
+  // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (the B-series' Linux gq 8
+  // spilled), off below; u1=0 / 1 by hand on any GPU
+  for (const Hw& hw : hws)
+    for (int lin = 0; lin < 2; ++lin)
+      for (int hpg : {8, 6, 4, 2}) {
+        gemm::AttnIn in;
+        in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = true, in.integrated = hw.igpu;
+        in.hpg = hpg, in.hd = 256, in.fx_hd = 256, in.os_linux = lin != 0;
+        const gemm::AttnPlan d = gemm::plan_attention(in, env_of(Sw{}));
+        Sw on, off, g8;
+        on.plan = "u1=1", off.plan = "u1=0", g8.plan = "gq=8";
+        const bool hon = gemm::plan_attention(in, env_of(on)).fa_u1, hoff = gemm::plan_attention(in, env_of(off)).fa_u1;
+        const gemm::AttnPlan h8 = gemm::plan_attention(in, env_of(g8));
+        check(d.fa_u1 == (d.fa_gq > 6) && hon && !hoff && h8.fa_u1 == (h8.fa_gq > 6) && (hpg != 8 || h8.fa_u1),
+              std::string("attn_fa's u1, ") + hw.what + (lin ? " Linux" : " Windows") + ", " + std::to_string(hpg) +
+                  " q heads a kv head: gq " + std::to_string(d.fa_gq) + " u1 " + std::to_string(d.fa_u1));
+      }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");
   return fails ? 1 : 0;
