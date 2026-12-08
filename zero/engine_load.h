@@ -837,9 +837,25 @@
   }
   // (a whole matrix falls back to f32 if one value does not come back: the load's log line says how many did)
   int hc_rows_n_[4] = {0, 0, 0, 0};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32)
+  // The exact Q8 rows: ARC_HC_Q8EXACT's, except on the Arc 140T / 130T, where the f32 rows are refused (#127,
+  // 2026-12-08): Qwen4 35B-A3B with ARC_HC_Q8EXACT=0 lost the GPU in hc_gemm_f32 twice on a 140T (Linux, driver
+  // 26.44.40734), at layer 33 of a 4,096-token chunk and at layer 1 of a later 512-token chunk, while the Q8 rows run
+  // clean; the same kernel's f32 form runs on the laptop's 125H and compiles without spills for arl-h (ocloc 26.40).
+  // The Q8 rows give the f32 rows' sums bit for bit in hc_gemm_f32, so only the switch's test of f32 rows is lost
+  bool hc_q8exact() const {
+    if (hc_q8exact_env()) return true;
+    if (gemm_kind() != gemm::Kind::XeLPGPlus) return false;
+    static bool said = false;
+    if (!said) {
+      said = true;
+      zlog::eprintf("inferzero: ARC_HC_Q8EXACT=0 not taken on this GPU (Arc 140T / 130T): its f32 mixer rows lost the "
+                    "GPU in hc_gemm_f32 (#127); the exact Q8 rows, the same sums\n");
+    }
+    return true;
+  }
   GpuWeight hc_mixer_weight(const std::vector<float>& v, int N, int K, const GgufTensor* src = nullptr) {
     const bool exact16 = hc_bf16_exact(v);
-    if (hc_q8exact_env() && !exact16) {
+    if (hc_q8exact() && !exact16) {
       const auto q8 = quantize_rows_q8_0(v.data(), N, K);
       std::vector<float> back(v.size());
       dequant_row(GGML_Q8_0, q8.data(), (int64_t)v.size(), back.data());

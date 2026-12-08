@@ -22,6 +22,12 @@
   - Cost: a check of a candidate token in a 1,500-character string took 2.0 us with no bound, 5.9 us with maxLength
     and 9.6 us with a pattern too (the CPU, `bin\test_json.exe`). Answers without a schema are unchanged.
 
+- **Arc 140T / 130T: `ARC_HC_Q8EXACT=0` is no longer taken (#127).**
+  - On an owner's 140T on Linux, Qwen4's f32 mixer rows lost the GPU twice during prompts. That GPU now keeps the
+    exact Q8 rows, which give the same sums, and says so in one line. Other GPUs are unchanged.
+  - The cause is open. That run held ~1 GiB more GPU memory and had less RAM free, so memory pressure is as likely
+    as the f32 rows themselves.
+
 - **MoE prompts on B-series and Xe2 / Xe3 GPUs: the XMX expert kernel can take 32 or 64 tokens a tile (opt-in, same
   output, bit for bit).**
   - With `ARC_MOE_RG_TM=32` or `=64`, each expert weight row is decoded once for 32 or 64 tokens instead of once per

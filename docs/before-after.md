@@ -107,6 +107,21 @@ That property is what every speed change is held to:
     dead prefixes; overlong and invalid UTF-8; integer bounds at both int64 ends; allOf merged and joined; prefixItems;
     the four formats; the 400's messages; arrays, anyOf, `$ref`).
 
+- **2026-12-08, the Arc 140T / 130T no longer take `ARC_HC_Q8EXACT=0`'s f32 mixer rows** (#127; `Engine::hc_q8exact`
+  in `zero/engine_load.h`):
+  - Before: `ARC_HC_Q8EXACT=0` gave Qwen4's HC mixers f32 rows on every GPU. On tof06's 140T (Linux xe, 30.8 GiB),
+    that run lost the GPU in `hc_gemm_f32` twice: layer 33 of a 4,096-token chunk (30.8 s in), then layer 1 of a
+    later 512-token chunk (191.7 s in). The default run (exact Q8 rows) passed.
+  - After: on `gemm::Kind::XeLPGPlus` the switch is refused with one line, and the exact Q8 rows run. They give the
+    same sums as the f32 rows, so the prompt loses nothing. Other GPUs keep `=0` as before.
+  - The cause is not settled. No out-of-range access, no register spills (ocloc arl-h / mtl-h / dg2-g10). The f32
+    run held ~1 GiB more GPU buffers (6.11 vs 5.18 GiB), had 5.70 vs 7.30 GiB of RAM free, and showed 18-21 GB
+    gpu_active at the reset. So memory pressure on xe's residency is as likely as the f32 rows themselves.
+  - The laptop (125H, not affected): default golden 50C7814142361C7A unchanged. `ARC_HC_Q8EXACT=0` still runs the f32
+    rows (162 matrices), golden 11598FA4405DC423, and pp4096 completes (warm 206 tok/s) with
+    `ARC_ZE_SYNC_EACH=1`.
+  - Speed and memory: none on any GPU's default path.
+
 - **2026-12-08, `ARC_MOE_RG_TM=32` / `64`: moe_rg's XMX form in tiles of 32 / 64 slots (opt-in, bit for bit)**
   (`zero/kernels/decode_moe.cl` `RG_TM` / `RG_TK` / `RG_S`; `zero/kernels/moe.cl` moe_scan `-DTM2`;
   `zero/gemm/strategies/expert.h` `moe_rg_tm_want`, `moe_rg`; `zero/gemm/kind_defaults.h` `moe_rg_tm`; item 7 step 1):
