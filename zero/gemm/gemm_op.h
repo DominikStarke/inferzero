@@ -183,6 +183,8 @@ struct ExpertParams {
   bool dn_grf256 = false;    // ... and down (ARC_MOE_GRF=256, or the fused two passes)
   bool nv_fold = false;      // NVFP4's two scales folded per 32 (ARC_NVFP4_FOLD)
   int rg_ny = 0;             // moe_rg's tile work-groups (ARC_MOE_RG_NY; 0: max_tiles)
+  int rg_tm = 16;            // moe_rg's XMX form: slots a tile, 16 / 32 / 64 (ARC_MOE_RG_TM; moe_scan -DTM2) ...
+  size_t rg_max_tiles = 0;   // ... and its tiles launched for
   bool rg_imul = false;      // moe_rg -DRG_IMUL (ARC_RG_IMUL)
   int cg = 1;                // moe_gemm: 16-column groups a work-group (ARC_MOE_CG) ...
   int wy = 1;                // ... and tile rows a work-group (ARC_MOE_WY)

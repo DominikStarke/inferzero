@@ -254,6 +254,14 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
   x.rg_ny = rg_ny_env, x.rg_imul = rg_imul;
+  // (ARC_MOE_RG_TM, item 7 step 1: where moe_rg runs here and a part of the layer takes its XMX form, that form's
+  //  tiles of 32 / 64 slots, a second tile list from moe_scan (-DTM2); everything else keeps the 16-slot tiles)
+  const int rg_tm = moe_rg_tm_want();
+  x.rg_tm = rg_tm != 16 && tm == 16 && (use_rg || rg_down) && mtiles2_ &&
+                    (rgx_part(L, 0) || rgx_part(L, 1) || rgx_part(L, 2))
+                ? rg_tm
+                : 16;
+  x.rg_max_tiles = x.rg_tm == 16 ? x.max_tiles : (size_t)(n + x.rg_tm - 1) / x.rg_tm + std::min(n, hp.n_expert);
   // (moe_gemm: ARC_MOE_CG / ARC_MOE_WY: sub-groups per work-group along the columns / the tiles, default 1 x 1 (the
   //  kind's entry: a Data Center GPU Max CG 4); the same sums in the same order whatever the shape. At most 32
   //  sub-groups per work-group: CG 1 / 2 / 4, WY up to 32 / CG; self audit 2026-11-08)
@@ -485,6 +493,20 @@ int moe_rg_th() const {
   if (env == 8 || env == 16) return env;
   return gemm_defaults().moe_rg_th;
 }
+// moe_rg's XMX form in tiles of 32 / 64 slots (decode_moe.cl RG_TM): ARC_MOE_RG_TM (16, 32 or 64) or the kind's
+// (gemm::KindEntry::moe_rg_tm). Only that form on 16 lanes with whole tiles (RG_TH 16) takes it; any other value said
+// and ignored (audit 2026-11-12 #8)
+int moe_rg_tm_want() const {
+  static const int env = [] {
+    if (!getenv("ARC_MOE_RG_TM")) return 0;
+    const int v = atoi(getenv("ARC_MOE_RG_TM"));
+    if (v == 16 || v == 32 || v == 64) return v;
+    zlog::eprintf("inferzero: ARC_MOE_RG_TM=%d ignored (16, 32 or 64)\n", v);
+    return 0;
+  }();
+  const int v = env ? env : gemm_defaults().moe_rg_tm;
+  return (v == 32 || v == 64) && !cl_.sg8 && moe_rg_th() == 16 && moe_rgx_on() ? v : 16;
+}
 bool moe_rg_layer_ok(const Layer& L) const {
   for (int i = 0; i < 3; ++i)
     if (!moe_rg_type(L.ex_type[i])) return false;
@@ -530,7 +552,12 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     const std::string rg_opts = "-cl-intel-256-GRF-per-thread -DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
                                 (ink_up ? ink_situ_defs() : std::string()) + fold_defs + th_defs;
     cl_kernel k = kernel("decode", rg_opts, "moe_rg");
-    cl_kernel kx = xdefs.empty() ? nullptr : rgx_kernel(rgx_key(L, i), rg_opts + xdefs);
+    // (ARC_MOE_RG_TM: the XMX form in tiles of x.rg_tm slots, over moe_scan's second list; the DP4a form, the first-use
+    //  check's reference, keeps the 16-slot tiles: the same slots, each with the same steps, so the same bytes)
+    const bool tm2 = x.rg_tm != 16;
+    cl_kernel kx = xdefs.empty() ? nullptr
+                                 : rgx_kernel(rgx_key(L, i), rg_opts + xdefs + (tm2 ? " -DRG_TM=" + std::to_string(x.rg_tm)
+                                                                                     : std::string()));
     const bool x_check = kx && rgx_state_[rgx_key(L, i)] == 0;
     // (Flash Next: h rows of Fp = 768 for F = 640 values; the down projection's rows padded to Fp with zeros)
     const int Fp = hp.n_ff_exp_pad;
@@ -546,20 +573,22 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       cl_mem as = i == 2 ? (ps ? from(mhsc_, q2m_sc_) : mhsc_) : (ps ? from(asc_, q2_sc_) : asc_);
       cl_mem c = i == 2 ? my_ : (q2two && i == 1 && !fold_mul ? mh2_ : mh_);
       int ac = fold_mul ? 2 : q2two ? ps : acc;
-      const size_t ny = x.rg_ny > 0 ? (size_t)x.rg_ny : x.max_tiles;
       // (ARC_MOE_RG_XEMU, the DPAS emulated: a launch per 16 experts, tstart from the group's first entry, so a test's
       //  slow launch stays far below the driver's timeout; the laptop's GPU was reset in one whole-chunk emulated launch,
       //  2026-12-08. The same tiles and sums: the same results)
       const int eg = rgx_emu() ? 16 : ne;
       auto launch = [&](cl_kernel kk, cl_mem cc) {
+        const bool big = tm2 && kk == kx;  // (the XMX form at RG_TM: its own tiles)
+        cl_mem tl = big ? mtiles2_ : mtiles_, tst = big ? mtstart2_ : mtstart_;
+        const size_t ny = x.rg_ny > 0 ? (size_t)x.rg_ny : big ? x.rg_max_tiles : x.max_tiles;
         for (int e0 = 0; e0 < ne; e0 += eg) {
-          cl_mem ts = e0 ? from(mtstart_, (size_t)e0 * sizeof(int)) : mtstart_;
+          cl_mem ts = e0 ? from(tst, (size_t)e0 * sizeof(int)) : tst;
           int ng = std::min(eg, ne - e0);
           if (xc_)
-            set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us,
+            set_args(kk, 0, xc_->xtab[L.il], N, K, tabs_, a, as, cc, M, ldc, ac, tl, ts, ng, stok_, um, swt_, us,
                      kv, xc_->xtab[L.il], xoff(L, i));
           else
-            set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, mtiles_, ts, ng, stok_, um, swt_, us, kv);
+            set_args(kk, 0, L.ex_q[i], N, K, tabs_, a, as, cc, M, ldc, ac, tl, ts, ng, stok_, um, swt_, us, kv);
           if (ink_up) set_last_arg(kk, ink_esc_gu(L.il));  // (-DMOE_SITU: the last argument, 18 / 20)
           size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, 1};
           run(i == 2 ? "moe_down" : "moe_gateup", kk, 2, gws, lws);

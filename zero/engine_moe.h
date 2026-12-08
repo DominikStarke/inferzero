@@ -110,8 +110,11 @@
       }
       if (tp_moe()) tp_moe_mask();  // (multi-GPU: the other GPUs' experts get no slots)
       {
-        cl_kernel k = kernel("moe", defs, "moe_scan");
+        // (ARC_MOE_RG_TM: moe_rg's XMX form's tiles of 32 / 64 slots too, in the same launch; expert.h moe_rg)
+        const bool tm2 = ex.rg_tm != 16;
+        cl_kernel k = kernel("moe", defs + (tm2 ? " -DTM2=" + std::to_string(ex.rg_tm) : std::string()), "moe_scan");
         set_args(k, 0, mcount_, moffs_, mcursor_, mtiles_, mtstart_);
+        if (tm2) set_args(k, 5, mtiles2_, mtstart2_);
         size_t g1 = hp.n_expert, l1 = hp.n_expert;
         run("moe_scan", k, 1, &g1, &l1);
       }

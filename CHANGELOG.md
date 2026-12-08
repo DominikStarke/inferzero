@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **MoE prompts on B-series and Xe2 / Xe3 GPUs: the XMX expert kernel can take 32 or 64 tokens a tile (opt-in, same
+  output, bit for bit).**
+  - With `ARC_MOE_RG_TM=32` or `=64`, each expert weight row is decoded once for 32 or 64 tokens instead of once per
+    16, where the experts already run on XMX straight from their raw rows (`ARC_MOE_RG_XMX`).
+  - The same logits bit for bit; no register spills with the users' compiler on any of those GPUs. Off by default
+    until the cards' owners measure it.
+
 - **B-series on Linux: Qwen4 / Flash Next precise mode's attention without register spills (same output, bit for
   bit).**
   - At 8 query heads per sub-group (the Linux default on B-series cards since 2026-12-07), the float attention kernel

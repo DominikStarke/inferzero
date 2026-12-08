@@ -80,6 +80,36 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, `ARC_MOE_RG_TM=32` / `64`: moe_rg's XMX form in tiles of 32 / 64 slots (opt-in, bit for bit)**
+  (`zero/kernels/decode_moe.cl` `RG_TM` / `RG_TK` / `RG_S`; `zero/kernels/moe.cl` moe_scan `-DTM2`;
+  `zero/gemm/strategies/expert.h` `moe_rg_tm_want`, `moe_rg`; `zero/gemm/kind_defaults.h` `moe_rg_tm`; item 7 step 1):
+  - Before: moe_rg's 16-lane XMX form took tiles of 16 slots, so each expert weight row was decoded once per 16
+    slots.
+  - After, with `ARC_MOE_RG_TM=32` / `64`: tiles of 32 / 64 slots for that form only. Lane l holds slots l, l + 16,
+    ...; each slot's steps are the 16-slot tile's. `moe_scan -DTM2` writes those tiles as a second list in the same
+    launch. Every other kernel, and the DP4a form that checks the XMX one at its first use, keep the 16-slot tiles.
+    Only on 16 lanes with whole tiles (not the 8-lane form, not `ARC_MOE_RG_TH=8`). IQ4_XS reads its blocks with
+    vblock in the larger tiles: its superblock copy spilled there.
+  - Registers, ocloc 26.40, 256 registers: 0 scratch messages at 32 and 64 on bmg-g21 / bmg-g31 / lnl-m / ptl-h for
+    every XMX expert type. That covers IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS, Q4_K, Q5_K and the per-32 types (NVFP4 and
+    AR4_128 included), the fold, XCACHE and the emulated form. The first version spilled (IQ4_XS at 32: 69, 4
+    with vblock; IQ3_S at 32: 69; IQ4_XS at 64: 146). The cause was the store loop's `break`, which kept it rolled, so the per-slot scales went to
+    private memory; `continue` unrolls it. The emulated test form spills at 64 on mtl-h (a test form only).
+  - The 16-slot forms keep the code they had: the same ISA as before, byte for byte (asm compared on mtl-h /
+    dg2-g10 / bmg-g21 / ptl-h: the DP4a, XMX, fold and `RG_TH=8` forms).
+  - Accuracy: **bit for bit**. The laptop, Qwen4 35B-A3B UD-IQ4_XS, `--dump-logits` on the golden prompt (`--chunk 512
+    --n 16`): 50C7814142361C7A with the defaults and with the emulated XMX form (`ARC_NO_SG8=1 ARC_MOE_RG_XMX=1
+    ARC_MOE_RG_XEMU=1`) at 16, 32, 32 with `ARC_MOE_RG_FOLD=1`, and 64. The first-use checks said "the same results as
+    DP4a bit for bit" for IQ4_XS and Q4_K, on 384 tile work-groups at 32 against 512.
+  - Found on the way: a first version put the kind default's field before `hc_w8` in the positional kind rows. It
+    took `hc_w8`'s value (the tile 1, which the kernel refuses, and the int8 mixers off on Xe-LPG, Xe3-LPG and the
+    B-series). The laptop's first-use check caught it ("does not build"); the field is last now.
+  - Speed: the XMX forms cannot be timed on the laptop. The B-series and B390 owners to measure: Qwen4 precise pp4096 /
+    pp16384 with `ARC_MOE_RG_TM=32` and `=64` against unset (moe_rg XMX at 16, the B-series default) and against
+    `ARC_MOE_Q2_GEMM=1`. Also Qwen3.6 with `ARC_MOE_RG_XMX=1` at 16 / 32 / 64 against decode + GEMM.
+  - Memory: only with the switch, the second tile list: (1 + 3 x (slots / 32 + experts)) x 4 bytes, ~6 KiB at 16K
+    slots.
+
 - **2026-12-08, the RAM tier's free records merged across record sizes (#133)** (`zero/tier_free.h`;
   `zero/expert_store.h` comp_new / give_back / ram_bump; `zero/xcache.h` tier_evict, cache_real_bytes;
   `zero/engine_stream.h` xbuf_auto and the end line):
