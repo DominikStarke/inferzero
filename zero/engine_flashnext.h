@@ -118,10 +118,13 @@
     //  its GEMMs take both passes; otherwise the residual is quantized and run as a second, accumulating pass.
     //  KL against f32, Qwen4 UD-IQ4_XS, 480 tokens: precise 0.0038 prose / 0.0017 code (f32 mixers 0.0023 / 0.0012; a
     //  4-pass emulation, the rounding's floor, 0.0039 / 0.0013); one pass, emulated, 0.017 / 0.020: too coarse)
-    static const bool w8_env = getenv("ARC_HC_W8") && atoi(getenv("ARC_HC_W8")) != 0;
+    //  ARC_HC_W8=0 / 1, else the kind's default: gemm::KindEntry::hc_w8, on the B-series and Xe3-LPG since 2026-12-08;
+    //  the line below only where the switch asks for it)
+    static const int w8_sw = getenv("ARC_HC_W8") ? (atoi(getenv("ARC_HC_W8")) != 0 ? 1 : 0) : -1;
+    const bool w8_env = w8_sw >= 0 ? w8_sw == 1 : gemm_defaults().hc_w8;
     const bool w8 = w8_env && hc_bf16() && down.type == GGML_Q8_0 && (up.type == kHcQ8S || up.type == GGML_Q8_0) &&
                     (HC * E) % 256 == 0 && KP % 256 == 0;
-    if (w8_env && !w8) {
+    if (w8_sw == 1 && !w8) {
       static bool why_logged = false;
       if (!why_logged) {
         why_logged = true;

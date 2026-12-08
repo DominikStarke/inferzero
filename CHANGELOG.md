@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Faster MoE prompts by default on the Arc B-series and Xe3 (B390 / Panther Lake).**
+  - B-series (B60 / B580 / B70): `ARC_MOE_RG_KQ`, `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` and `ARC_HC_W8` are now on by
+    default. A B60's Qwen4 35B-A3B UD-IQ4_XS precise 4K prompt: 805 -> 912 tok/s from the XMX and fold switches on top
+    of KQ (16K 706 -> 786); a B580's expert kernels at 4K 5,767 -> 2,964 ms, its mixers 900 -> 231 ms.
+  - Xe3 (B390 / Panther Lake): `ARC_MOE_RG_KQ` and `ARC_HC_W8` on by default. A B390's 4K prompt 276 -> 497 tok/s.
+  - KQ and HC_W8 change the output slightly (KL within the limit, 0.0044 and 0.0038 against f32); XMX and the fold
+    are bit for bit. Each switch set to 0 gives the old path.
+  - XMX in place of the full expert decode + GEMM (models such as Qwen3.6 35B at 1,152+ token chunks) stays opt-in
+    with `ARC_MOE_RG_XMX=1`: a B70 measured it slower in November.
+
 - **New, opt-in: `ARC_MOE_RG_TH=8` for the Arc 140T and the A770 / A-series to try on MoE prompts.**
   - The MoE expert kernel works on half its tokens at a time, so its sums fit in the registers. With the compiler
     those GPUs use, it otherwise spills to memory in many expert types (IQ4_XS, IQ2_S, IQ3_S, IQ3_XXS among them).
