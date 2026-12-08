@@ -232,7 +232,9 @@ Chrome), the cache shrinks itself by 1 GB per step instead of crashing.
 
 On a GPU with memory of its own (Arc B580 / B60 / A770) the RAM is a second tier: each expert read from the SSD
 stays in RAM (up to the free RAM less 16 GiB) and the GPU copies it from there the next time it is missing from the
-GPU cache, so a large RAM saves most SSD reads. `--expert-ram-gb N` sets the size, `--expert-ram-gb 0` turns it off.
+GPU cache, so a large RAM saves most SSD reads. The automatic size is no larger than the experts the GPU cache does
+not hold plus room to pack them, and a line says when the RAM leaves it short of that. `--expert-ram-gb N` sets the
+size (at most the RAM free at load less 2 GiB, with a line saying so), `--expert-ram-gb 0` turns it off.
 Never on the iGPU, whose GPU memory is that RAM. A model split over several GPUs keeps at most 32 GiB per GPU there
 (and 128 GiB in all; `ARC_XRAM_GB=N` sets N GiB per GPU, 0 none): DeepSeek-V4.1-Flash over 4 Pro B60s generated
 9.25 tok/s with it, 3.55 without (issue #4).

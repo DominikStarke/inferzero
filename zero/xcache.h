@@ -882,16 +882,22 @@ struct XCache {
   ze_event_handle_t tc_ev_ = nullptr;
   bool tc_live_ = false;                                 // (tc_ev_ appended, not waited for yet)
   std::vector<Demo> pf_dem_;                             // (a deep prefetch's demotions, in the tier at join())
-  // (issue #133: the bytes of tier records waiting now, published or given back later; their peak for the end line)
+  // (issue #133: the bytes of tier records waiting now, published or given back later; their peak for the end line.
+  //  Since 2026-12-08 also the peak of the freed ones alone: a demotion's record holds its expert while its copy runs,
+  //  room the complement uses; a record freed and not yet given back holds none. StealthDrifter's B580 showed 0.39 GB
+  //  waiting at most, both kinds together)
   void note_wait() {
-    uint64_t b = 0;
-    for (const Demo& d : tc_dem_) b += st.layers[d.l].rec;
-    for (const Demo& d : pf_dem_) b += st.layers[d.l].rec;
-    for (const auto& f : tc_free_) b += f.first;
+    uint64_t b = 0, fr = 0;
+    for (const Demo& d : tc_dem_) b += st.tier_bytes(st.layers[d.l].rec);
+    for (const Demo& d : pf_dem_) b += st.tier_bytes(st.layers[d.l].rec);
+    for (const auto& f : tc_free_) fr += st.tier_bytes(f.first);
     for (const Fill& F : fills_)
-      for (const Demo& d : F.dem) b += st.layers[d.l].rec;
+      for (const Demo& d : F.dem) b += st.tier_bytes(st.layers[d.l].rec);
+    b += fr;
     uint64_t p = st.comp_wait_peak.load();
     while (b > p && !st.comp_wait_peak.compare_exchange_weak(p, b)) {}
+    p = st.comp_wait_free_peak.load();
+    while (fr > p && !st.comp_wait_free_peak.compare_exchange_weak(p, fr)) {}
   }
   std::vector<std::pair<int, const void*>> pf_hits_;     // (its experts copied from the tier: left it at join())
   bool comp() const { return st.complement(); }
@@ -942,7 +948,8 @@ struct XCache {
       for (auto it = tq_.begin(); it != tq_.end();)
         it = st.ram_src(it->first / NE, it->first % NE) == it->second ? std::next(it) : tq_.erase(it);
   }
-  // (first the oldest of the same size, its record taken whole, as before; none of that size to take (a file with
+  // (first the oldest of the same size (the same slot, where the sizes share one: any record, ExpertStore::tier_bytes),
+  //  its record taken whole, as before; none of that size to take (a file with
   //  records of several sizes, issue #133, 2026-12-08): the oldest of any size, each record freed into the free space
   //  around it (ExpertStore::give_back, zero/tier_free.h) until a range holds rec, at most 64)
   char* tier_evict(uint64_t rec) {
@@ -954,7 +961,7 @@ struct XCache {
         ++scanned;
         const int h = l % 2;
         const bool staged = stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end();
-        if ((pass == 0 && st.layers[l].rec != rec) || l == ens_l_ || l == last_l || (pf_.joinable() && l == pf_layer_) ||
+        if ((pass == 0 && st.tier_bytes(st.layers[l].rec) != st.tier_bytes(rec)) || l == ens_l_ || l == last_l || (pf_.joinable() && l == pf_layer_) ||
             fill_busy((size_t)key) || staged) {
           ++it;
           continue;
@@ -979,7 +986,7 @@ struct XCache {
     const uint64_t rec = st.layers[l].rec;
     char* d = nullptr;
     if (chain) {
-      auto it = chain->find(rec);
+      auto it = chain->find(st.tier_bytes(rec));  // (keyed by the bytes in the tier: a slot fits any record)
       if (it != chain->end() && !it->second.empty()) d = it->second.back(), it->second.pop_back();
     }
     if (!d) d = st.comp_new(rec);
@@ -1519,7 +1526,7 @@ struct XCache {
         if (cm) {  // (copied from the tier: the expert leaves it, its record free for this call's next demotions)
           const int e = P.key[c.slot] % NE;
           if (!fill_busy((size_t)l * NE + e) && src == st.ram_src(l, e))
-            if (char* r = st.unhook(l, e)) chain[st.layers[l].rec].push_back(r), ++st.comp_reused;
+            if (char* r = st.unhook(l, e)) chain[st.tier_bytes(st.layers[l].rec)].push_back(r), ++st.comp_reused;
         }
       }
       // next round: the misses not done yet (skipping prefetched ones copied above)

@@ -19,10 +19,21 @@
 struct TierFree {
   // a piece [p, p + n) of the tier (none of it free yet: put() gives its free space)
   void add_piece(char* p, uint64_t n) { pieces_[p] = {p + n, (uint64_t)pieces_.size()}; }
-  // the smallest free range of at least n bytes, its first n bytes taken; nullptr: none holds n
+  // the file's record sizes (2026-12-08, #133): with two or more, a cut leaves no sliver (below); with one, none of
+  // this applies and every choice is the plain best fit of before
+  void set_sizes(uint64_t smallest, uint64_t largest) { min_rec_ = smallest < largest ? smallest : 0; }
+  // the smallest free range of at least n bytes whose rest is none or at least the smallest record (no sliver that
+  // holds no record: the merged ranges of before left StealthDrifter's 7.5 GiB tier 0.39 GB free in 1,157 ranges, the
+  // largest 1.38 MB, with records of 1.38 and 1.51 MB); none such: the smallest that holds n, as before. Its first n
+  // bytes taken; nullptr: none holds n
   char* take(uint64_t n) {
     auto it = by_size_.lower_bound({n, 0, nullptr});
     if (it == by_size_.end()) return nullptr;
+    if (min_rec_)
+      for (auto j = it; j != by_size_.end(); ++j) {
+        const uint64_t rest = std::get<0>(*j) - n;
+        if (rest == 0 || rest >= min_rec_) { it = j; break; }
+      }
     const uint64_t sz = std::get<0>(*it);
     char* p = std::get<2>(*it);
     erase(p, sz);
@@ -61,6 +72,7 @@ struct TierFree {
     return k;
   }
   void clear() { by_addr_.clear(), by_size_.clear(), pieces_.clear(), bytes_ = 0; }
+  uint64_t min_rec_ = 0;  // (the smallest record where sizes differ; 0: one size)
 
  private:
   // (p's piece: its end and its start)
