@@ -635,7 +635,13 @@
     return v;
   }
   static bool moe_xw8_env() { return moe_xw8_cols() != 0; }
+  // (ARC_MOE_XW8_TEST=2 / 3: engine.h's experts-alone path on an 8-lane iGPU without XMX, DPAS emulated right / wrong)
+  static int moe_xw8_test() {
+    static const int v = getenv("ARC_MOE_XW8_TEST") ? atoi(getenv("ARC_MOE_XW8_TEST")) : 0;
+    return v == 2 || v == 3 ? v : 0;
+  }
   bool moe_xw8_ok_ = true;
+  bool moe_xw8_solo_ = false;  // (its tiles on XMX by themselves, XMX off for the rest: an 8-lane iGPU, engine.h)
   // (16 lanes: the native Q8_0 form's MoE tile (QTYPE 8) passed xmx_check on XMX. False until it has, so XMX forced on
   //  without the check (ARC_XMX_FORCE) keeps those tiles on DP4a; engine_moe.h)
   bool moe_q8_xmx_ok_ = false;
@@ -810,6 +816,7 @@
       for (int q : {101, 100, 103, 102, 8, 12, 13, 14, 110, 111})  // (110, 111: H8, zero/engine_h8.h, never per-32 activations)
         for (int a32 = q >= 110 ? 0 : 1; a32 >= 0; --a32) {
           // (only when asked for: an H8 kernel that fails its check must not take XMX away from everything else)
+          if (mode == 2) continue;  // (mode 2: moe_xw8's tiles alone, below)
           if (mode == 0 ? q >= 110 : (q < 110 || !(h8_ && (!p140_ || h8_env()) && q == h8_qtype()))) continue;  // (H8: mode 1 only)
           if (cl_.sg8 && q < 100) continue;  // (the native types stay on DP4a on 8-lane GPUs: nothing to compare)
           const std::string nm = std::to_string(q) + (a32 ? "/act32" : "");
@@ -900,7 +907,9 @@
       // (ARC_MOE_XW8: moe_xw8's tiles against the DP4a tile kernel, in the shape the engine launches (N 64: two column
       //  groups a sub-group for 101, two column sub-groups a work-group) and with one column sub-group, a tile left to
       //  loop in each; a difference or a build failure keeps them off, moe_xw8_ok_, and XMX for the rest)
-      if (cl_.sg8 && moe_xw8_env() && mode == 0) {
+      // (mode 2, the experts alone: an 8-lane iGPU whose dense GEMMs stay on DP4a (XMX off there, engine.h), the
+      //  Researcher's review of 365ef767: ARC_MOE_XW8=1 alone is enough on a 140T)
+      if (cl_.sg8 && moe_xw8_env() && (mode == 0 || mode == 2)) {
         const std::string bad_before_xw8 = bad;
         try {
           for (int q : {100, 101})
@@ -923,7 +932,8 @@
           bad += std::string(" moe-xw8 does not build (") + e.what() + ")";
         }
         moe_xw8_ok_ = bad == bad_before_xw8;
-        zlog::eprintf("inferzero: the MoE expert GEMMs on 8-lane XMX, wide tiles (moe_xw8, ARC_MOE_XW8=1): %s\n",
+        zlog::eprintf("inferzero: the MoE expert GEMMs on 8-lane XMX, wide tiles (moe_xw8, ARC_MOE_XW8=1%s): %s\n",
+                      mode == 2 ? "; alone, the dense GEMMs stay on DP4a" : "",
                       moe_xw8_ok_ ? "the same results as DP4a bit for bit"
                                   : ("DIFFER from DP4a (" + bad.substr(bad_before_xw8.size()) + " ): not used (please report)").c_str());
         bad = bad_before_xw8;  // (the dense kernels keep XMX)

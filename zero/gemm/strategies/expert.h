@@ -714,15 +714,16 @@ std::string moe_gemm_grf() const {
 // N allows, else 1. False: not here (the other tile kernels, moe_gemm_kernel). xmx: as moe_gemm_kernel's
 bool moe_xw8_shape(int qtype, int N, int& nc, int& wgx, int xmx = -1) const {
   if (!cl_.sg8 || !moe_xw8_env() || (qtype != 100 && qtype != 101) || N % 16) return false;
-  if (!(xmx < 0 ? xmx_ && moe_xw8_ok_ : xmx != 0)) return false;
+  if (!(xmx < 0 ? (xmx_ || moe_xw8_solo_) && moe_xw8_ok_ : xmx != 0)) return false;
   nc = qtype == 101 && N % 32 == 0 && moe_xw8_cols() != 16 ? 2 : 1;  // (=16: NC 1 for both)
   wgx = N % (16 * nc * 2) == 0 ? 2 : 1;
   return true;
 }
 // (256 registers whatever the kind's entry says: its forms are spill-free there only; the weights' next chunk
-//  prefetched (XW_PF 1, no value changes); ARC_XMX_TRY=2 / 3 its DP4a stand-ins, as moe_gemm_kernel's)
+//  prefetched (XW_PF 1, no value changes); ARC_XMX_TRY=2 / 3 (or ARC_MOE_XW8_TEST=2 / 3) its DP4a stand-ins, as
+//  moe_gemm_kernel's)
 cl_kernel moe_xw8_kernel(int qtype, int nc, int wgx) {
-  static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
+  static const int t = moe_xw8_test() ? moe_xw8_test() : getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
   return kernel("mxw8", std::string(kGrf256) + "-DACT32 -DQTYPE=" + std::to_string(qtype) + " -DXW_NC=" +
                             std::to_string(nc) + " -DXW_WGX=" + std::to_string(wgx) + " -DXW_PF=1" +
                             (t == 2 ? " -DXW_EMU" : t == 3 ? " -DXW_EMU -DDBG_NOBCAST" : ""),

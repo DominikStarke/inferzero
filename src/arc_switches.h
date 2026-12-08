@@ -292,6 +292,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_MOE_WY",
     "ARC_MOE_X8",
     "ARC_MOE_XW8",
+    "ARC_MOE_XW8_TEST",
     "ARC_MTP_VOCAB",
     "ARC_NO_BATCH",
     "ARC_NO_GU_FLT",

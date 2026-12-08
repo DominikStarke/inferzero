@@ -772,6 +772,21 @@ __kernel void probe(__global const int* x, int iters, __global int* out) {
       // (XMX slower than DP4a in the speed check of an iGPU: the GPU's own defaults, as on one without XMX)
       if (got.slow) xe2_ = false;
     }
+    // (ARC_MOE_XW8=1 on an 8-lane iGPU whose XMX stays off (a 140T without ARC_XMX_FORCE or its preset; p140_wanted
+    //  leaves MoE models out): moe_xw8's tiles checked alone (xmx_check mode 2) and used by themselves, the dense
+    //  GEMMs on DP4a as before. Once per kind of GPU in a process. The Researcher's review of 365ef767)
+    // (ARC_MOE_XW8_TEST=2 / 3, a test on an 8-lane iGPU without XMX (the 125H): this path with the DPAS emulated, right
+    //  / wrong, as ARC_XMX_TRY=2 / 3 are for the rest, which they would turn on)
+    moe_xw8_solo_ = false;
+    if (!opt.dry && (cl_.xmx || moe_xw8_test() != 0) && sg8_igpu && !xmx_ && moe_xw8_env() && hp.n_expert > 0) {
+      static std::mutex solo_mu;
+      static std::map<std::string, bool> solo_by_dev;
+      std::lock_guard<std::mutex> g(solo_mu);
+      auto it = solo_by_dev.find(cl_.device_id);
+      if (it == solo_by_dev.end()) it = solo_by_dev.emplace(cl_.device_id, (xmx_check(2), moe_xw8_ok_)).first;
+      moe_xw8_ok_ = it->second;
+      moe_xw8_solo_ = it->second;
+    }
     // (the H8 kernels this engine runs, checked against DP4a apart from the rest of XMX and kept per kind of check, not
     //  once per process: a server that loads the 35B (no H8) and then the 27B (H8 + 4 column groups) checks those then;
     //  a failing H8 kernel turns H8 off, not XMX. Self audit 2026-11-08)

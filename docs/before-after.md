@@ -98,6 +98,16 @@ That property is what every speed change is held to:
     first); the emulated 32-column form spills 160 bytes with the laptop's driver (none with ocloc 26.40 on mtl-h),
     the test's form only. `ARC_XMX_TRY=3` (a wrong DPAS) fails all eight cases and keeps the other kernels, and the
     unused-switch line names `ARC_MOE_XW8`. Switch unset: the golden 50C7814142361C7A as before.
+  - On an 8-lane iGPU whose XMX stays off for the dense GEMMs (the 140T without its preset or `ARC_XMX_FORCE`, as
+    for Qwen4), `ARC_MOE_XW8=1` alone is enough: its tiles are checked by themselves and used, the dense GEMMs staying
+    on DP4a; the start line then says "alone, the dense GEMMs stay on DP4a". The laptop, as such a GPU
+    (`ARC_MOE_XW8_TEST=2`, the DPAS emulated, no `ARC_XMX_TRY`), the same prompt: the check passes; precise mode's logits
+    A39EE3F5... with DP4a, `=1` and `=16`; fast mode (`ARC_FN_PRECISE=0`) 285181B1... with DP4a and `=1`, its plan
+    line `moe_gateup` / `moe_down` -> moe_xw8; `ARC_MOE_XW8_TEST=3` fails the check, which keeps DP4a.
+  - Which Qwen4 chunks reach these tiles (`ARC_GEMM_PLAN=1`, 2,048-token chunks): fast mode, gate / up and down
+    through decode + GEMM on every kind; precise mode, gate / up only where `ARC_MOE_Q2_GEMM` is on (the default on
+    Xe-LPG only; `=1` on the 140T and Alchemist), its down always on moe_rg. Without it, precise mode's experts stay
+    on moe_rg (the laptop with `ARC_MOE_Q2_GEMM=0`: the same logits, A39EE3F5...).
   - Speed: an A770 and a 140T to measure (`bench\gpu_sweep` row `ARC_MOE_XW8`, `=16` against `=1`).
 
 - **2026-12-08, structured output: what llama.cpp enforces enforced, other keywords refused (#144)**

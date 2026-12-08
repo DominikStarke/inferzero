@@ -10,6 +10,10 @@
     `ARC_MOE_XW8=16` takes 16 columns for both layouts, for an A B.
   - The sums are added in the same order as in the DP4a tile kernel: checked at start bit for bit against it, per
     layout, with and without SwiGLU; a difference keeps the other kernels and says so.
+  - On the 140T, where XMX stays off for Qwen4's dense GEMMs, the switch alone is enough: these tiles are checked and
+    used by themselves, the dense GEMMs staying on DP4a.
+  - Which Qwen4 chunks take them: fast mode's long chunks (gate / up and down); in precise mode, gate / up only with
+    `ARC_MOE_Q2_GEMM=1` on the 140T and Alchemist (its default on Meteor Lake only); the rest stays on moe_rg.
   - 256 registers without spills (ocloc 26.40 on dg2-g10, arl-h and, emulated, mtl-h).
   - Off until an A770 or a 140T measures it (`bench\gpu_sweep` row `ARC_MOE_XW8`). Without the switch nothing changes.
   - The line for XMX expert switches set on a GPU where XMX is off now names `ARC_MOE_XW8` too.
