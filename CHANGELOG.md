@@ -2,6 +2,9 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The B390: long Qwen4 prompts about 7 % faster by default (#126).** Attention's value rows are read as sub-group
+  block reads (`ARC_ATTN_PLAN`'s `vb`, bit for bit) on Xe3-LPG too. gee456's B390, Qwen4 pp16384 A B B A:
+  409 / 390 -> 434 / 423 tok/s. `ARC_ATTN_PLAN=vb=0` turns it off.
 - **The Arc 140T: Qwen4's precise prompts about 11 % faster by default (#127).** The three forms its owner measured
   together are now the 140T's defaults: the mixers' rows in int8 (`ARC_HC_W8`), precise mode's long chunks' gate / up
   through decode + GEMM (`ARC_MOE_Q2_GEMM`) and attention's value rows read as block reads (`ARC_ATTN_PLAN`'s `vb`).

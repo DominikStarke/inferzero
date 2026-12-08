@@ -80,6 +80,14 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the B390's attention reads value rows as block reads by default (`vb`)** (`zero/gemm/kind_defaults.h`:
+  `kAttnXe3LPG`, the Xe3LPG row):
+  - Before: Xe3-LPG took `kAttnXmx16`, `vb` off.
+  - gee456's B390 (#126), Qwen4 35B pp16384 on 2026.12.08.11, A B B A with `vb=0` / `vb=1` by hand: 409 / 390 ->
+    434 / 423 tok/s (about +7 %).
+  - Logits: bit for bit (`vb` reads the same values). Xe2-LPG (Lunar Lake) keeps `kAttnXmx16` until measured. No
+    extra memory.
+
 - **2026-12-08, the 140T's Qwen4 defaults: `HC_W8`, `MOE_Q2_GEMM` and attention's `vb` on** (`zero/gemm/kind_defaults.h`:
   `kAttnXeLPGPlus`, the XeLPGPlus row, `moe_q2_gemm`):
   - Before: the 140T ran the mixers in f32, precise mode's gate / up on `moe_rg` and attention without `vb`.
