@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **A770 / A-series and Arc 140T: MoE expert kernels without register spills in short prompt chunks and MTP.**
+  - With the drivers those GPUs' owners use (26.40), the expert kernels for 2-8 tokens at a time spilled to memory
+    (an A770's logs: 1,024-1,696 bytes a thread), mostly in K-quant expert types (Q3_K-Q6_K) and in every type's
+    8-token down projection. They now build with 256 registers there, where none spill.
+  - Same output bit for bit. Speed to be measured by the owners.
+  - New switch `ARC_MOE_SMALL_GRF=256` / `128` to try it on other GPUs or turn it off. Not the default on Core Ultra
+    (Meteor Lake) iGPUs: 4 % slower on the laptop's 125H.
+
 - **Faster MoE prompts by default on the Arc B-series and Xe3 (B390 / Panther Lake).**
   - B-series (B60 / B580 / B70): `ARC_MOE_RG_KQ`, `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` and `ARC_HC_W8` are now on by
     default. A B60's Qwen4 35B-A3B UD-IQ4_XS precise 4K prompt: 447 -> 1,110 tok/s (2.5x, A B B A); a B580's expert kernels at 4K 5,767 -> 2,964 ms, its mixers 900 -> 231 ms.
