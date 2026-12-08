@@ -429,6 +429,20 @@ struct XCache {
   // every expert of every layer, each in a record of its own size: the cache that holds them all (set_cache then
   // keeps one pool per size)
   uint64_t all_bytes() const { return xpools::real_bytes(lrec, nloc()); }
+  // the expert bytes the cache's slots hold, without the padding of a pool's smaller records: each pool's slots at
+  // the mean record of its layers (cache_bytes counts the slots; with one or two record sizes the two are equal).
+  // The RAM tier's complement is all_bytes() less this (issue #133, xbuf_auto's "GPU cache + RAM tier")
+  uint64_t cache_real_bytes() const {
+    uint64_t s = 0;
+    for (size_t p = 0; p < pools.size(); ++p) {
+      uint64_t sum = 0;
+      int k = 0;
+      for (size_t l = 0; l < lrec.size() && l < pool_of.size(); ++l)
+        if (pool_of[l] == (int)p && lrec[l]) sum += lrec[l], ++k;
+      s += k ? (uint64_t)((double)pools[p].n * sum / k) : (uint64_t)pools[p].n * pools[p].rec;
+    }
+    return std::min(s, cache_bytes);
+  }
   // Least bytes set_cache takes: every pool holds at least one layer's experts (a prompt chunk uses all of them).
   uint64_t min_bytes() const {
     uint64_t s = 0;
@@ -916,21 +930,32 @@ struct XCache {
       for (auto it = tq_.begin(); it != tq_.end();)
         it = st.ram_src(it->first / NE, it->first % NE) == it->second ? std::next(it) : tq_.erase(it);
   }
+  // (first the oldest of the same size, its record taken whole, as before; none of that size to take (a file with
+  //  records of several sizes, issue #133, 2026-12-08): the oldest of any size, each record freed into the free space
+  //  around it (ExpertStore::give_back, zero/tier_free.h) until a range holds rec, at most 64)
   char* tier_evict(uint64_t rec) {
-    int scanned = 0;
-    for (auto it = tq_.begin(); it != tq_.end() && scanned < 4096;) {
-      const int key = it->first, l = key / NE, e = key % NE;
-      if (st.ram_src(l, e) != it->second) { it = tq_.erase(it); continue; }
-      ++scanned;
-      const int h = l % 2;
-      const bool staged = stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end();
-      if (st.layers[l].rec != rec || l == ens_l_ || l == last_l || (pf_.joinable() && l == pf_layer_) ||
-          fill_busy((size_t)key) || staged) {
-        ++it;
-        continue;
+    for (int pass = 0; pass < 2; ++pass) {
+      int scanned = 0, freed = 0;
+      for (auto it = tq_.begin(); it != tq_.end() && scanned < 4096 && freed < 64;) {
+        const int key = it->first, l = key / NE, e = key % NE;
+        if (st.ram_src(l, e) != it->second) { it = tq_.erase(it); continue; }
+        ++scanned;
+        const int h = l % 2;
+        const bool staged = stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end();
+        if ((pass == 0 && st.layers[l].rec != rec) || l == ens_l_ || l == last_l || (pf_.joinable() && l == pf_layer_) ||
+            fill_busy((size_t)key) || staged) {
+          ++it;
+          continue;
+        }
+        it = tq_.erase(it);
+        if (char* r = st.unhook(l, e)) {
+          ++st.comp_evicted;
+          if (pass == 0) return r;
+          st.give_back(st.layers[l].rec, r);
+          ++freed;
+          if (char* d = st.comp_new(rec)) return d;
+        }
       }
-      it = tq_.erase(it);
-      if (char* r = st.unhook(l, e)) { ++st.comp_evicted; return r; }
     }
     return nullptr;
   }

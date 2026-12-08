@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the RAM tier's free records merged across record sizes (#133)** (`zero/tier_free.h`;
+  `zero/expert_store.h` comp_new / give_back / ram_bump; `zero/xcache.h` tier_evict, cache_real_bytes;
+  `zero/engine_stream.h` xbuf_auto and the end line):
+  - Before: in complement mode a record freed when the cache took its expert back went on a list for its own size,
+    and only a demotion of that size took it again; a full tier evicted only experts of the demotion's size.
+    StealthDrifter's B580 (the 35B Q3_K_M, a 6.90 GiB cache, a 7.5 GiB tier over a 6.85 GiB complement): the tier full
+    by request 5 and evicting all session (32,661 evictions, 0.07-0.28 GB from the SSD a request); its counters leave
+    ~0.69 GB of the tier allocated but holding no expert.
+  - After: a free record is a range of its piece, merged with the free ranges beside it (never across pieces), and a
+    record of any size is cut from the smallest range that holds it; a full tier evicts the oldest of the same size as
+    before, else the oldest of any size, each freed into the merged space until a range holds the record (at most
+    64). A piece's end too short for a record is free space for a smaller one. The choices follow the calls, not the
+    pieces' addresses (run to run the same). With one record size the tier holds the same experts as before (only
+    where their records sit in RAM differs).
+  - Host test (`tests/test_tier_free.cpp`): two sizes 10 % apart, the cache's mix of them moving from 90 % to 10 % and
+    back, a tier of 1,800 records + 9 %: of 400,000 demotions 153,662 found no room with free lists per size, 13,580
+    with the merged space.
+  - "GPU cache + RAM tier" (xbuf_auto) counts the cache's expert bytes without its pools' padding (files with more than
+    two record sizes; with one or two, as before).
+  - The end line adds the tier's free bytes, its ranges and the largest, and the experts held by both the cache and the
+    tier, so the next owner's run shows what is left of the gap.
+  - Not measured on a card yet: the laptop's iGPU has no RAM tier. The same output bit for bit by construction (which
+    expert a GPU slot holds and the bytes copied are unchanged; only where a tier record sits in RAM). No extra memory.
+
 - **2026-12-08, `ARC_HC_W8` on by default on Xe-LPG (KL-checked)** (`zero/gemm/kind_defaults.h` the XeLPG row's `hc_w8`):
   - Before: Qwen4's mixers of prompt chunks in f32 on Meteor Lake iGPUs unless `ARC_HC_W8=1`.
   - After: int8 GEMMs in two passes there by default (the B-series and Xe3-LPG took it earlier the same day).

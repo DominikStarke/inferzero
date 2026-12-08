@@ -18,6 +18,7 @@
 #include "../src/load_progress.h"
 #include "../src/quants.h"
 #include "io_beat.h"
+#include "tier_free.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -542,21 +543,22 @@ struct ExpertStore {
   // decision is made on the caller's thread at fixed points: run to run the same.
   bool complement() const { return comp_ && ram_rec_; }
   void set_complement(bool on) { comp_ = on; }
-  // a record of `rec` bytes for a demotion, not yet in the tier: a free one, else a new one; nullptr: full
+  // a record of `rec` bytes for a demotion, not yet in the tier: cut from the free space (records of any size freed
+  // before, merged: zero/tier_free.h), else a new one; nullptr: full
   char* comp_new(uint64_t rec) {
     std::lock_guard<std::mutex> g(ram_mu_);
-    auto it = comp_free_.find(rec);
-    if (it != comp_free_.end() && !it->second.empty()) {
-      char* p = it->second.back();
-      it->second.pop_back();
-      return p;
-    }
+    if (char* p = comp_free_.take(rec)) return p;
     return ram_bump(rec);
   }
   // record p (of rec bytes) free again: nothing reads or writes it any more
   void give_back(uint64_t rec, char* p) {
     std::lock_guard<std::mutex> g(ram_mu_);
-    comp_free_[rec].push_back(p);
+    comp_free_.put(p, rec);
+  }
+  // (the end line: the tier's bytes allocated but holding no expert, in how many ranges, the largest)
+  void comp_idle(uint64_t& bytes, size_t& ranges, uint64_t& largest) const {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    bytes = comp_free_.bytes(), ranges = comp_free_.ranges(), largest = comp_free_.largest();
   }
   // expert e of layer l's record taken out of the tier (the cache holds the expert now): the record, or nullptr
   char* unhook(int l, int e) {
@@ -652,7 +654,10 @@ struct ExpertStore {
       const size_t piece = std::max<size_t>(rec, 1ull << 30);
       char* p = ram_alloc ? ram_alloc(piece) : nullptr;
       if (!p) { ram_cap_ = ram_used_; return nullptr; }  // (no more pinned memory: the tier stays as it is)
+      // (complement mode: the last piece's end too short for this record is free space for a smaller one)
+      if (comp_ && ram_left_) comp_free_.put(ram_next_, ram_left_), ram_used_ += ram_left_;
       ram_pieces_.push_back(p);
+      comp_free_.add_piece(p, piece);
       ram_next_ = p, ram_left_ = piece;
     }
     char* r = ram_next_;
@@ -660,7 +665,7 @@ struct ExpertStore {
     return r;
   }
   bool comp_ = false;
-  std::map<uint64_t, std::vector<char*>> comp_free_;  // (record size -> free records, complement mode)
+  TierFree comp_free_;  // (complement mode: the free records, merged, zero/tier_free.h)
   std::unique_ptr<std::atomic<char*>[]> ram_rec_;  // (layer * n_expert + expert -> its record in RAM, kPending, null)
   // (key -> the record reserve() set aside, until read() claims it: written before the prefetch thread starts, then
   //  only by that thread for its own keys)
