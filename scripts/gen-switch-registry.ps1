@@ -187,8 +187,8 @@ $overrides["MOE_SMALL_GRF"] = "the default (256) on the 140T and Alchemist since
 $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"
 # (feat/hc-w8: Flash Next's prompt mixers as two-pass int8 GEMMs; KL-checked, opt-in until measured)
-$overrides["HC_W8"] = "the default on the B-series, Xe3-LPG and Xe-LPG since 2026-12-08 (DP4a, KL-checked; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096), =0 off; opt-in elsewhere"
-$overrides["MOE_Q2_GEMM"] = "on for Xe-LPG (KL as moe_rg's): Qwen4 precise mode's long chunks' gate / up through decode + GEMM, two passes on one decode; K-quant gate / up and every down stay on moe_rg; =0 off, =1 on other kinds"
+$overrides["HC_W8"] = "the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08 (DP4a, KL-checked; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere"
+$overrides["MOE_Q2_GEMM"] = "on for Xe-LPG and the 140T (KL as moe_rg's): Qwen4 precise mode's long chunks' gate / up through decode + GEMM, two passes on one decode; K-quant gate / up and every down stay on moe_rg; =0 off, =1 on other kinds"
 $overrides["MOE_RG_XMX"] = "the default on the B-series since 2026-12-08 where moe_rg runs anyway (bit for bit; a B60 +4.5 % precise pp4096), =0 off; in place of decode + GEMM only with =1 (a B70 slower so, 2026-11-17)"
 $overrides["HC_UPQSG"] = "the default since 2026-12-07 with HC_UPN / HC_RINV (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off"
 $overrides["HC_UPN"] = "the default since 2026-12-07 with HC_UPQSG / HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off"

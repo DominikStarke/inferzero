@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The Arc 140T: Qwen4's precise prompts about 11 % faster by default (#127).** The three forms its owner measured
+  together are now the 140T's defaults: the mixers' rows in int8 (`ARC_HC_W8`), precise mode's long chunks' gate / up
+  through decode + GEMM (`ARC_MOE_Q2_GEMM`) and attention's value rows read as block reads (`ARC_ATTN_PLAN`'s `vb`).
+  tof06's 140T, Qwen4 precise pp4096 A B B A: 177.2 / 178.9 -> 196.9 / 197.7 tok/s. `=0` (`vb=0`) turns each off.
 - **`--prof` counts bytes and operations for the biggest prompt kernels too.** `moe_gateup` and `moe_down` (every
   per-tile, `moe_rg` and `moe_gemm` form, from the chunk's slots per expert), `attention` (every route: the int8
   ones, XMX included, and the float ones), `hc_gemm_f32` and `h8_decode` now print MB a call, GB/s and the share of

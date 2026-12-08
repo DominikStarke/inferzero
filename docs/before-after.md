@@ -80,6 +80,14 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the 140T's Qwen4 defaults: `HC_W8`, `MOE_Q2_GEMM` and attention's `vb` on** (`zero/gemm/kind_defaults.h`:
+  `kAttnXeLPGPlus`, the XeLPGPlus row, `moe_q2_gemm`):
+  - Before: the 140T ran the mixers in f32, precise mode's gate / up on `moe_rg` and attention without `vb`.
+  - tof06's 140T (#127), Qwen4 35B precise mode pp4096 on 2026.12.08.10, A B B A with the three switches set by hand:
+    177.2 / 178.9 -> 196.9 / 197.7 tok/s (+10.9 %). `MOE_RG_KQ` stays off there.
+  - Logits: each form's own check (`HC_W8` and `MOE_Q2_GEMM` KL-checked, `vb` bit for bit); the defaults give the same
+    logits as the switches set by hand. No extra memory.
+
 - **2026-12-08, `--prof`'s bytes and operations for MoE experts, attention, `hc_gemm_f32` and `h8_decode`**
   (`launch_bytes` / `launch_flops` at their launches: `zero/gemm/strategies/expert.h`, `zero/engine_qwen.h`,
   `zero/engine.h` `attn_ops` / `attn_f_bytes`, `zero/gemm/strategies/f32.h`, `zero/engine_h8.h`; the chunk's slots per
