@@ -486,7 +486,7 @@
           int cx = c.cap, nn = nh, nkv = 1, p0 = c.p0, mm = c.M, w = qmw, r = qr;
           if (x == 0) {
             const int gq = fa_gq();
-            cl_kernel k = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" + fa_vb_def() + attn_fa_defs(), "attn_fa");
+            cl_kernel k = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" + fa_vb_def() + fa_u1_def() + attn_fa_defs(), "attn_fa");
             set_args(k, 0, bq, bk, bv, cx, nn, nkv, p0, mm, bo, bm, w, r);
             size_t gws[3] = {16, (size_t)(nh / gq), (size_t)((c.M + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
             run("qsa_fx16_check", k, 3, gws, lws);
@@ -539,7 +539,7 @@
     const bool split = T <= 8 && pos0 + T > 128;
     const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + " -DFA_QSA" +
-                             (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + attn_fa_defs();
+                             (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + fa_u1_def() + attn_fa_defs();
     cl_kernel k = kernel("ops", defs, "attn_fa");
     int cap = ctx, nh = hp.n_head, nkv = hp.n_head_kv, pp = pos0, tt = T;
     int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);

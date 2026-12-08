@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series on Linux: Qwen4 / Flash Next precise mode's attention without register spills (same output, bit for
+  bit).**
+  - At 8 query heads per sub-group (the Linux default on B-series cards since 2026-12-07), the float attention kernel
+    spilled registers to memory. It now walks its keys and values one row at a time there and spills none. Speed to
+    be measured by the owners; `ARC_ATTN_PLAN=u1=0` gives the old form.
+
 - **Qwen4 / Flash Next precise mode: attention 27 % faster in long prompts on Meteor Lake iGPUs (same output, bit for
   bit).**
   - The float attention kernel now reads each value row as two sub-group block reads instead of one 16-value read a
