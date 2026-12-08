@@ -102,14 +102,16 @@
   `n` > 1 (without streaming; `/v1/completions` takes `n` too); `response_format` `json_object` / `json_schema` (sampling is constrained, so the answer
   always parses and fits the schema: types, properties / required / additionalProperties, items, prefixItems
   (`items: false`: none past them), minItems / maxItems, enum, const, anyOf / oneOf, allOf (object parts merged into
-  one object, as llama.cpp does; other parts must all fit), `$ref` into `$defs` / `definitions`; on integers
+  one object, as llama.cpp does; other parts must all fit), `$ref` into `$defs` / `definitions` (keywords beside a
+  `$ref` or an anyOf / oneOf are enforced too, as one more allOf part); on integers
   minimum / maximum / exclusiveMinimum / exclusiveMaximum; on strings minLength / maxLength, counted in characters
   (code points) of the decoded string, so `\n` or `é` is one, `format` `date` / `time` / `date-time` / `uuid` (with
   llama.cpp's grammars, so the same strings pass: `time` needs seconds and a zone, `14:30:00Z`), and `pattern`,
   matched while the string is written, so a string that could no longer match is never begun; strings are valid
   UTF-8). `pattern` takes literals and escapes, `.`, classes `[a-z]` / `[^...]`, `\d \w \s` and `\D \W \S`, groups
-  `(...)` / `(?:...)`, `|`, `? * + {m} {m,n} {m,}` and `^ $` at its ends; as JSON Schema defines it, a pattern
-  without `^` / `$` may match anywhere in the string. A keyword the answer could not be held to gets a 400 naming it
+  `(...)` / `(?:...)` up to 64 deep, `|`, `? * + {m} {m,n} {m,}` (one an atom) and `^ $` at a top-level branch's
+  start and end (`^a|b$`: starts with `a` or ends with `b`); as JSON Schema defines it, a branch without `^` / `$`
+  may match anywhere in the string; at most 4,096 bytes. A keyword the answer could not be held to gets a 400 naming it
   and where it is in the schema, instead of being ignored: other formats, minimum / maximum on `number` (llama.cpp
   passes them over without a word), multipleOf, uniqueItems, patternProperties, not, if / then / else, dependent*
   and the rest; a pattern with lookarounds, backreferences, `\b` or `^` / `$` inside it; `pattern` or `format`

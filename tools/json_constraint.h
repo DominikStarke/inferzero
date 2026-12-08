@@ -482,7 +482,7 @@ class Checker {
       if (k != "allOf") rest.set(k, v);
     a.own.push_back(std::make_unique<Json>(std::move(rest)));
     std::vector<const Json*> comps{a.own.back().get()};
-    for (const Json& c : sc["allOf"].items()) comps.push_back(&resolve(c));
+    for (const Json& c : sc["allOf"].items()) comps.push_back(&norm(c));
     static const char* member_keys[] = {"type", "properties", "required", "additionalProperties", "$defs",
                                         "definitions", "title", "description", "default", "examples", "$schema",
                                         "$id", "$comment", "deprecated", "readOnly", "writeOnly"};
@@ -547,6 +547,52 @@ class Checker {
     }
     return root_;  // ("#": the root)
   }
+  // The node a value is checked against: a $ref followed, and keywords beside a $ref or an anyOf / oneOf kept as one
+  // more allOf part ({"$ref": ..., "maxLength": 2} -> {"allOf": [{"$ref": ...}, {"maxLength": 2}]}), so they are
+  // enforced; until the review of #144 the $ref's target or the first fitting branch was all that was checked.
+  // Annotations and $defs beside them are not parts. Made once per node
+  mutable std::unordered_map<const Json*, std::unique_ptr<Json>> norm_;
+  const Json& norm(const Json& sc0) const {
+    const Json* sc = &sc0;
+    for (int hop = 0; hop < 8; ++hop) {
+      const bool ref = sc->has("$ref");
+      const char* alts = (*sc)["anyOf"].is_array() ? "anyOf" : (*sc)["oneOf"].is_array() ? "oneOf" : nullptr;
+      if (!ref && !alts) return *sc;
+      auto it = norm_.find(sc);
+      if (it != norm_.end()) {
+        if (it->second) return *it->second;
+        if (!ref) return *sc;
+        sc = &resolve(*sc);
+        continue;
+      }
+      static const char* aside[] = {"title", "description", "default", "examples", "$schema", "$id", "$comment",
+                                    "deprecated", "readOnly", "writeOnly", "contentMediaType", "contentEncoding",
+                                    "$defs", "definitions"};
+      const std::string key = ref ? "$ref" : alts;
+      Json own = Json::object(), rest = Json::object();
+      bool siblings = false;
+      for (const auto& [k, v] : sc->entries()) {
+        if (k == key) {
+          own.set(k, v);
+        } else if (std::find_if(std::begin(aside), std::end(aside), [&](const char* a) { return k == a; }) == std::end(aside)) {
+          rest.set(k, v);
+          siblings = true;
+        }
+      }
+      if (siblings) {
+        Json parts = Json::array();
+        parts.push(std::move(own));
+        parts.push(std::move(rest));
+        Json m = Json::object();
+        m.set("allOf", std::move(parts));
+        return *norm_.emplace(sc, std::make_unique<Json>(std::move(m))).first->second;
+      }
+      norm_.emplace(sc, nullptr);
+      if (!ref) return *sc;
+      sc = &resolve(*sc);  // (a $ref alone: its target, which may have its own)
+    }
+    return *sc;
+  }
   // whitespace, bounded so a model can't pad forever: at most 2 line breaks in a run (\r\n one) and 32 spaces or tabs
   // on a line. Until 2026-12-03 at most 8 characters in all, the line break included: pretty-printed JSON at depth 4
   // ("\n" and 8 spaces) was refused its indent, wrote 7 spaces and, in a free-form object, a key '": "' (#132)
@@ -584,7 +630,7 @@ class Checker {
   }
   Res value_at(const Json& sc0, const std::string& s, size_t& i, int depth) const {
     if (depth > 32) return FAIL;
-    const Json& sc = resolve(sc0);
+    const Json& sc = norm(sc0);
     if (sc["allOf"].is_array()) {
       const AllOf& a = all_of(sc);
       if (a.merged) return value(*a.merged, s, i, depth + 1);

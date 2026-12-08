@@ -4,10 +4,11 @@
 //
 // The subset (as llama.cpp's json-schema-to-grammar's): literals and escapes, ., character classes and ranges
 // (negated too), \d \w \s and their capitals, groups (capturing, (?:...) and (?<name>...)), |, ?, *, +, {m}, {m,n},
-// {m,}, lazy quantifiers (the same strings), ^ at the start and $ at the end. JSON Schema's meaning: without ^ the match
-// may start anywhere, without $ it may end anywhere (llama.cpp needs both anchors and accepts any string without them).
-// Lookarounds, backreferences, \b / \B, \p{...} and ^ / $ inside the pattern cannot be enforced this way: compile
-// refuses them with a message.
+// {m,}, lazy quantifiers (the same strings), ^ and $ at a top-level branch's start and end (^a|b$: starts with a, or
+// ends with b). JSON Schema's meaning: a branch without ^ may start anywhere, without $ it may end anywhere (llama.cpp
+// needs both anchors and accepts any string without them). Lookarounds, backreferences, \b / \B, \p{...}, ^ / $
+// elsewhere, a quantifier on a quantifier, groups nested more than 64 deep and patterns over 4,096 bytes cannot be
+// enforced this way: compile refuses them with a message.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -118,25 +119,35 @@ class Compiler {
  public:
   // pattern (UTF-8) -> nfa; the error, or "" when it compiled
   static std::string compile(const std::string& pattern, Nfa& nfa) {
+    // (a client's pattern, compiled on the request thread: its length and group depth are capped, so neither the
+    //  parser's recursion nor the tree's destruction can run out of stack; 2,000 nested groups did, review of #144)
+    if (pattern.size() > kMaxBytes) return "the pattern is longer than 4,096 bytes";
     Compiler c;
     if (!c.decode(pattern)) return "the pattern is not valid UTF-8";
     try {
-      bool a0 = false, a1 = false;
-      size_t b = 0, e = c.p_.size();
-      if (e > 0 && c.p_[0] == '^') { a0 = true; b = 1; }
-      if (e > b && c.p_[e - 1] == '$') {
-        size_t bs = 0;  // (an escaped $ is a literal: count the backslashes before it)
-        for (size_t k = e - 1; k > b && c.p_[k - 1] == '\\'; --k) ++bs;
-        if (bs % 2 == 0) { a1 = true; --e; }
-      }
-      c.end_ = e;
-      c.i_ = b;
+      c.end_ = c.p_.size();
+      c.i_ = 0;
       std::unique_ptr<Node> body = c.alt();
       if (c.i_ != c.end_) c.fail(c.p_[c.i_] == ')' ? "unbalanced )" : "unexpected character");
-      std::unique_ptr<Node> top = Node::cat();
-      if (!a0) top->kids.push_back(Node::rep(Node::lit(Ranges{{0, kMaxCp}}), 0, -1));
-      top->kids.push_back(std::move(body));
-      if (!a1) top->kids.push_back(Node::rep(Node::lit(Ranges{{0, kMaxCp}}), 0, -1));
+      // ^ and $ anchor the top-level branch they open or close: ^a|b$ is "starts with a" or "ends with b". A branch
+      // without one may match anywhere (JSON Schema's meaning): .* is put on that side
+      std::vector<std::unique_ptr<Node>> branches;
+      if (body->kind == Node::Alt) branches = std::move(body->kids);
+      else branches.push_back(std::move(body));
+      auto top = std::make_unique<Node>();
+      top->kind = Node::Alt;
+      for (std::unique_ptr<Node>& br : branches) {
+        // (alt() makes every branch a Cat)
+        bool a0 = false, a1 = false;
+        if (!br->kids.empty() && br->kids.front()->kind == Node::Bol) { a0 = true; br->kids.erase(br->kids.begin()); }
+        if (!br->kids.empty() && br->kids.back()->kind == Node::Eol) { a1 = true; br->kids.pop_back(); }
+        if (has_anchor(*br)) c.fail("^ or $ inside the pattern cannot be enforced (only at the start or end of a top-level branch)");
+        std::unique_ptr<Node> b = Node::cat();
+        if (!a0) b->kids.push_back(Node::rep(Node::lit(Ranges{{0, kMaxCp}}), 0, -1));
+        b->kids.push_back(std::move(br));
+        if (!a1) b->kids.push_back(Node::rep(Node::lit(Ranges{{0, kMaxCp}}), 0, -1));
+        top->kids.push_back(std::move(b));
+      }
       nfa = Nfa();
       const auto f = c.build(*top, nfa);
       nfa.start = f.first;
@@ -151,12 +162,13 @@ class Compiler {
   }
 
  private:
-  static constexpr size_t kMaxStates = 20000;
+  static constexpr size_t kMaxStates = 20000, kMaxBytes = 4096;
+  static constexpr int kMaxDepth = 64;  // (nested groups)
   struct Err {
     std::string msg;
   };
   struct Node {
-    enum Kind { Lit, Cat, Alt, Rep } kind;
+    enum Kind { Lit, Cat, Alt, Rep, Bol, Eol } kind;  // (Bol / Eol: ^ / $, taken off a top-level branch's ends)
     Ranges cls;
     std::vector<std::unique_ptr<Node>> kids;
     int mn = 0, mx = 0;  // (Rep; mx -1: no limit)
@@ -182,6 +194,14 @@ class Compiler {
   };
   std::vector<uint32_t> p_;
   size_t i_ = 0, end_ = 0;
+  int depth_ = 0;  // (groups open)
+  // an anchor left in a branch after its ends were taken (the tree is at most kMaxDepth groups deep)
+  static bool has_anchor(const Node& x) {
+    if (x.kind == Node::Bol || x.kind == Node::Eol) return true;
+    for (const auto& k : x.kids)
+      if (has_anchor(*k)) return true;
+    return false;
+  }
 
   [[noreturn]] void fail(const std::string& m) const { throw Err{m + " at position " + std::to_string(i_)}; }
   bool decode(const std::string& s) {
@@ -258,8 +278,12 @@ class Compiler {
         break;
       }
       if (more() && peek() == '?') ++i_;  // (lazy: the same strings)
-      if (a->kind == Node::Lit && a->cls.empty()) fail("a quantifier with nothing to repeat");
+      if ((a->kind == Node::Lit && a->cls.empty()) || a->kind == Node::Bol || a->kind == Node::Eol)
+        fail("a quantifier with nothing to repeat");
       a = Node::rep(std::move(a), mn, mx);
+      // (one quantifier an atom, as ECMAScript: a** is an error there, and each one stacked was a level of the tree)
+      if (more() && (peek() == '*' || peek() == '+' || peek() == '?')) fail("a quantifier after a quantifier");
+      break;
     }
     return a;
   }
@@ -376,15 +400,21 @@ class Compiler {
           fail("lookarounds and other (? groups cannot be enforced");
         }
       }
+      if (++depth_ > kMaxDepth) fail("groups nested more than 64 deep");
       std::unique_ptr<Node> n = alt();
       if (!more() || peek() != ')') fail("an unclosed (");
       ++i_;
+      --depth_;
       return n;
     }
     if (c == '[') return Node::lit(cls());
     if (c == '.') return Node::lit(complement(Ranges{{'\n', '\n'}, {'\r', '\r'}, {0x2028, 0x2029}}));
     if (c == '\\') return Node::lit(escape(false));
-    if (c == '^' || c == '$') { --i_; fail("^ or $ inside the pattern cannot be enforced (only at its start and end)"); }
+    if (c == '^' || c == '$') {  // (kept where they are: compile() takes them at a top-level branch's ends only)
+      auto n = std::make_unique<Node>();
+      n->kind = c == '^' ? Node::Bol : Node::Eol;
+      return n;
+    }
     if (c == '*' || c == '+' || c == '?') { --i_; fail("a quantifier with nothing to repeat"); }
     if (c == ')') { --i_; fail("unbalanced )"); }
     return Node::lit({{c, c}});
@@ -448,6 +478,9 @@ class Compiler {
         }
         return {s, e};
       }
+      case Node::Bol:
+      case Node::Eol:
+        fail("^ or $ inside the pattern cannot be enforced");  // (compile() takes or refuses them first)
     }
     return {0, 0};
   }

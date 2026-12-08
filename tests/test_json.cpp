@@ -286,6 +286,39 @@ int main() {
     for (const auto& m : all) printf("     (all: %s)\n", m.c_str());
     check("tool schemas: every skipped keyword listed", all.size() == 3);
 
+    // (the review of #144: anchors per top-level branch; keywords beside $ref / anyOf; a pattern's nesting capped)
+    const char* an = R"({"type":"string","pattern":"^a|b$"})";
+    check("review: ^a|b$ is starts-with-a or ends-with-b", res(an, "\"ax\"") == jcon::DONE && res(an, "\"ax") == jcon::PARTIAL &&
+          res(an, "\"xb\"") == jcon::DONE && res(an, "\"xa\"") == jcon::FAIL);
+    check("review: ^abc|def takes xdef", res(R"({"type":"string","pattern":"^abc|def"})", "\"xdef\"") == jcon::DONE &&
+                                         res(R"({"type":"string","pattern":"^abc|def"})", "\"abcz\"") == jcon::DONE);
+    check("review: (^a|^b)c and a^b refused", !why(R"({"type":"string","pattern":"(^a)b"})").empty() &&
+                                               !why(R"({"type":"string","pattern":"a^b"})").empty() &&
+                                               why(R"({"type":"string","pattern":"^a$|^b$"})").empty());
+    const char* sr = R"({"$defs":{"s":{"type":"string"}},"$ref":"#/$defs/s","maxLength":2})";
+    check("review: maxLength beside $ref enforced", res(sr, "\"abcdef\"") == jcon::FAIL && res(sr, "\"abc") == jcon::FAIL &&
+                                                    res(sr, "\"ab\"") == jcon::DONE && res(sr, "12") == jcon::FAIL && why(sr).empty());
+    const char* sa = R"({"type":"string","maxLength":2,"anyOf":[{"pattern":"a"},{"pattern":"b"}]})";
+    check("review: maxLength beside anyOf enforced", res(sa, "\"aaaaa\"") == jcon::FAIL && res(sa, "\"aaa") == jcon::FAIL &&
+                                                     res(sa, "\"ab\"") == jcon::DONE && res(sa, "\"cc\"") == jcon::FAIL);
+    const char* sd = R"({"$defs":{"o":{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"]}},
+                         "type":"object","properties":{"k":{"$ref":"#/$defs/o","description":"d"}}})";
+    check("review: a description beside $ref changes nothing", res(sd, "{\"k\": {\"a\": 1}}") == jcon::DONE &&
+                                                               res(sd, "{\"k\": {\"b\"") == jcon::FAIL);
+    {
+      std::string p(2000, '(');
+      p += "a" + std::string(2000, ')');
+      jre::Nfa nf;
+      const std::string e = jre::Compiler::compile(p, nf);
+      printf("     (2,000 nested groups: %s)\n", e.c_str());
+      check("review: 2,000 nested groups refused, no crash", e.find("64") != std::string::npos);
+      std::string q(64, '(');
+      q += "a" + std::string(64, ')');
+      check("review: 64 nested groups taken", jre::Compiler::compile(q, nf).empty());
+      check("review: a pattern over 4,096 bytes refused", !jre::Compiler::compile(std::string(5000, 'a'), nf).empty());
+      check("review: a** refused", !jre::Compiler::compile("a**", nf).empty() && jre::Compiler::compile("a*?", nf).empty());
+    }
+
     // (the cost: a 4,000-code-point bound and a pattern, every prefix of a 3,000-char answer checked once)
     std::string text = "{\"p\": \"";
     while (text.size() < 3000) text += "lorem ipsum, dolor sit amet. ";

@@ -12,11 +12,13 @@
   - Also enforced now: an integer's minimum / maximum / exclusiveMinimum / exclusiveMaximum, allOf, prefixItems, and
     `format` `date` / `time` / `date-time` / `uuid` with llama.cpp's grammars. Strings are valid UTF-8: a model could
     spell a pattern's word in overlong byte forms before.
-  - `pattern`: literals, `.`, classes, `\d \w \s`, groups, `|`, `? * + {m,n}`, `^ $` at the ends, checked without
-    backtracking. Lookarounds and backreferences get a 400, as do other formats, minimum / maximum on numbers,
-    uniqueItems and the other keywords not enforced; annotations (`title`, `description`, `examples` and so on) are
-    accepted. A tool's parameters are not refused: what can be enforced is, the rest is named in one log warning a
-    request. The list: [docs/server.md](docs/server.md).
+  - Keywords beside a `$ref` or an anyOf / oneOf (`"$ref": ..., "maxLength": 2`) are enforced as well.
+  - `pattern`: literals, `.`, classes, `\d \w \s`, groups, `|`, `? * + {m,n}`, `^ $` at a top-level branch's ends
+    (`^a|b$`: starts with a, or ends with b), checked without backtracking; at most 4,096 bytes and 64 nested groups,
+    so a client's pattern cannot exhaust the server's stack. Lookarounds and backreferences get a 400, as do other
+    formats, minimum / maximum on numbers, uniqueItems and the other keywords not enforced; annotations (`title`,
+    `description`, `examples` and so on) are accepted. A tool's parameters are not refused: what can be enforced is,
+    the rest is named in one log warning a request. The list: [docs/server.md](docs/server.md).
   - Cost: a check of a candidate token in a 1,500-character string took 2.0 us with no bound, 5.9 us with maxLength
     and 9.6 us with a pattern too (the CPU, `bin\test_json.exe`). Answers without a schema are unchanged.
 
