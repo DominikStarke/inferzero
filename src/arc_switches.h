@@ -170,6 +170,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_GPU_MEM_GB",
     "ARC_GPU_ORDER",
     "ARC_GPU_WAIT_S",
+    "ARC_GRF",
     "ARC_GV4",
     "ARC_GVROWS",
     "ARC_GV_DEEP",

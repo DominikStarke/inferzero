@@ -574,6 +574,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
   std::map<std::string, double> prof_ms;
   std::map<std::string, int> prof_n;
+  // (--prof / --prof-gen: the kernels each row's launches ran, by their build names: runz prints them with ARC_GRF set,
+  //  so bench/gpu_sweep -Grf can write a per-kernel ARC_GRF list from the rows; profiling only)
+  std::map<std::string, std::set<std::string>> prof_kn;
   // (--prof / --prof-gen: per kernel name the bytes its launches read and wrote, and their integer operations, summed
   //  over the launches whose code knows them (launch_bytes); prof_nb: how many of its launches did. A kernel none of
   //  whose launches knows them is "-" in the table: its bytes are not guessed)
@@ -1646,9 +1649,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
            const std::source_location loc = std::source_location::current()) {
     cl_event e = nullptr;
     CL_CHECK(clEnqueueNDRangeKernel(cl_.queue, k, dims, nullptr, gws, lws, 0, nullptr, profile ? &e : nullptr));
-    if (profile)
+    if (profile) {
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
                          lb_bytes_, lb_ops_, lb_xmx_, lb_kind_});
+      prof_kn[events_.back().n].insert(k->name);
+    }
     if (plan_on()) {  // (after the launch: the group size clrt chose is set)
       plan_note(name, k, dims, gws, lws, loc);
       if (gemm_shared()) gemm_note_outside(name, k);  // (the layer's check mode: a product outside it, zero/gemm/layer.h)

@@ -98,7 +98,7 @@ $rules = @(
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL)', 'command submission', 'no'),
-  @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS)', 'the kernels'' build and cache', 'no'),  # (KCACHE_GB: the kernel cache on disk)
+  @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS|GRF$)', 'the kernels'' build and cache', 'no'),  # (GRF: the register-file sweep's test)  # (KCACHE_GB: the kernel cache on disk)
   @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|JSON_FREE|TOOL_CONSTRAINT|TOOL_PREFIX|HF_RATE)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
 # fates no rule gives, from the review of 502ad96 (a fresh reader against the code, 2026-12-01): name without ARC_ ->
@@ -123,6 +123,7 @@ $overrides = @{
   FIT_PARTS = $hid; SLOT_BYTES = $hid; MEDIA_PASSES = $hid
   REPLAY = $hid; REPLAY_PROBE = $hid  # (replay removed 2026-12-05: read only to say once that they are ignored)
   DIST_KEEP = "stays hidden: packaging"
+  GRF = $hid  # (the register-file sweep's test: all=128 / all=256, or a kernel's name=128 / 256; never a default)
   # (the failsafes, ZE_KPROPS the spill gate's source, docs/spills.md)
   SELF_CHECK = "stays: the failsafe"; H8_E2E = "stays: the failsafe"; PACK_CHECK = "stays: the failsafe"
   JSON_FREE = "stays: the failsafe"

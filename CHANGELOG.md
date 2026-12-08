@@ -2,6 +2,30 @@
 
 ## 2026-12-07 (unreleased)
 
+- **A register-file sweep for every kernel: `ARC_GRF` and `bench\gpu_sweep -Grf` (a test, no default changes).**
+  - `ARC_GRF=all=128` or `all=256` builds every kernel at that register file. `ARC_GRF=attn_q8=256,moe_gateup_q=128`
+    does it for the named kernels only. Either wins over the family switches (`ARC_MOE_GRF` and the others). A start-up
+    line names the overrides.
+  - Failsafes:
+    - 256 is ignored on Xe-LP, which has no such mode: a log line, not an error.
+    - A kernel whose launch needs a bigger work-group than its 256 build allows keeps its own build, with a warning.
+    - The spill warning still names every build that spills, so the log of an `all=128` run lists each kernel that
+      spills at 128 on that GPU. Owners' logs so far: `gemm_x8` (TM 32, CG 2) at 128 and `attn_fa` (FA_QSA) at 256;
+      on the laptop's 125H `attn_fa` and `gdn_recur` at 128.
+  - The same logits with and without it on the laptop's 125H: the golden prompt at the defaults, all=128 and all=256
+    for Qwen4 35B (precise, fast, MTP), the 27B, the 9B and Qwen3.6 35B.
+  - With `ARC_GRF` set, runz's `--prof` lists the kernels behind each row (`grf-names`).
+  - `bench\gpu_sweep.ps1 -Grf` (`.sh --grf`) runs it per model and mode:
+    - pp4096, pp16384 and 64 generated tokens;
+    - the defaults, all=128 and all=256 in A B B A order, profiled;
+    - a table of which register file each kernel wants;
+    - a confirming A B B A of the winners' mix against the defaults.
+    It writes every run's output to one file per GPU. The owners' files decide each kernel's default per GPU kind:
+    256 must beat 128 to be chosen.
+  - `bench\gpu_sweep` (every mode, not only `-Grf`) now runs runz from the repository root, so it works when started
+    from another folder; before, every run there failed with "cannot open zero/kernels/gemm.cl". A run that fails
+    with the defaults now says so and skips that model, instead of printing a table of zeros.
+
 - **Meteor Lake and the 140T: precise mode's MoE generation builds its one-token expert tile at 128 registers
   again.** Since 2026-12-08 that tile (`moe_gateup_q` / `moe_down_q`, one token) was built at 256 registers on
   every GPU. On these 32-byte-register kinds that halves the threads, and the tile uses only about 100 registers.
