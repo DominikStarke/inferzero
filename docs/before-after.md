@@ -93,6 +93,23 @@ That property is what every speed change is held to:
       0.02118 / 0.417 / 95.0 % (fast mode's budget ~0.05).
   - Not the 140T (Xe-LPG+) until its owner measures it. No extra memory.
 
+- **2026-12-08, attn_fa's value rows as sub-group block reads on Xe-LPG (bit for bit)** (`zero/kernels/ops_attn.cl`
+  `-DFA_VB`; the attention plan's `vb`, `zero/gemm/attn_plan.h`; the kind's `fa_vb`, `zero/gemm/kind_defaults.h`):
+  - Before: attn_fa's P·V loop read a value row with `vload_half16` at 16 x lane, one address a lane (a gather), and
+    wrote the output the same way.
+  - After: two `intel_sub_group_block_read_us8` a row (lane l holds dims 16 i + l) and two block writes of the output;
+    each dim's sum in the same order. Not in the QSA decode's key split (its parts keep the old layout).
+  - Speed, the laptop's 125H, Qwen4 35B-A3B UD-IQ4_XS precise pp4096 `--prof`, forms in order then reversed: plain 271.3
+    / 272.3 tok/s, attention 2,567 / 2,595 ms; vb 285.0 / 289.3 tok/s, 1,876 / 1,902 ms (-27 %, +5.7 %). Tried in the
+    same round and dropped: the QSA block as a constant (`-DFA_QR=4`, the divisions as shifts) 272.1 / 273.0 tok/s, 2,569
+    / 2,588 ms, no gain; GQ 4 + FA_U1 + vb 289.6 / 292.6, 2,050 / 1,969 ms, slower attention than GQ 2 + vb.
+  - Accuracy: the golden prompt in chunks of 512, 50C7814142361C7A with vb on and off; fast mode 73B43D2E7F77DB23
+    (untouched).
+  - Spills, ocloc 26.40 at 256 registers: 0 at the kinds' GQ (plain and FA_QSA) on mtl-h, arl-h, dg2-g10, bmg-g21,
+    lnl-m, ptl-h; GQ 4 on the 64-byte-register kinds 0. (Seen in passing: the B-series' Linux GQ 8 spills 197 scratch
+    messages without vb, 195 with it, bmg-g21 / g31.)
+  - Xe-LPG only by default; other kinds with `ARC_ATTN_PLAN=vb=1` until measured. No extra memory.
+
 - **2026-12-08, `ARC_MOE_Q2_GEMM`: precise mode's expert gate / up through decode + GEMM on Xe-LPG (bit for bit)**
   (`zero/gemm/strategies/expert.h` plan_experts' `q2gemm`, moe_gemm's two passes; the kind's default in
   `zero/gemm/kind_defaults.h`):

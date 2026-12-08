@@ -43,6 +43,9 @@ namespace gemm {
 //    a sub-group or more: with 3 the form spilled 416 bytes on the laptop): on for
 //    Xe-LPG (Meteor Lake, the 35B at 32K: attention 15.6 -> 14.9 s, prompt +1.5 %, 2026-12-06), off elsewhere until a
 //    card measures it (the SLM's banks differ by family)
+//  - fa_vb: attn_fa reads a value row as two sub-group block reads and writes its output the same way (-DFA_VB, the
+//    plan's vb, bit for bit; not in the QSA decode's key split): on for Xe-LPG (Meteor Lake, Qwen4 precise pp4096 A B B A:
+//    attention 2,581 -> 1,889 ms, -27 %; 271.8 -> 287.2 tok/s, 2026-12-08), off elsewhere until a card measures it
 struct KindAttn {
   bool fx, q8x;
   int fa_gq, fa_gq_nodpas;
@@ -55,12 +58,13 @@ struct KindAttn {
   int ds_hpg, ds_len, ds_from;
   bool q8_k4;
   int fa_gq_linux = 0;
+  bool fa_vb = false;
 };
 // (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
 inline constexpr KindAttn kAttnDp4a{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
 // (Xe-LP, an iGPU or DG1: kAttnDp4a with attn_fa at 1 q head a sub-group)
 inline constexpr KindAttn kAttnXeLP{false, false, 1, 1, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
-inline constexpr KindAttn kAttnXeLPG{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, true};
+inline constexpr KindAttn kAttnXeLPG{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, true, 0, true};
 // (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured)
 inline constexpr KindAttn kAttnXeLPGPlus{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};

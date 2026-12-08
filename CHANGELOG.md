@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next precise mode: attention 27 % faster in long prompts on Meteor Lake iGPUs (same output, bit for
+  bit).**
+  - The float attention kernel now reads each value row as two sub-group block reads instead of one 16-value read a
+    lane. The laptop's 125H, Qwen4 35B-A3B UD-IQ4_XS precise, 4K prompt: attention 2,581 -> 1,889 ms, 272 -> 287 tok/s.
+  - Other GPUs try it with `ARC_ATTN_PLAN=vb=1`; `vb=0` gives the old form.
+
 - **Qwen4 / Flash Next prompts faster on Core Ultra (Meteor Lake) iGPUs: `ARC_HC_W8` is now on by default there.**
   - The mixers run as int8 GEMMs instead of f32. Qwen4 35B-A3B UD-IQ4_XS, 4K prompt: the laptop's 125H precise +10 %,
     fast +7.6 %; another 125H (#129) precise 183.3 -> 199.4 tok/s, its mixers 4,053 -> ~580 ms.
