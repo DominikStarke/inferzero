@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the MoE expert tiles on 8-lane XMX in wide tiles, opt-in (`ARC_MOE_XW8=1`; #125 / #127)**
+  (`zero/kernels/moe_xw8.cl`, new: 16 slots × 32 columns a sub-group for the per-32 layout 101, × 16 for the per-16
+  layout 100, two column sub-groups a work-group, the next weights chunk prefetched; `zero/gemm/strategies/expert.h`
+  `moe_xw8_shape` / `moe_xw8_kernel` and moe_gemm's launch; `zero/engine_setup.h` xmx_check's moe_xw8 cases,
+  `moe_xw8_ok_`). For the A770 / A750 / A580 and the 140T, whose `ARC_MOE_X8` tiles are 16 × 8:
+  - Before: `ARC_MOE_X8`'s 16 × 8 tile, or the DP4a tile kernel.
+  - After: the same 16 slots a weight load, but each activation load feeds four times the columns (101) or twice
+    (100), with fewer sub-groups re-reading them. `=16` takes 16 columns for 101 too, for the owners' A B; 64 columns spill (653 bytes) and are not built.
+  - Registers, ocloc 26.40 at 256 (arl-h and dg2-g10 alike): 101 at 32 columns 241 in use, at 16 columns 228; 100 at
+    16 columns 230; no spill in any. The first-use check's line to compare an owner's log against: "the MoE expert
+    GEMMs on 8-lane XMX, wide tiles (moe_xw8, ARC_MOE_XW8=1): the same results as DP4a bit for bit".
+  - The laptop, DPAS emulated (`ARC_XMX_TRY=2 ARC_140T=1`), the 35B UD-IQ4_XS, README.md as the prompt (8,172 tokens),
+    `--chunk 2048 --n 8 --dump-logits`: the DP4a tiles, `=1` and `=16` wrote the same logits, SHA-256 A39EE3F5...;
+    the start check passed in all eight cases (100 / 101, plain / SwiGLU, one and two column sub-groups). The
+    emulation is no speed figure (179.5 and 186.4 tok/s against 86.2 for the DP4a run, which compiled its kernels
+    first); the emulated 32-column form spills 160 bytes with the laptop's driver (none with ocloc 26.40 on mtl-h),
+    the test's form only. `ARC_XMX_TRY=3` (a wrong DPAS) fails all eight cases and keeps the other kernels, and the
+    unused-switch line names `ARC_MOE_XW8`. Switch unset: the golden 50C7814142361C7A as before.
+  - Speed: an A770 and a 140T to measure (`bench\gpu_sweep` row `ARC_MOE_XW8`, `=16` against `=1`).
+
 - **2026-12-08, structured output: what llama.cpp enforces enforced, other keywords refused (#144)**
   (`tools/json_regex.h`, new: a pattern compiled once per schema node into an NFA over code points, run without
   backtracking; `tools/json_constraint.h` `str_value`, `int_value`, `all_of`, prefixItems in `array`, `utf8_len`,
