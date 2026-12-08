@@ -488,6 +488,10 @@
       xw8_src_ = read_file(opt.kernel_dir + "/gemm_xw8.cl");
       if (xw8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_xw8.cl");
     }
+    if (which == "mxw8" && mxw8_src_.empty()) {  // (the MoE expert tiles on 8-lane XMX, wide: ARC_MOE_XW8, expert.h)
+      mxw8_src_ = read_file(opt.kernel_dir + "/moe_xw8.cl");
+      if (mxw8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_xw8.cl");
+    }
     if (which == "x8" && x8_src_.empty()) {  // (the XMX prompt GEMM of GPUs with 8-lane sub-groups, gemm_kernel)
       x8_src_ = read_file(opt.kernel_dir + "/gemm_x8.cl");
       if (x8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_x8.cl");
@@ -527,6 +531,7 @@
     const std::string& src = which == "gemm" ? gemm_src_ : which == "decode" ? dec_.for_kernel(name) : which == "moe" ? moe_src_
                              : which == "asr" ? asr_src_ : which == "x16" ? x16_src_ : which == "h8" ? h8_src_ : which == "x8" ? x8_src_
                              : which == "gdnx" ? gdnx_src_ :which == "attnx" ? attnx_src_ : which == "attnfx" ? attnfx_src_ : which == "attnfx16" ? attnfx16_src_ : which == "xw" ? xw_src_ : which == "xw8" ? xw8_src_
+                             : which == "mxw8" ? mxw8_src_
                              : ops_.for_kernel(name);
     // (the H8 rotation, kernels/rot.cl, in front of the kernels that use it: h8.cl's, decode.cl's h8r_decode and
     //  ops.cl's rmsnorm_h8r)
@@ -619,6 +624,24 @@
     return on;
   }
   bool moe_x8_ok_ = true;
+  // ARC_MOE_XW8=1 (2026-12-08, opt-in until an A770 / a 140T measures it, #125 / #127): the MoE expert tiles on 8-lane
+  // XMX with a wider tile (zero/kernels/moe_xw8.cl: a 16-slot tile x 32 columns a sub-group for per-32 scales, x 16 for
+  // per-16, against gemm_x8's x 8), for the W8 layouts 100 / 101. Takes precedence over ARC_MOE_X8. Checked at start
+  // against the DP4a tile kernel bit for bit (xmx_check); a difference keeps the tiles off it (moe_xw8_ok_)
+  // (its value: 1 or 32 the widest spill-free form (32 columns for 101, 16 for 100); 16 the 16-column form for both,
+  //  for the owners' A B; NC 4, 64 columns, spills 653 bytes and is not built)
+  static int moe_xw8_cols() {
+    static const int v = getenv("ARC_MOE_XW8") ? atoi(getenv("ARC_MOE_XW8")) : 0;
+    return v;
+  }
+  static bool moe_xw8_env() { return moe_xw8_cols() != 0; }
+  // (ARC_MOE_XW8_TEST=2 / 3: engine.h's experts-alone path on an 8-lane iGPU without XMX, DPAS emulated right / wrong)
+  static int moe_xw8_test() {
+    static const int v = getenv("ARC_MOE_XW8_TEST") ? atoi(getenv("ARC_MOE_XW8_TEST")) : 0;
+    return v == 2 || v == 3 ? v : 0;
+  }
+  bool moe_xw8_ok_ = true;
+  bool moe_xw8_solo_ = false;  // (its tiles on XMX by themselves, XMX off for the rest: an 8-lane iGPU, engine.h)
   // (16 lanes: the native Q8_0 form's MoE tile (QTYPE 8) passed xmx_check on XMX. False until it has, so XMX forced on
   //  without the check (ARC_XMX_FORCE) keeps those tiles on DP4a; engine_moe.h)
   bool moe_q8_xmx_ok_ = false;
@@ -793,6 +816,7 @@
       for (int q : {101, 100, 103, 102, 8, 12, 13, 14, 110, 111})  // (110, 111: H8, zero/engine_h8.h, never per-32 activations)
         for (int a32 = q >= 110 ? 0 : 1; a32 >= 0; --a32) {
           // (only when asked for: an H8 kernel that fails its check must not take XMX away from everything else)
+          if (mode == 2) continue;  // (mode 2: moe_xw8's tiles alone, below)
           if (mode == 0 ? q >= 110 : (q < 110 || !(h8_ && (!p140_ || h8_env()) && q == h8_qtype()))) continue;  // (H8: mode 1 only)
           if (cl_.sg8 && q < 100) continue;  // (the native types stay on DP4a on 8-lane GPUs: nothing to compare)
           const std::string nm = std::to_string(q) + (a32 ? "/act32" : "");
@@ -879,6 +903,40 @@
                       moe_x8_ok_ ? "the same results as DP4a bit for bit"
                                  : ("DIFFER from DP4a (" + bad.substr(bad_before_moe.size()) + " ): DP4a kept for them (please report)").c_str());
         bad = bad_before_moe;  // (the dense kernels keep XMX)
+      }
+      // (ARC_MOE_XW8: moe_xw8's tiles against the DP4a tile kernel, in the shape the engine launches (N 64: two column
+      //  groups a sub-group for 101, two column sub-groups a work-group) and with one column sub-group, a tile left to
+      //  loop in each; a difference or a build failure keeps them off, moe_xw8_ok_, and XMX for the rest)
+      // (mode 2, the experts alone: an 8-lane iGPU whose dense GEMMs stay on DP4a (XMX off there, engine.h), the
+      //  Researcher's review of 365ef767: ARC_MOE_XW8=1 alone is enough on a 140T)
+      if (cl_.sg8 && moe_xw8_env() && (mode == 0 || mode == 2)) {
+        const std::string bad_before_xw8 = bad;
+        try {
+          for (int q : {100, 101})
+            for (int acc : {0, 2})
+              for (int one : {0, 1}) {
+                int nc = 0, wgx = 0, which = 0;
+                if (!moe_xw8_shape(q, N, nc, wgx, 1)) continue;
+                if (one) wgx = 1;
+                auto make = [&](int x) { which = x; return x ? moe_xw8_kernel(q, nc, wgx) : moe_gemm_kernel(q, 0); };
+                check(std::to_string(q) + "/xw8-" + std::to_string(16 * nc) + "x" + std::to_string(wgx) + (acc ? "/swiglu" : ""),
+                      make, [&](cl_kernel k) {
+                        int MM = M, NN = N, KK = K, ldc = N, ac = acc, e0 = 0, e1 = 2, um = acc ? 1 : 0, us = acc ? 0 : 1;
+                        set_args(k, 0, bq, bh, ba, bs, bb, bc, MM, NN, KK, ldc, ac, bt, bts, e0, e1, bm, um, bw, us);
+                        size_t gws[2] = {(size_t)N, one ? 2u : 3u}, lws[2] = {16, one ? 2u : 1u};
+                        if (which) gws[0] = (size_t)N / (16 * nc) * 8, lws[0] = 8 * (size_t)wgx;
+                        run("xmx_check", k, 2, gws, lws);
+                      });
+              }
+        } catch (const std::exception& e) {
+          bad += std::string(" moe-xw8 does not build (") + e.what() + ")";
+        }
+        moe_xw8_ok_ = bad == bad_before_xw8;
+        zlog::eprintf("inferzero: the MoE expert GEMMs on 8-lane XMX, wide tiles (moe_xw8, ARC_MOE_XW8=1%s): %s\n",
+                      mode == 2 ? "; alone, the dense GEMMs stay on DP4a" : "",
+                      moe_xw8_ok_ ? "the same results as DP4a bit for bit"
+                                  : ("DIFFER from DP4a (" + bad.substr(bad_before_xw8.size()) + " ): not used (please report)").c_str());
+        bad = bad_before_xw8;  // (the dense kernels keep XMX)
       }
       // (the Arc 140T preset, zero/xe2/engine_xe2.h p140_: its own kernels, XMX at 32 tokens, 2 column groups and 128
       //  registers, against the DP4a default (16 tokens, 256 registers) bit for bit: the W8 layouts with and without

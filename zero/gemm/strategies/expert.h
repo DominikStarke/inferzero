@@ -653,7 +653,11 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
               : gqt == 9 ? "Q8_16 has no XMX tile"
                          : "the XMX start check did not pass the Q8_0 tile");
     const int gxmx = native && (cl_.sg8 || gqt == 9 || q8_dp4a) ? 0 : -1;
-    cl_kernel k = moe_gemm_kernel(gqt, gxmx, ink_up);
+    // (ARC_MOE_XW8: the wide 8-lane XMX tile, its own launch shape: XW_NC column groups a sub-group, XW_WGX sub-groups
+    //  side by side)
+    int xnc = 0, xwg = 0;
+    const bool xw8 = !ink_up && moe_xw8_shape(gqt, N, xnc, xwg, gxmx);
+    cl_kernel k = xw8 ? moe_xw8_kernel(gqt, xnc, xwg) : moe_gemm_kernel(gqt, gxmx, ink_up);
     // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)
     // (the plan's column groups (ARC_MOE_CG, the kind's entry) where they divide this matrix's rows, else 1; its tile
     //  rows (ARC_MOE_WY) as planned)
@@ -681,6 +685,7 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
                  swt_, us);
         if (ink_up) set_last_arg(k, ink_esc_gu(L.il));  // (gemm.cl -DMOE_SITU: the last argument, 19)
         size_t gws[2] = {(size_t)N, ny}, lws[2] = {16 * (size_t)cg, (size_t)mwy};
+        if (xw8) gws[0] = (size_t)N / (16 * xnc) * 8, lws[0] = 8 * (size_t)xwg;
         run(i == 2 ? "moe_down" : "moe_gateup", k, 2, gws, lws);
       }
     }
@@ -702,6 +707,27 @@ std::string moe_gemm_grf() const {
   static const char* e = getenv("ARC_MOE_GRF");  // (read once)
   const bool grf128 = e ? std::string(e) == "128" : gemm_defaults().moe_grf128;
   return xe2_ && grf128 ? std::string() : std::string(kGrf256);
+}
+// ARC_MOE_XW8=1 (zero/engine_setup.h moe_xw8_env, zero/kernels/moe_xw8.cl): the expert tiles of W8 layout 100 / 101 on
+// 8-lane XMX with the wide tile, where XMX is on and its start check passed (moe_xw8_ok_). nc: column groups a
+// sub-group, 2 for per-32 scales (101), 1 for per-16 (100, whose 2 spill); wgx: 2 column sub-groups a work-group where
+// N allows, else 1. False: not here (the other tile kernels, moe_gemm_kernel). xmx: as moe_gemm_kernel's
+bool moe_xw8_shape(int qtype, int N, int& nc, int& wgx, int xmx = -1) const {
+  if (!cl_.sg8 || !moe_xw8_env() || (qtype != 100 && qtype != 101) || N % 16) return false;
+  if (!(xmx < 0 ? (xmx_ || moe_xw8_solo_) && moe_xw8_ok_ : xmx != 0)) return false;
+  nc = qtype == 101 && N % 32 == 0 && moe_xw8_cols() != 16 ? 2 : 1;  // (=16: NC 1 for both)
+  wgx = N % (16 * nc * 2) == 0 ? 2 : 1;
+  return true;
+}
+// (256 registers whatever the kind's entry says: its forms are spill-free there only; the weights' next chunk
+//  prefetched (XW_PF 1, no value changes); ARC_XMX_TRY=2 / 3 (or ARC_MOE_XW8_TEST=2 / 3) its DP4a stand-ins, as
+//  moe_gemm_kernel's)
+cl_kernel moe_xw8_kernel(int qtype, int nc, int wgx) {
+  static const int t = moe_xw8_test() ? moe_xw8_test() : getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
+  return kernel("mxw8", std::string(kGrf256) + "-DACT32 -DQTYPE=" + std::to_string(qtype) + " -DXW_NC=" +
+                            std::to_string(nc) + " -DXW_WGX=" + std::to_string(wgx) + " -DXW_PF=1" +
+                            (t == 2 ? " -DXW_EMU" : t == 3 ? " -DXW_EMU -DDBG_NOBCAST" : ""),
+                "moe_xw8");
 }
 // the mixture-of-experts prompt GEMM over slot tiles (gemm.cl MOE_TILES; W8 layouts 100..103, per-32 scales)
 // (situ: Inkling 2's up pass, gemm.cl -DMOE_SITU with the gate-up scales as the last argument, I1.7 step 4)

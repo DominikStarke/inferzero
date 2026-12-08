@@ -287,6 +287,8 @@ ARC_MOE_TM	the experts	yes	sweep,kind	catalog + tuner
 ARC_MOE_TM_SMALL	the experts	yes	kind	catalog + tuner
 ARC_MOE_WY	the experts	yes	sweep,kind	catalog + tuner
 ARC_MOE_X8	the experts	yes	sweep,kind	catalog + tuner
+ARC_MOE_XW8	the experts	yes	sweep,kind	catalog + tuner
+ARC_MOE_XW8_TEST	tests	no	kind	stays hidden: test / log / profile
 ARC_MTP_VOCAB	drafting	no	user,test	stays: a user option
 ARC_NO_BATCH	command submission	no	userdoc	stays: a user option
 ARC_NO_GU_FLT	the prompt GEMMs	yes	docs	retire

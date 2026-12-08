@@ -16,6 +16,22 @@
   - The session's end line now shows the slot size and its padding, and which part of the waiting records is free
     room.
 
+- **MoE prompts on the Arc A770 / A750 / A580 and the 140T: the expert GEMMs on XMX in wide tiles (opt-in, same
+  output, bit for bit).**
+  - `ARC_MOE_XW8=1` runs the expert tiles of prompt chunks (after decode_w8) in a new 8-lane XMX kernel,
+    `moe_xw8.cl`: 16 tokens × 32 columns a sub-group for the layout with one scale per 32 values, 16 × 16 for the
+    per-16 layout. `ARC_MOE_X8`'s tiles are 16 × 8, so each activation load now feeds 2-4 times the columns.
+    `ARC_MOE_XW8=16` takes 16 columns for both layouts, for an A B.
+  - The sums are added in the same order as in the DP4a tile kernel: checked at start bit for bit against it, per
+    layout, with and without SwiGLU; a difference keeps the other kernels and says so.
+  - On the 140T, where XMX stays off for Qwen4's dense GEMMs, the switch alone is enough: these tiles are checked and
+    used by themselves, the dense GEMMs staying on DP4a.
+  - Which Qwen4 chunks take them: fast mode's long chunks (gate / up and down); in precise mode, gate / up only with
+    `ARC_MOE_Q2_GEMM=1` on the 140T and Alchemist (its default on Meteor Lake only); the rest stays on moe_rg.
+  - 256 registers without spills (ocloc 26.40 on dg2-g10, arl-h and, emulated, mtl-h).
+  - Off until an A770 or a 140T measures it (`bench\gpu_sweep` row `ARC_MOE_XW8`). Without the switch nothing changes.
+  - The line for XMX expert switches set on a GPU where XMX is off now names `ARC_MOE_XW8` too.
+
 - **Fixed (#144): JSON answers now keep to what llama.cpp enforces (string lengths, patterns, integer bounds, allOf,
   prefixItems, four formats), and a schema keyword that cannot be enforced gets a 400 instead of being ignored.**
   - `response_format` `json_schema`: a string's minLength / maxLength (counted in characters of the decoded string, so
