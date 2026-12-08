@@ -254,8 +254,9 @@ static std::string plan_params_text(const gemm::Plan& p) {
       if (!p.why || strcmp(p.why, "plan_experts") != 0) return "-";
       const gemm::ExpertParams& x = p.ex;
       if (p.route == gemm::Route::ExpertRg)
-        snprintf(b, sizeof b, "tm %d ny %d%s%s%s", x.tm, x.rg_ny, x.rgx ? " rgx" : "",
-                 x.q2g ? " two-pass" : "", x.rg_imul ? " imul" : "");
+        snprintf(b, sizeof b, "tm %d ny %d%s%s%s%s", x.tm, x.rg_ny, x.rgx ? " rgx" : "",
+                 x.q2g ? " two-pass" : "", x.rg_imul ? " imul" : "",
+                 x.rg_tm != 16 ? (x.rg_tm == 32 ? " xmx-tm 32" : " xmx-tm 64") : "");  // (ARC_MOE_RG_TM)
       else if (p.route == gemm::Route::ExpertGemm) {
         // (moe_gemm takes the planned CG only for a matrix whose rows it divides: N % (16 x CG) == 0, else CG 1; the
         //  line says so rather than print a CG a matrix may not run, the Researcher's review)

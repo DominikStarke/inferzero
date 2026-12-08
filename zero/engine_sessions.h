@@ -928,6 +928,7 @@
   cl_mem rl_ = nullptr, mids_ = nullptr, mwts_ = nullptr, sgate_ = nullptr, mcount_ = nullptr, moffs_ = nullptr,
          mcursor_ = nullptr, mtiles_ = nullptr, stok_ = nullptr, swt_ = nullptr, minv_ = nullptr, mh_ = nullptr,
          mhq_ = nullptr, mhsc_ = nullptr, my_ = nullptr, msh_ = nullptr, mtstart_ = nullptr;
+  cl_mem mtiles2_ = nullptr, mtstart2_ = nullptr;  // (moe_rg's XMX form's tiles of 32 / 64 slots, ARC_MOE_RG_TM)
   int slots_ = 0;  // slot capacity (max_chunk * n_expert_used): row stride of mhsc_
   // prompt chunks of standard-type experts: a group of moe_group_ experts at a time decoded into W8 (moe_wq_ /
   // moe_wh_), then the int8 GEMM over that group's slot tiles (gemm.cl MOE_TILES)

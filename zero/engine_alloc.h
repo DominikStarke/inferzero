@@ -155,6 +155,12 @@
         gmoe_ = buf(M * hp.n_embd * 4);
       }
       mtstart_ = buf((NE + 1) * 4);
+      // (moe_rg's XMX form in tiles of 32 / 64 slots, ARC_MOE_RG_TM: their own tile list from moe_scan -DTM2; only then,
+      //  (1 + 3 x (S / 32 + NE)) x 4 bytes: ~6 KiB at 16K slots)
+      if (hp.moe_std && moe_rg_tm_want() != 16) {
+        mtiles2_ = buf((1 + 3 * (S / moe_rg_tm_want() + NE)) * 4);
+        mtstart2_ = buf((NE + 1) * 4);
+      }
       fill(mcount_, NE * 4);
       if (moe_gemm_ok()) {
         static const int g_env = getenv("ARC_MOE_G") ? atoi(getenv("ARC_MOE_G")) : 64;
