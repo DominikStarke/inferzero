@@ -94,7 +94,10 @@ struct KindEntry {
   // moe_rg for Q4_K / Q5_K experts too, with their mins (ARC_MOE_RG_KQ; zero/gemm/strategies/expert.h moe_rg_kq_on), the
   // default since 2026-12-08 on Xe-LPG (the laptop's 125H: Qwen4 precise pp4096 +23 %, A B B A) and Alchemist (an A770,
   // #125, 2026-12-07: 592.8 / 592.9 -> 771.7 / 763.4 tok/s, +29.5 %, one pair; an A B B A asked: if it disagrees, off
-  // again); KL-checked, not bit for bit (docs/before-after.md 2026-12-08). The other kinds until their owners measure it
+  // again); KL-checked, not bit for bit (docs/before-after.md 2026-12-08). Since 2026-12-08 also on the B-series (a B60,
+  // #121, Linux, Qwen4 UD-IQ4_XS precise: 4K 805 tok/s with KQ, 841 + XMX, 912 + XMX + FOLD, 16K 706 / 733 / 786, A B B
+  // A; a B580, #123: the experts' kernels at 4K 5,767 -> 2,964 ms) and Xe3-LPG (a B390, #126, Windows: 276 -> 460 tok/s,
+  // +66 %, the experts 9,648 -> 3,696 ms, one order). The other kinds until their owners measure it
   bool moe_rg_kq = false;
   // moe_rg's tile slots a half-pass: 16 (whole) on every kind; 8 (decode_moe.cl -DRG_TH=8, ARC_MOE_RG_TH=8; bit for bit)
   // takes the tile in two halves, half the sums live, the weights decoded twice. On the 32-byte-register kinds the whole
@@ -103,6 +106,18 @@ struct KindEntry {
   // took 205 / 215 -> 168 / 176 tok/s with halves (Qwen4 UD-IQ4_XS pp4096, A B B A, 2026-12-08): 8 here once a 140T or
   // an A770 measures it faster. Not Xe-LP: tgllp spills with both forms
   int moe_rg_th = 16;
+  // moe_rg on XMX (ARC_MOE_RG_XMX, zero/xe2/engine_moe_xw.h; bit for bit, checked at each type's first use) and a
+  // two-pass model's passes in one launch (ARC_MOE_RG_FOLD, zero/gemm/strategies/expert.h; bit for bit): on the B-series
+  // since 2026-12-08 (the B60's numbers above: + XMX +4.5 % / +3.8 %, + FOLD a further +8.4 % / +7.2 % at 4K / 16K, both
+  // IQ4_XS and Q4_K on XMX). The switch, 0 or 1, still wins. The default takes XMX only where moe_rg runs anyway (a
+  // two-pass model's chunks, chunks under 1,152 tokens, down projections): moe_rg in place of decode + GEMM stays
+  // ARC_MOE_RG_XMX=1's (a Pro B70's 35B was slower so, 2026-11-17). Off elsewhere until a card measures them (the
+  // B390's owner has an A B B A to run)
+  bool moe_rg_xmx = false, moe_rg_fold = false;
+  // the HC mixers as int8 GEMMs in two passes (ARC_HC_W8, zero/engine_flashnext.h; KL-checked: Qwen4 precise 0.0038
+  // prose / 0.0017 code against f32): on the B-series and Xe3-LPG since 2026-12-08 (a B580, #123: the mixers' kernels at
+  // 4K 900 -> 231 ms; a B390, #126: 276 -> 289 tok/s, one order). Off elsewhere until measured
+  bool hc_w8 = false;
 };
 
 // (one row a kind, in Kind's order)
@@ -112,9 +127,9 @@ inline const KindEntry& kind_entry(Kind k) {
       {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG, true},
       {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus},
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
-      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
+      {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16, true, 16, false, false, true},
       {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true},
-      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG},
+      {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG, true, 16, true, true, true},
       {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
   };
   const int i = (int)k;
@@ -140,6 +155,7 @@ struct GpuDefaults {
   bool w8min_tp_keep = false;
   bool moe_rg_kq = false;  // (KindEntry::moe_rg_kq)
   int moe_rg_th = 16;      // (KindEntry::moe_rg_th)
+  bool moe_rg_xmx = false, moe_rg_fold = false, hc_w8 = false;  // (KindEntry's)
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -159,6 +175,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.w8min_tp_keep = e.lanes16;
   d.moe_rg_kq = e.moe_rg_kq;
   d.moe_rg_th = e.moe_rg_th;
+  d.moe_rg_xmx = e.moe_rg_xmx, d.moe_rg_fold = e.moe_rg_fold, d.hc_w8 = e.hc_w8;
   return d;
 }
 

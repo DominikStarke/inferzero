@@ -174,15 +174,16 @@ $overrides["GDN_CONV_EPI"] = "opt-in everywhere: slower on Xe-LPG (2026-12-05); 
 # (phase2/gdn-norm: gated_norm_quant in one token's gdn_recur, opt-in until measured per GPU kind)
 $overrides["GDN_NORM_EPI"] = "opt-in everywhere: flat on Xe-LPG (2026-12-07); the B-series to measure (bit for bit)"
 # (feat/moe-rg-kq: Q4_K / Q5_K experts through moe_rg, with their mins; KL-checked, opt-in until measured)
-$overrides["MOE_RG_KQ"] = "the default on Xe-LPG and Alchemist since 2026-12-08 (KL-checked; the laptop +23 % precise pp4096), =0 off; opt-in elsewhere until the B60 / B580 / B390 measure it"
+$overrides["MOE_RG_KQ"] = "the default on Xe-LPG, Alchemist, the B-series and Xe3-LPG since 2026-12-08 (KL-checked; the laptop +23 %, a B390 +66 % precise pp4096), =0 off; opt-in elsewhere until measured"
 # (feat/rgx-kq: a two-pass model's moe_rg passes in one launch; bit for bit, opt-in: slower on Xe-LPG's DP4a)
-$overrides["MOE_RG_FOLD"] = "opt-in (bit for bit; the laptop's DP4a 2x slower in gate / up): the B60 / B70 to measure with ARC_MOE_RG_XMX=1, then the default on XMX where it wins"
+$overrides["MOE_RG_FOLD"] = "the default on the B-series since 2026-12-08 (bit for bit; a B60 +8 % precise pp4096 on top of XMX), =0 off; opt-in elsewhere (the laptop's DP4a 2x slower in gate / up)"
 $overrides["MOE_RG_TH"] = "opt-in (=8; bit for bit; removes the 32-byte-register kinds' spills with ocloc 26.40, but the laptop 18 % slower): the 140T / A770 owners to measure, then the default where it wins"
 # (feat/qsa-fx16: precise QSA's prompt attention in f16 on XMX, kernels/attn_fx16.cl; KL-checked, opt-in until measured)
 $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"
 # (feat/hc-w8: Flash Next's prompt mixers as two-pass int8 GEMMs; KL-checked, opt-in until measured)
-$overrides["HC_W8"] = "opt-in everywhere (DP4a, KL-checked; the laptop +7 % precise pp4096): the B60 / B70 to measure, then the default where it wins"
+$overrides["HC_W8"] = "the default on the B-series and Xe3-LPG since 2026-12-08 (DP4a, KL-checked; a B580's mixers 4x faster), =0 off; opt-in elsewhere (the laptop +7 % precise pp4096)"
+$overrides["MOE_RG_XMX"] = "the default on the B-series since 2026-12-08 where moe_rg runs anyway (bit for bit; a B60 +4.5 % precise pp4096), =0 off; in place of decode + GEMM only with =1 (a B70 slower so, 2026-11-17)"
 $overrides["HC_UPQSG"] = "the default since 2026-12-07 with HC_UPN / HC_RINV (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off"
 $overrides["HC_UPN"] = "the default since 2026-12-07 with HC_UPQSG / HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off"
 $overrides["HC_RINV"] = "the default since 2026-12-07 with HC_UPQSG / HC_UPN (bit for bit; Xe-LPG, a B580 and a B390 faster); =0 off"

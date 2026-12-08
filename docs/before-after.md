@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, the B-series and Xe3-LPG's MoE and mixer defaults from the owners' runs** (`zero/gemm/kind_defaults.h`
+  `moe_rg_kq`, `moe_rg_xmx`, `moe_rg_fold`, `hc_w8`; read by `zero/gemm/strategies/expert.h`,
+  `zero/xe2/engine_moe_xw.h`, `zero/engine_flashnext.h`):
+  - Before: `ARC_MOE_RG_KQ`, `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` and `ARC_HC_W8` off on both kinds unless set.
+  - After: on the B-series (B60 / B580 / B70) all four on; on Xe3-LPG (the B390, Panther Lake) `ARC_MOE_RG_KQ` and
+    `ARC_HC_W8`. Each switch, 0 or 1, still wins. The XMX default applies only where moe_rg runs anyway (a two-pass
+    model's chunks, chunks under 1,152 tokens, down projections); moe_rg in place of decode + GEMM stays
+    `ARC_MOE_RG_XMX=1`'s, since a Pro B70's 35B was slower that way (2026-11-17, #27).
+  - The owners' numbers, Qwen4 35B-A3B UD-IQ4_XS, precise mode:
+    - a B60 (#121, MaineTim, Linux, driver 26.40, A B B A): 4K 805 tok/s with KQ, 841 + XMX, 912 + XMX + FOLD; 16K
+      706 / 733 / 786;
+    - a B580 (#123, cbetti, driver 26.05; experts over NFS, so kernel times, not tok/s), 4K: the mixers 900 -> 231 ms
+      with HC_W8, the experts 5,767 -> 2,964 ms with KQ, all kernels 8,479 -> 5,017 ms with both;
+    - a B390 (#126, gee456, Windows 9175, one order): 276 tok/s default, 289 HC_W8, 460 KQ, 497 both; the experts
+      9,648 -> 3,696 ms.
+  - Accuracy: KQ and HC_W8 are KL-checked changes (rows 2026-12-08 below: KQ 0.0044 / 0.0013, HC_W8 0.0038 / 0.0017
+    against f32); XMX and FOLD are bit for bit moe_rg's results (the B60 run: both IQ4_XS and Q4_K on XMX, the
+    first-use checks passed). The laptop (Xe-LPG) is unchanged: the goldens precise 9B99C79E1BE920F6, fast
+    5AE479342CDF24CF, `--mtp` E096BC6D27E9B94B, `ARC_MOE_RG_KQ=0` A509AFA87F48CDF2, the same before and after.
+  - No extra memory (moe_rg's first-use check holds one copy of a layer's output, freed after it, as with the switch).
+  - The B60's A B B A against the old default (#121, MaineTim, 2026-12-08, 4K, the same in both orders): 446.7 tok/s
+    before; 913 with KQ + XMX + FOLD (+104 %); 1,110 with HC_W8 too (+148 %, the new default).
+  - The B390's on one order only (+66 % / +80 %, far above run-to-run noise, as with the A770's KQ default): an A B B A
+    is asked on #126; if it disagrees, the Xe3-LPG defaults go off again.
+
 - **2026-12-08, `ARC_MOE_RG_TH=8`: moe_rg's tile in two halves (opt-in, bit for bit)** (`zero/kernels/decode_moe.cl`
   `RG_TH`; `zero/gemm/kind_defaults.h` `moe_rg_th`; `zero/gemm/strategies/expert.h` `moe_rg_th`):
   - Before: the 16-lane moe_rg held its 16 slots' sums for the whole row. With the users' compiler (ocloc 26.40, 256

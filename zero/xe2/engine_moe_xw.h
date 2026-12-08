@@ -21,8 +21,16 @@
     static const bool e = getenv("ARC_MOE_RG_XEMU") && atoi(getenv("ARC_MOE_RG_XEMU")) != 0;
     return e;
   }
+  // (ARC_MOE_RG_XMX: 1 on, 0 off, -1 not set)
+  static int moe_rgx_env() {
+    static const int env = getenv("ARC_MOE_RG_XMX") ? (atoi(getenv("ARC_MOE_RG_XMX")) != 0 ? 1 : 0) : -1;
+    return env;
+  }
+  // (the switch, else the kind's default: gemm::KindEntry::moe_rg_xmx, on the B-series since 2026-12-08, where moe_rg
+  //  already runs; rgx_layer below only with the switch)
   bool moe_rgx_on() const {
-    static const bool on = getenv("ARC_MOE_RG_XMX") && atoi(getenv("ARC_MOE_RG_XMX")) != 0;
+    const int env = moe_rgx_env();
+    const bool on = env >= 0 ? env == 1 : gemm_defaults().moe_rg_xmx;
     return on && hp.moe_std && !hp.ds41 && (rgx_emu() || (xmx_ && cl_.xmx));
   }
   // (8-lane GPUs, Alchemist and the 140T, since 2026-11-24: moe_rg's 8-lane XMX form, -DRG_SG8 (decode_moe.cl), the same
@@ -51,9 +59,10 @@
   }
   // a whole layer through moe_rg instead of decode + GEMM: all three matrices on XMX (a type on DP4a moe_rg would be
   // slower there than decode + GEMM at 1,280+ tokens: 565 against 595 tok/s at 1,536; audit 2026-11-17); a type whose
-  // XMX form failed its check sends the layer back to decode + GEMM
+  // XMX form failed its check sends the layer back to decode + GEMM. Only with ARC_MOE_RG_XMX=1, not the kind's default:
+  // a Pro B70's 35B took this path slower (4K 5,177 -> 4,371 tok/s, 2026-11-17, #27), unmeasured since
   bool rgx_layer(const Layer& L) const {
-    return moe_rgx_on() && moe_rg_layer_ok(L) && rgx_part(L, 0) && rgx_part(L, 1) && rgx_part(L, 2);
+    return moe_rgx_env() == 1 && moe_rgx_on() && moe_rg_layer_ok(L) && rgx_part(L, 0) && rgx_part(L, 1) && rgx_part(L, 2);
   }
   // the XMX kernel, built without ending the process if the driver cannot (cl_.soft_fail): DP4a kept for the type
   cl_kernel rgx_kernel(uint32_t key, const std::string& opts) {
