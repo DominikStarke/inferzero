@@ -107,16 +107,16 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   // (ARC_MOE_Q2_GEMM=1 / 0, else the kind's gemm::GpuDefaults::moe_q2_gemm, 2026-12-08: a two-pass model's (Qwen4's
   //  precise mode) chunks of gemm_min+ tokens through decode + GEMM like a one-pass model's, each group of experts
   //  decoded once and its GEMM run on the values, then on their residual, added (moe_gemm). Not where moe_rg is on XMX.
-  //  Per part, only types decode_w8 gives exactly: a Q2_K / Q4_K / Q5_K part (w8_requant: requantized to W8 there,
-  //  moe_gemm's tiles have no min term) stays on moe_rg, which reads its mins. Qwen4 UD-IQ4_XS on the laptop's 125H,
-  //  480 tokens against f32 with the chunks forced onto the GEMM: its IQ4_XS gate / up give moe_rg's KL to the 5th
-  //  digit (prose 0.00350, code 0.00176), its Q4_K down through the GEMM too 0.01042 / 0.00884, the same top token
-  //  97.4 / 96.3 %. The down projection after gate / up only: on its own it would leave moe_rg's route)
+  //  Gate / up only, and only types decode_w8 gives exactly: a Q2_K / Q4_K / Q5_K part (w8_requant: requantized to W8
+  //  there, moe_gemm's tiles have no min term) stays on moe_rg, which reads its mins. Qwen4 UD-IQ4_XS on the laptop's
+  //  125H, 480 tokens against f32 with the chunks forced onto the GEMM: its IQ4_XS gate / up give moe_rg's logits bit
+  //  for bit; its Q4_K down through the GEMM gave KL 0.01042 / 0.00884 against 0.00350 / 0.00176 (prose / code), the
+  //  same top token 97.4 / 96.3 %. The down projection stays on moe_rg for every type: no local file has a down of
+  //  another type to check it on (the Researcher's review, 2026-12-08))
   static const int q2gm_env = getenv("ARC_MOE_Q2_GEMM") ? (atoi(getenv("ARC_MOE_Q2_GEMM")) != 0 ? 1 : 0) : -1;
   const bool q2gemm = q2g && gemm_ok && !rgx && tm == 16 && T >= gemm_min && hp.moe_std && !hp.inkling && !hp.gemma &&
                       !w8_requant(L.ex_type[0]) && !w8_requant(L.ex_type[1]) &&
                       (q2gm_env >= 0 ? q2gm_env == 1 : gd.moe_q2_gemm);
-  const bool q2gemm_dn = q2gemm && !w8_requant(L.ex_type[2]);
   x.q2gemm = q2gemm;
   // (ARC_INK_MOE_GEMM=1: this layer's gate / up through decode + GEMM where its types take it; see ink_moe_gemm_on)
   // (integrated GPUs since 2026-12-02: from 1,024 rows by default (more than 1,023), the per-tile kernels below, where
@@ -184,7 +184,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  superblocks with zero bytes, which decode to zero codes and zero scales, and moe_quant (-DFV) writes h's tail as
   //  zeros with scale 0, so the padded blocks add exact zeros. Ahead of moe_rg and the per-tile down)
   const bool ink_dn = ink_g && ink_gemm_part_ok(L, 2) && Fp % 256 == 0;
-  const bool rg_down = !ink_dn && !down_tile && rg_ok && (rgx || (q2g && !q2gemm_dn) || T < rg_max || !gemm_ok);
+  const bool rg_down = !ink_dn && !down_tile && rg_ok && (rgx || q2g || T < rg_max || !gemm_ok);
   const bool use_gemm = !use_rg && gemm_ok && tm == 16 && T >= gemm_min;
   // (ARC_MOE_GEMM_PAD: gate / up alone through decode + GEMM, padded experts; their down stays on moe_rg, rg_down)
   const bool use_gemm_gu = use_gemm || ink_g ||
@@ -639,11 +639,13 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       // (gate / up: h rows of Fp, as the per-tile kernels and moe_rg write them; Fp = F unless the experts are padded)
       int M = i == 2 ? slots_ : Mp, NN = N, KK = K, ldc = i == 2 ? N : Fp, e1 = e0 + G, um = i == 2 ? 0 : 1,
           us = i == 2 ? 1 : 0;
-      // (x.q2gemm, a two-pass model: the GEMM on the values, then on their residual (the quantizers' second rows,
-      //  q2_aq_ / q2m_hq_), added; the up projection into mh2_ and silu(gate) x up after both, as moe_rg does)
+      // (x.q2gemm, a two-pass model's gate / up (its down stays on moe_rg, plan_experts): the GEMM on the values, then
+      //  on their residual (the quantizer's second rows, q2_aq_), added; the up projection into mh2_ and silu(gate) x up
+      //  after both, as moe_rg does)
+      if (x.q2gemm && i == 2) throw std::logic_error("moe_gemm: a two-pass model's down projection (moe_rg's)");
       for (int ps = 0; ps < (x.q2gemm ? 2 : 1); ++ps) {
-        cl_mem a = i == 2 ? (ps ? from(mhq_, q2m_hq_) : mhq_) : (ps ? from(aq_, q2_aq_) : aq_);
-        cl_mem as = i == 2 ? (ps ? from(mhsc_, q2m_sc_) : mhsc_) : (ps ? from(asc_, q2_sc_) : asc_);
+        cl_mem a = i == 2 ? mhq_ : ps ? from(aq_, q2_aq_) : aq_;
+        cl_mem as = i == 2 ? mhsc_ : ps ? from(asc_, q2_sc_) : asc_;
         cl_mem c = i == 2 ? my_ : (x.q2gemm && i == 1 ? mh2_ : mh_);
         int acc = x.q2gemm ? ps : i == 1 ? 2 : 0;
         set_args(k, 0, moe_wq_, moe_wh_, a, as, absum_, c, M, NN, KK, ldc, acc, mtiles_, mtstart_, e0, e1, stok_, um,

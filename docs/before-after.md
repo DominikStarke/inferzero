@@ -99,10 +99,10 @@ That property is what every speed change is held to:
   - Before: a two-pass model's (Qwen4 precise mode's) prompt chunks ran every expert on moe_rg, which decodes an
     expert's rows again for each 16-token tile.
   - After: in chunks of 1,280+ tokens (where a one-pass model takes decode + GEMM) gate / up are decoded once per group
-    of experts and the GEMM runs on the values, then on their residual, added; silu(gate) x up after both. Parts with
-    mins (Q2_K / Q4_K / Q5_K), which decode_w8 requantizes for the GEMM, stay on moe_rg: Qwen4's Q4_K down projection
-    through the GEMM gave KL 0.0104 / 0.0088 (prose / code) against 0.0035 / 0.0018 and the same top token 97.4 / 96.3 %,
-    so it stays.
+    of experts and the GEMM runs on the values, then on their residual, added; silu(gate) x up after both. Gate / up of
+    types with mins (Q2_K / Q4_K / Q5_K), which decode_w8 requantizes for the GEMM, stay on moe_rg, and so does the down
+    projection of every type: Qwen4's Q4_K down through the GEMM gave KL 0.0104 / 0.0088 (prose / code) against 0.0035 /
+    0.0018 and the same top token 97.4 / 96.3 %, and no local file has a down of another type to check it on.
   - Speed, the laptop's 125H, Qwen4 35B-A3B UD-IQ4_XS precise pp4096, A B B A (`ARC_MOE_Q2_GEMM` 0 / 1 / 1 / 0): 238.1 /
     278.9 / 278.9 / 238.4 tok/s (+17 %); moe_gateup 4,913 -> 1,808 ms, decode_w8 41 -> 676 ms, moe_down 2,243 ms as
     before. Generation unchanged (tg16 14.0-14.9 both ways).
