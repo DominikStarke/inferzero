@@ -80,6 +80,38 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, `ARC_HC_W8` on by default on Xe-LPG (KL-checked)** (`zero/gemm/kind_defaults.h` the XeLPG row's `hc_w8`):
+  - Before: Qwen4's mixers of prompt chunks in f32 on Meteor Lake iGPUs unless `ARC_HC_W8=1`.
+  - After: int8 GEMMs in two passes there by default (the B-series and Xe3-LPG took it earlier the same day).
+  - Speed, Qwen4 35B-A3B UD-IQ4_XS pp4096, A B B A: the laptop's 125H (the Researcher's run) fast 432 / 463 / 443 / 410
+    tok/s (+7.6 %), precise 216 -> 238 in the clean pair (+10 %); dramaDM's 125H (#129, driver 9175) precise 183.27 ->
+    199.38 tok/s (+8.8 %; the slowest B 5 % above the fastest A), the mixers 4,053 -> 620 / 542 ms.
+  - KL against f32, 480 tokens, mean / max / the same top token without near-ties:
+    - precise, on: prose 0.00350 / 0.191 / 99.8 %, code 0.00176 / 0.063 / 100 %; off: prose 0.00440 / 0.119 / 98.5 %,
+      code 0.00126 / 0.027 / 100 %;
+    - fast, on: prose 0.01844 / 0.874 / 95.7 %, code 0.02017 / 0.348 / 94.4 %; off: prose 0.01826 / 0.511 / 95.7 %, code
+      0.02118 / 0.417 / 95.0 % (fast mode's budget ~0.05).
+  - Not the 140T (Xe-LPG+) until its owner measures it. No extra memory.
+
+- **2026-12-08, `ARC_MOE_Q2_GEMM`: precise mode's expert gate / up through decode + GEMM on Xe-LPG (bit for bit)**
+  (`zero/gemm/strategies/expert.h` plan_experts' `q2gemm`, moe_gemm's two passes; the kind's default in
+  `zero/gemm/kind_defaults.h`):
+  - Before: a two-pass model's (Qwen4 precise mode's) prompt chunks ran every expert on moe_rg, which decodes an
+    expert's rows again for each 16-token tile.
+  - After: in chunks of 1,280+ tokens (where a one-pass model takes decode + GEMM) gate / up are decoded once per group
+    of experts and the GEMM runs on the values, then on their residual, added; silu(gate) x up after both. Parts with
+    mins (Q2_K / Q4_K / Q5_K), which decode_w8 requantizes for the GEMM, stay on moe_rg: Qwen4's Q4_K down projection
+    through the GEMM gave KL 0.0104 / 0.0088 (prose / code) against 0.0035 / 0.0018 and the same top token 97.4 / 96.3 %,
+    so it stays.
+  - Speed, the laptop's 125H, Qwen4 35B-A3B UD-IQ4_XS precise pp4096, A B B A (`ARC_MOE_Q2_GEMM` 0 / 1 / 1 / 0): 238.1 /
+    278.9 / 278.9 / 238.4 tok/s (+17 %); moe_gateup 4,913 -> 1,808 ms, decode_w8 41 -> 676 ms, moe_down 2,243 ms as
+    before. Generation unchanged (tg16 14.0-14.9 both ways).
+  - Accuracy: the logits bit for bit (the golden prompt, 999 tokens in chunks of 512 with `ARC_MOE_RG_MAX=256
+    ARC_MOE_GEMM_MIN=256` so they take the GEMM: 50C7814142361C7A both ways); KL against f32 over 480 tokens the same
+    as moe_rg's (prose 0.00350, code 0.00176). Fast mode untouched (one pass).
+  - Xe-LPG only; the other kinds keep moe_rg until measured (`ARC_MOE_Q2_GEMM=1` on them). No extra memory: the W8
+    area of decode + GEMM is there for fast mode already.
+
 - **2026-12-08, the B-series and Xe3-LPG's MoE and mixer defaults from the owners' runs** (`zero/gemm/kind_defaults.h`
   `moe_rg_kq`, `moe_rg_xmx`, `moe_rg_fold`, `hc_w8`; read by `zero/gemm/strategies/expert.h`,
   `zero/xe2/engine_moe_xw.h`, `zero/engine_flashnext.h`):

@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next prompts faster on Core Ultra (Meteor Lake) iGPUs: `ARC_HC_W8` is now on by default there.**
+  - The mixers run as int8 GEMMs instead of f32. Qwen4 35B-A3B UD-IQ4_XS, 4K prompt: the laptop's 125H precise +10 %,
+    fast +7.6 %; another 125H (#129) precise 183.3 -> 199.4 tok/s, its mixers 4,053 -> ~580 ms.
+  - KL against f32 stays within the limits: precise 0.0035 prose / 0.0018 code (0.0044 / 0.0013 without it), fast
+    0.018 / 0.020 (the same as without it). `ARC_HC_W8=0` gives the old output.
+
+- **Qwen4 precise mode's long prompts 17 % faster on Meteor Lake iGPUs (same output, bit for bit).**
+  - In prompt chunks of 1,280+ tokens the experts' gate / up projections are decoded once per group of experts and run
+    through the int8 GEMM in two passes, instead of decoding the experts again for every 16 tokens. The laptop's 125H,
+    Qwen4 35B-A3B UD-IQ4_XS, 4K prompt: 238 -> 279 tok/s. `ARC_MOE_Q2_GEMM=0` turns it off, `=1` tries it on other
+    GPUs.
+
 - **Faster MoE prompts by default on the Arc B-series and Xe3 (B390 / Panther Lake).**
   - B-series (B60 / B580 / B70): `ARC_MOE_RG_KQ`, `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` and `ARC_HC_W8` are now on by
     default. A B60's Qwen4 35B-A3B UD-IQ4_XS precise 4K prompt: 447 -> 1,110 tok/s (2.5x, A B B A); a B580's expert kernels at 4K 5,767 -> 2,964 ms, its mixers 900 -> 231 ms.
