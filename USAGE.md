@@ -605,7 +605,8 @@ While the server is running:
   (or the model currently loaded; other models in the list are loaded automatically). Supports streaming,
   `reasoning_content`, tool calls, `usage`, repetition penalties (`frequency_penalty`, `repeat_penalty`),
   `logit_bias`, `logprobs`, several answers at once (`n`, also on `/v1/completions`), guaranteed-valid JSON answers
-  (`response_format` with `json_schema`), and `tool_choice` (forcing a tool call). Limits: a request body up to
+  (`response_format` with `json_schema`; string lengths and patterns are enforced, and a schema keyword that cannot
+  be enforced gets a 400 naming it: [docs/server.md](docs/server.md)), and `tool_choice` (forcing a tool call). Limits: a request body up to
   256 MiB (larger: 413), all requests together up to 1 GiB at once (more: 503, try again); a prompt longer than the
   context gets llama-server's `exceed_context_size_error`, which Pi and other clients use to compact and retry.
 - **Other formats** (same models and features):
