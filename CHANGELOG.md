@@ -2,6 +2,24 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Fixed (#144): JSON answers now keep to what llama.cpp enforces (string lengths, patterns, integer bounds, allOf,
+  prefixItems, four formats), and a schema keyword that cannot be enforced gets a 400 instead of being ignored.**
+  - `response_format` `json_schema`: a string's minLength / maxLength (counted in characters of the decoded string, so
+    `\n` or `é` is one) and its `pattern` are enforced while the answer is written, in arrays, anyOf and `$ref` too.
+    At maxLength only the closing quote may come; a string that could no longer match its pattern (within maxLength)
+    is never begun. Until now they were ignored: a 4,000-character prose field ran to the token limit, and a
+    `record_` pattern took `actor_0003`.
+  - Also enforced now: an integer's minimum / maximum / exclusiveMinimum / exclusiveMaximum, allOf, prefixItems, and
+    `format` `date` / `time` / `date-time` / `uuid` with llama.cpp's grammars. Strings are valid UTF-8: a model could
+    spell a pattern's word in overlong byte forms before.
+  - `pattern`: literals, `.`, classes, `\d \w \s`, groups, `|`, `? * + {m,n}`, `^ $` at the ends, checked without
+    backtracking. Lookarounds and backreferences get a 400, as do other formats, minimum / maximum on numbers,
+    uniqueItems and the other keywords not enforced; annotations (`title`, `description`, `examples` and so on) are
+    accepted. A tool's parameters are not refused: what can be enforced is, the rest is named in one log warning a
+    request. The list: [docs/server.md](docs/server.md).
+  - Cost: a check of a candidate token in a 1,500-character string took 2.0 us with no bound, 5.9 us with maxLength
+    and 9.6 us with a pattern too (the CPU, `bin\test_json.exe`). Answers without a schema are unchanged.
+
 - **MoE prompts on B-series and Xe2 / Xe3 GPUs: the XMX expert kernel can take 32 or 64 tokens a tile (opt-in, same
   output, bit for bit).**
   - With `ARC_MOE_RG_TM=32` or `=64`, each expert weight row is decoded once for 32 or 64 tokens instead of once per

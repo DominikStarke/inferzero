@@ -96,7 +96,15 @@
       const Json& rf = body["response_format"];
       const std::string ty = rf["type"].str();
       if (ty == "json_object") jc = std::make_unique<jcon::Checker>(Json::object(), true);
-      else if (ty == "json_schema") jc = std::make_unique<jcon::Checker>(rf["json_schema"]["schema"].is_object() ? rf["json_schema"]["schema"] : Json::object(), false);
+      else if (ty == "json_schema") {
+        // (a keyword the answer could not be held to is refused, named with its path, not passed over: #144)
+        const Json& sch = rf["json_schema"]["schema"];
+        if (sch.is_object()) {
+          const std::string why = jcon::unsupported(sch);
+          if (!why.empty()) return rs.send(400, "application/json", err("response_format json_schema: " + why).dump());
+        }
+        jc = std::make_unique<jcon::Checker>(sch.is_object() ? sch : Json::object(), false);
+      }
       if (jc) tools = Json();  // (structured answers, no tool calls)
     }
     // tool calls (Gemma 4 and Qwen formats): while a call is open, only tokens that keep it well formed and fitting
@@ -108,6 +116,21 @@
         if (gemma_) tcc = std::make_unique<tcon::GemmaCall>(tools);
         else if (!ink_) tcc = std::make_unique<tcon::QwenCall>(tools);  // (Inkling 2: no constraint yet)
         if (tcc && tcc->empty()) tcc.reset();
+      }
+      // (a tool's parameters keep what cannot be enforced, format "uri" and the like, since harnesses send them: not
+      //  refused, but named once a request in the log, #144)
+      if (tcc) {
+        std::string skipped;
+        int n = 0;
+        for (const Json& t : tools.items()) {
+          const Json& f = t["function"].is_object() ? t["function"] : t;
+          if (!f["parameters"].is_object()) continue;
+          std::vector<std::string> all;
+          jcon::unsupported(f["parameters"], &all);
+          for (const std::string& m : all)
+            if (n++ < 8) skipped += (skipped.empty() ? "" : "; ") + f["name"].str() + ": " + m;
+        }
+        if (n) LOG_WRN("tool schemas: %d keyword(s) not enforced in the calls' arguments: %s%s\n", n, skipped.c_str(), n > 8 ? "; ..." : "");
       }
     }
     ChatOptions co;

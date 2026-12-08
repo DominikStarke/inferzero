@@ -100,8 +100,24 @@
   `repeat_penalty` / `repeat_last_n`, `logit_bias`, `seed` (0 is a seed too), `stop`, `max_tokens`; `logprobs` /
   `top_logprobs`; `top_k` 0 or less: no top-k (not sent: the model's own default);
   `n` > 1 (without streaming; `/v1/completions` takes `n` too); `response_format` `json_object` / `json_schema` (sampling is constrained, so the answer
-  always parses and fits the schema: types, properties / required / additionalProperties, items, enum, const,
-  anyOf / oneOf, `$ref`); `tool_choice` `none` / `auto` / `required` / a named function (the answer starts with a
+  always parses and fits the schema: types, properties / required / additionalProperties, items, prefixItems
+  (`items: false`: none past them), minItems / maxItems, enum, const, anyOf / oneOf, allOf (object parts merged into
+  one object, as llama.cpp does; other parts must all fit), `$ref` into `$defs` / `definitions`; on integers
+  minimum / maximum / exclusiveMinimum / exclusiveMaximum; on strings minLength / maxLength, counted in characters
+  (code points) of the decoded string, so `\n` or `é` is one, `format` `date` / `time` / `date-time` / `uuid` (with
+  llama.cpp's grammars, so the same strings pass: `time` needs seconds and a zone, `14:30:00Z`), and `pattern`,
+  matched while the string is written, so a string that could no longer match is never begun; strings are valid
+  UTF-8). `pattern` takes literals and escapes, `.`, classes `[a-z]` / `[^...]`, `\d \w \s` and `\D \W \S`, groups
+  `(...)` / `(?:...)`, `|`, `? * + {m} {m,n} {m,}` and `^ $` at its ends; as JSON Schema defines it, a pattern
+  without `^` / `$` may match anywhere in the string. A keyword the answer could not be held to gets a 400 naming it
+  and where it is in the schema, instead of being ignored: other formats, minimum / maximum on `number` (llama.cpp
+  passes them over without a word), multipleOf, uniqueItems, patternProperties, not, if / then / else, dependent*
+  and the rest; a pattern with lookarounds, backreferences, `\b` or `^` / `$` inside it; `pattern` or `format`
+  together with `minLength` (put the length in the pattern), `pattern` with `format`. Annotations (`title`,
+  `description`, `default`, `examples`, `$schema`, `$id`, `$comment`, `deprecated`, `readOnly`, `writeOnly`) are
+  accepted. A tool's `parameters` schema is not refused, since harnesses send `format: uri` and the like: the
+  keywords above are enforced in its arguments too, the others are named in one warning a request in the log);
+  `tool_choice` `none` / `auto` / `required` / a named function (the answer starts with a
   call).
 - Other API formats, on the same models and features (`tools/api_compat.h`):
   - OpenAI `POST /v1/completions` (a raw prompt, no chat template: code completion) and `POST /v1/responses`

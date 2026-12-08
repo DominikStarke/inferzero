@@ -80,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, structured output: what llama.cpp enforces enforced, other keywords refused (#144)**
+  (`tools/json_regex.h`, new: a pattern compiled once per schema node into an NFA over code points, run without
+  backtracking; `tools/json_constraint.h` `str_value`, `int_value`, `all_of`, prefixItems in `array`, `utf8_len`,
+  `unsupported`; `tools/server_chat.h` the 400 and the tool schemas' warning):
+  - Before: a string's minLength / maxLength and pattern, an integer's bounds, allOf, prefixItems and format were
+    ignored without a word; raw bytes in a string were not checked as UTF-8.
+  - After: the string bounds are counted in code points of the decoded string; a string that can no longer match its
+    pattern (or format: date / time / date-time / uuid, llama.cpp's grammars) within maxLength is refused at its first
+    character; an integer whose digits can no longer end inside its bounds likewise; allOf's object parts merged into
+    one object; strings only valid UTF-8. A keyword not enforced gets a 400 naming it and its path (tool schemas: one
+    log warning a request).
+  - The server on the laptop (Qwen3.5 4B, 2026.12.08.08 = faa13b86 against this branch): the #144 owner's prose
+    field with maxLength 4000 and a 400-item list asked for: before, 3,072 tokens, no closing quote
+    (`finish_reason: length`, the answer not JSON); after, 4,000 code points, closed, 884 tokens, `stop`. The owner's
+    pattern asked for actor_0003 / record 17 / the current turn: before actor_0003, 17, $CURRENT_TURN; after
+    direct_current_turn, record_17, direct_current_turn. Format and a lookahead: before 200, after 400. Integer
+    10..20 asked for 500 / -3 / 15: 10 / 10 / 15. A tool's tries (1..3) asked for 9: 3.
+  - Cost per checked candidate, the CPU (`bin\test_json.exe`, a 3,000-byte answer checked prefix by prefix as the
+    sampler does, the answer so far set as the prefix each step): 2.0 us with no bound, 5.9 us with maxLength 4000,
+    9.6 us with maxLength and a pattern. The pattern's states are kept every 16 bytes, so a check re-runs only the last
+    few characters: without that, 485 us a check at the same length.
+  - Answers: generation without a schema takes none of this code: the 4B's greedy 200-token answer byte for byte the
+    same as faa13b86's, and runz's Qwen4 35B-A3B precise golden 50C7814142361C7A. The checker's tests in
+    `tests\test_json.cpp` (bounds at 0 / 1 / N with UTF-8, escapes and surrogate pairs; patterns accepted and refused;
+    dead prefixes; overlong and invalid UTF-8; integer bounds at both int64 ends; allOf merged and joined; prefixItems;
+    the four formats; the 400's messages; arrays, anyOf, `$ref`).
+
 - **2026-12-08, `ARC_MOE_RG_TM=32` / `64`: moe_rg's XMX form in tiles of 32 / 64 slots (opt-in, bit for bit)**
   (`zero/kernels/decode_moe.cl` `RG_TM` / `RG_TK` / `RG_S`; `zero/kernels/moe.cl` moe_scan `-DTM2`;
   `zero/gemm/strategies/expert.h` `moe_rg_tm_want`, `moe_rg`; `zero/gemm/kind_defaults.h` `moe_rg_tm`; item 7 step 1):
