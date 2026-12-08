@@ -193,6 +193,13 @@ struct GpuDefaults {
   // 195.2 tok/s with them (A B B A, 2026-12-08); ARC_MOE_SMALL_GRF=256 there to try. Not Xe-LP (no 256 mode). Which
   // forms: zero/gemm/strategies/expert.h, 2026-12-08
   bool moe_small256 = false;
+
+  // precise mode's one-token expert tile (moe_gateup_q / moe_down_q -DQ2F -DTM=1) at 128 registers for the types that
+  // spill nothing there (expert.h q2f_t1_fits128), instead of 256: Xe-LPG and the 140T. The laptop's 125H, Qwen4 35B
+  // UD-IQ4_XS: IQ4_XS gate / up 448 / 443 -> 407 / 406 ms over 64 tokens (half the threads at 256; every 256 form
+  // tried was slower, docs/kernel-limits.md). The 140T follows the 125H until its owner measures it (#127). ARC_MOE_Q2F_GRF=256 / fit: as
+  // before / the 128 form on any kind. 2026-12-09
+  bool q2f_fit = false;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -223,6 +230,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
 
   d.moe_small256 = k == Kind::XeLPGPlus || k == Kind::XeHPG;
+  d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus;
   return d;
 }
 

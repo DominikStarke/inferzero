@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Meteor Lake and the 140T: precise mode's MoE generation builds its one-token expert tile at 128 registers
+  again.** Since 2026-12-08 that tile (`moe_gateup_q` / `moe_down_q`, one token) was built at 256 registers on
+  every GPU. On these 32-byte-register kinds that halves the threads, and the tile uses only about 100 registers.
+  The 128 build is now the default there, for the expert types that spill nothing at 128 with the owners' compiler
+  (Qwen4 35B's IQ4_XS gate / up, for example; its Q4_K down stays at 256). The laptop's 125H, Qwen4 35B-A3B
+  UD-IQ4_XS: `moe_gateup` 443 / 441 -> 411 / 406 ms over 64 tokens, generation about 1 % faster. Bit for bit.
+  Every 256-register form tried instead was slower: reads ahead, byte-pair tables, shuffles
+  (docs/kernel-limits.md). The 140T follows the 125H until its owner measures it (#127).
+  `ARC_MOE_Q2F_GRF=256` brings back the 256 build; `=fit` takes the 128 build on other GPUs.
+
 - **The B390: long Qwen4 prompts about 7 % faster by default (#126).** Attention's value rows are read as sub-group
   block reads (`ARC_ATTN_PLAN`'s `vb`, bit for bit) on Xe3-LPG too. gee456's B390, Qwen4 pp16384 A B B A:
   409 / 390 -> 434 / 423 tok/s. `ARC_ATTN_PLAN=vb=0` turns it off.

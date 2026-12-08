@@ -12,6 +12,26 @@
 // layer_moe. Each GPU kind's defaults are its entry's (zero/gemm/kind_defaults.h: rows a sub-group, moe_gemm's column
 // groups and register file); a switch set by hand still wins, as before.
 
+// Whether precise mode's one-token tile of an expert type (moe_gateup_q / moe_down_q -DQ2F -DTM=1, their kind's rows)
+// spills nothing at 128 registers on this GPU kind: ocloc 26.40, 2026-12-08, with and without -DXCACHE and with -DHLD,
+// 0 scratch messages for these types; the others spilled (gate / up Q2_K / Q3_K / Q4_K / Q5_K / IQ3_S 3-41 on
+// arl-h / dg2-g10, Q6_K too on mtl-h, 30-70 there; down Q8_0 / Q3_K-Q6_K / IQ3_XXS / IQ3_S 2-55 on arl-h / dg2-g10,
+// 6-84 on mtl-h; none on bmg-g21 / bmg-g31 / lnl-m / ptl-h for the twelve types checked). Types not checked: false.
+bool q2f_t1_fits128(uint32_t t, bool down) const {
+  const auto in = [t](std::initializer_list<uint32_t> l) { for (uint32_t u : l) if (u == t) return true; return false; };
+  switch (gemm_kind()) {
+    case gemm::Kind::Xe2LPG: case gemm::Kind::Xe3LPG: case gemm::Kind::Xe2HPG:
+      return in({GGML_Q4_0, GGML_Q8_0, GGML_Q2_K, GGML_Q3_K, GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_IQ2_XXS, GGML_IQ3_XXS,
+                 GGML_IQ4_NL, GGML_IQ3_S, GGML_IQ4_XS});
+    case gemm::Kind::XeLPGPlus: case gemm::Kind::XeHPG:
+      return down ? in({GGML_Q4_0, GGML_Q2_K, GGML_IQ2_XXS, GGML_IQ4_NL, GGML_IQ4_XS})
+                  : in({GGML_Q4_0, GGML_Q8_0, GGML_Q6_K, GGML_IQ2_XXS, GGML_IQ3_XXS, GGML_IQ4_NL, GGML_IQ4_XS});
+    case gemm::Kind::XeLPG:
+      return down ? in({GGML_Q4_0, GGML_IQ2_XXS, GGML_IQ4_NL, GGML_IQ4_XS})
+                  : in({GGML_Q4_0, GGML_Q8_0, GGML_IQ2_XXS, GGML_IQ3_XXS, GGML_IQ4_NL, GGML_IQ4_XS});
+    default: return false;  // (Xe-LP: one register file; the others not checked)
+  }
+}
 // The plan of a MoE layer's experts over a chunk of T rows: today's rules, in today's order, with the lines they said
 gemm::Plan plan_experts(const Layer& L, int T) {
   gemm::Plan p;
@@ -248,8 +268,18 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   const bool s256 = small_e == 256 ? true : small_e == 128 ? false : gd.moe_small256;
   const bool gu_kq = kq_t(L.ex_type[0]) || kq_t(L.ex_type[1]), gu_k35 = k35_t(L.ex_type[0]) || k35_t(L.ex_type[1]);
   const bool dn_kq = kq_t(L.ex_type[2]), dn_k35 = k35_t(L.ex_type[2]);
-  x.gu_grf256 = q2f || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
-  x.dn_grf256 = q2f || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35));
+  // (2026-12-09: precise mode's one-token tile (Q2F, TM 1) at 128 registers where its type spills nothing there on
+  //  this kind (q2f_t1_fits128), the default on Xe-LPG and the 140T (gemm::GpuDefaults::q2f_fit). The laptop's 125H,
+  //  Qwen4 35B UD-IQ4_XS: IQ4_XS gate / up 448 / 443 -> 407 / 406 ms over 64 tokens; every 256 form that spent the
+  //  registers on reads in flight, tables or shuffles was slower (docs/kernel-limits.md). Bit for bit: the register
+  //  file only. ARC_MOE_Q2F_GRF=256: 256 as before on any kind; =fit: the 128 form on any kind where the type fits)
+  static const std::string q2f_e = getenv("ARC_MOE_Q2F_GRF") ? getenv("ARC_MOE_Q2F_GRF") : "";
+  const bool q2f_fit = q2f_e == "256" ? false : q2f_e == "fit" ? true : gd.q2f_fit;
+  const bool gu_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[0], false) &&
+                                  q2f_t1_fits128(L.ex_type[1], false));
+  const bool dn_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[2], true));
+  x.gu_grf256 = gu_q2f256 || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
+  x.dn_grf256 = dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35));
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
