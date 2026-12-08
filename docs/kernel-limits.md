@@ -61,10 +61,42 @@ supply that for free; at 256, the kernel's own reads ahead must.
 From the compiled code (ocloc 26.40, 2026-12-08):
 - **Precise mode's one-token expert tile** (`moe_gateup_q` / `moe_down_q`, TM 1) is built at 256 registers on every
   kind, but uses ~100 of them for the 35B's IQ4_XS gate / up on the 140T and Alchemist. So the 256 build halves the
-  threads and spends nothing on loads in flight, which matches #127's 13-17 % slower generation at 256. The fix is a
-  256 form that uses the other registers for bytes in flight, with the 128 build as the bar.
+  threads and spends nothing on loads in flight, which matches #127's 13-17 % slower generation at 256. Every 256 form
+  tried on Meteor Lake lost to the 128 build; since 2026-12-09 that tile is built at 128 on Xe-LPG and the 140T
+  (below).
 - **Xe-LP (Iris Xe, `tgllp`) spills precise mode's expert tiles**, with no 256 mode to move to: TM 8 gate / up 122 and
   down 340 scratch messages, TM 1 IQ4_XS gate / up 5. The fix is a smaller prompt tile there.
+
+### Precise mode's one-token expert tile on Meteor Lake: 128 against every 256 form (2026-12-08)
+
+The laptop's 125H (Xe-LPG, Windows driver), Qwen4 35B-A3B UD-IQ4_XS precise mode, the golden prompt in chunks of 512
+then 64 generated tokens with `--prof-gen`. Each row is `moe_gateup` (IQ4_XS gate / up, 2,560 launches) in ms, one
+value per run, runs in A B B A orders. The counts are the inner loop's per K step, compiled for `mtl-h` by ocloc
+26.40: instructions, sends (memory messages) and ALU instructions. Every form gave the same logits
+(38C37B74F1D5CB37).
+
+| form | what it does | gate / up ms | instr / sends / ALU |
+|---|---|---|---|
+| A | the 256 build (the default since 2026-12-08) | 448 / 443 | 479 / 74 / 374 |
+| B | the same code at 128 registers | 407 / 406 | 487 / 74 / 372 |
+| C | 256: the next K step's raw blocks of every row read before the current step is decoded | 490 | 602 / 74 / 448 |
+| C2 | C, and the activations' next step too | 524 | |
+| D | C with 2 rows a sub-group | 574 | |
+| R | C2, IQ4_XS's codebook by sub-group shuffles instead of the local table | 1,055 | 759 / 10 / 736 |
+| R2 | C2, byte-pair tables (512 entries, one lookup per packed byte) in local memory | 563 | 476 / 42 / 400 |
+| PA | byte-pair tables without the reads ahead, 256 | 579 / 540 | 391 / 42 / 326 |
+| PB | PA at 128 | 510 / 512 | 388 / 42 / 326 |
+
+What this shows:
+- **Fewer instructions didn't make it faster.** PA / PB issue a fifth fewer instructions than A / B, and sends fall
+  from 74 to 42, yet they are 15-25 % slower. R removes almost every send and doubles the ALU work: 2.4x slower.
+- **The likely limits:**
+  - local-memory bank conflicts in the codebook lookups (16 lanes reading a 256- or 512-entry table at data-dependent
+    addresses serialize on shared banks);
+  - at 256, half the threads to hide the latency, which reads ahead in the same thread did not make up for (C, C2, D).
+- **The rule:** this kernel is built at 128 on Xe-LPG. On Meteor Lake, every 256 form tried was slower than the
+  128 build. The 140T (the same 32-byte registers) follows the 125H until its owner's A B B A (#127). The other kinds
+  keep the 256 build, unmeasured. `ARC_MOE_Q2F_GRF=256` / `fit` force either.
 
 How the tables were made: every `GPU time by kernel` table in the logs attached to issues #121-#131 (212 tables), per
 card, model and phase (generation or prompt), the median over tables of each kernel's share of GPU time, % of

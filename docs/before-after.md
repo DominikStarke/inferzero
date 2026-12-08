@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, precise mode's one-token expert tile at 128 registers on Xe-LPG and the 140T** (`q2f_t1_fits128`
+  and the register-file rule in `zero/gemm/strategies/expert.h` `plan_experts`; `gemm::GpuDefaults::q2f_fit` in
+  `zero/gemm/kind_defaults.h`; `ARC_MOE_Q2F_GRF`):
+  - Before: `moe_gateup_q` / `moe_down_q -DQ2F -DTM=1` at 256 registers on every kind (since 2026-12-08).
+  - After: on Xe-LPG and the 140T, at 128 for the expert types that spill nothing there (ocloc 26.40). Qwen4 35B
+    UD-IQ4_XS: IQ4_XS gate / up at 128, its Q4_K down still at 256.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS precise mode, the golden prompt in chunks of 512 then 64 generated
+    tokens; before = `ARC_MOE_Q2F_GRF=256`, A B B A:
+    - `--prof-gen`: `moe_gateup` 443.4 / 440.8 -> 410.6 / 405.8 ms (-8 %; 70-71 % -> 77 % of bandwidth);
+      `moe_down` 337.4 / 335.8 -> 328.5 / 325.9 ms; the 64 tokens 4,094 / 4,048 -> 4,077 / 4,010 ms.
+    - Plain generation, two A B B A rounds: 16.94 / 16.73 / 17.02 / 17.02 -> 16.05 (the first run of the series) /
+      17.13 / 17.07 / 16.98 tok/s. About 1 % a token, the size of the run-to-run noise.
+  - Logits: precise 50C7814142361C7A, fast 73B43D2E7F77DB23, `--mtp` CA02665EBB044BBF at both register files (bit
+    for bit).
+  - The 256 forms tried in its place, all slower and all bit for bit: [kernel-limits.md](kernel-limits.md). The 140T
+    follows the 125H, not measured on its own yet (#127). No extra memory.
+
 - **2026-12-08, the B390's attention reads value rows as block reads by default (`vb`)** (`zero/gemm/kind_defaults.h`:
   `kAttnXe3LPG`, the Xe3LPG row):
   - Before: Xe3-LPG took `kAttnXmx16`, `vb` off.
