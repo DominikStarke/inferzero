@@ -177,6 +177,7 @@ $overrides["GDN_NORM_EPI"] = "opt-in everywhere: flat on Xe-LPG (2026-12-07); th
 $overrides["MOE_RG_KQ"] = "the default on Xe-LPG and Alchemist since 2026-12-08 (KL-checked; the laptop +23 % precise pp4096), =0 off; opt-in elsewhere until the B60 / B580 / B390 measure it"
 # (feat/rgx-kq: a two-pass model's moe_rg passes in one launch; bit for bit, opt-in: slower on Xe-LPG's DP4a)
 $overrides["MOE_RG_FOLD"] = "opt-in (bit for bit; the laptop's DP4a 2x slower in gate / up): the B60 / B70 to measure with ARC_MOE_RG_XMX=1, then the default on XMX where it wins"
+$overrides["MOE_RG_TH"] = "opt-in (=8; bit for bit; removes the 32-byte-register kinds' spills with ocloc 26.40, but the laptop 18 % slower): the 140T / A770 owners to measure, then the default where it wins"
 # (feat/qsa-fx16: precise QSA's prompt attention in f16 on XMX, kernels/attn_fx16.cl; KL-checked, opt-in until measured)
 $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"

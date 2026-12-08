@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-08, `ARC_MOE_RG_TH=8`: moe_rg's tile in two halves (opt-in, bit for bit)** (`zero/kernels/decode_moe.cl`
+  `RG_TH`; `zero/gemm/kind_defaults.h` `moe_rg_th`; `zero/gemm/strategies/expert.h` `moe_rg_th`):
+  - Before: the 16-lane moe_rg held its 16 slots' sums for the whole row. With the users' compiler (ocloc 26.40, 256
+    registers, the default 4 tokens a step) the 32-byte-register kinds spilled in many expert types: arl-h (the 140T) up
+    to 28 scratch messages (IQ4_XS, IQ2_S, IQ3_S, IQ3_XXS among them), dg2-g10 (the A770) up to 92, mtl-h up to 94.
+    Smaller steps (2 / 1 tokens) moved the spills between types without removing them.
+  - After, with `ARC_MOE_RG_TH=8`: the tile in two halves of 8 slots, each over the whole row; half the sums live, the
+    weights decoded twice. Every type with and without XCACHE: 0 scratch messages on arl-h, dg2-g10 and mtl-h, but mtl-h
+    Q4_1 (10 -> 189). Xe-LP (tgllp) spills with both forms.
+  - Bit for bit: Qwen4 35B-A3B UD-IQ4_XS goldens with halves the same as without (precise 9B99C79E1BE920F6, fast
+    5AE479342CDF24CF, `--mtp` E096BC6D27E9B94B, `ARC_MOE_RG_KQ=0` A509AFA87F48CDF2, `ARC_MOE_RG_FOLD=1`; the emulated
+    XMX form's first-use check bit for bit for IQ4_XS and Q4_K).
+  - Speed, the laptop (Core Ultra 5 125H, whose driver builds the whole tile without a spill), Qwen4 UD-IQ4_XS precise
+    pp4096, A B B A: 16 slots 204.9 / 214.8 tok/s, halves 168.2 / 176.2: 18 % slower. So off by default on every kind;
+    a 140T and an A770 to measure it. With `ARC_MOE_RG_FOLD=1` too the laptop's driver spills (1,632 bytes, IQ4_XS).
+  - Memory: none.
+
 - **2026-12-08, Q4_K / Q5_K experts on XMX (`ARC_MOE_RG_XMX=1`, 16 lanes), and `ARC_MOE_RG_FOLD=1`: a two-pass
   model's moe_rg in one launch (opt-in)** (`zero/kernels/decode_moe.cl` `RG_MIN` under `RG_XMX`, `-DRG_Q2A` /
   `-DRG_Q2S`; `zero/xe2/engine_moe_xw.h` `rgx_type`; `zero/gemm/strategies/expert.h` `moe_rg`):

@@ -96,6 +96,13 @@ struct KindEntry {
   // #125, 2026-12-07: 592.8 / 592.9 -> 771.7 / 763.4 tok/s, +29.5 %, one pair; an A B B A asked: if it disagrees, off
   // again); KL-checked, not bit for bit (docs/before-after.md 2026-12-08). The other kinds until their owners measure it
   bool moe_rg_kq = false;
+  // moe_rg's tile slots a half-pass: 16 (whole) on every kind; 8 (decode_moe.cl -DRG_TH=8, ARC_MOE_RG_TH=8; bit for bit)
+  // takes the tile in two halves, half the sums live, the weights decoded twice. On the 32-byte-register kinds the whole
+  // tile's sums spill with ocloc 26.40 (256 registers, RG_TP 4: arl-h up to 28 scratch messages, dg2-g10 up to 92, mtl-h
+  // up to 94; with halves 0 but mtl-h Q4_1, 10 -> 189), but the laptop's 125H, whose driver builds it without a spill,
+  // took 205 / 215 -> 168 / 176 tok/s with halves (Qwen4 UD-IQ4_XS pp4096, A B B A, 2026-12-08): 8 here once a 140T or
+  // an A770 measures it faster. Not Xe-LP: tgllp spills with both forms
+  int moe_rg_th = 16;
 };
 
 // (one row a kind, in Kind's order)
@@ -132,6 +139,7 @@ struct GpuDefaults {
   // (gemm_kernel, 2026-12-08)
   bool w8min_tp_keep = false;
   bool moe_rg_kq = false;  // (KindEntry::moe_rg_kq)
+  int moe_rg_th = 16;      // (KindEntry::moe_rg_th)
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -150,6 +158,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_grf128 = e.moe_grf128 && dpas;
   d.w8min_tp_keep = e.lanes16;
   d.moe_rg_kq = e.moe_rg_kq;
+  d.moe_rg_th = e.moe_rg_th;
   return d;
 }
 

@@ -452,6 +452,12 @@ bool moe_rg_type(uint32_t t) const {
          t == GGML_IQ2_XS || t == GGML_IQ2_S || t == GGML_Q6_K || t == GGML_Q3_K ||
          ((t == GGML_Q4_K || t == GGML_Q5_K) && moe_rg_kq_on());
 }
+// moe_rg's tile slots a half-pass (decode_moe.cl RG_TH): ARC_MOE_RG_TH (8 or 16) or the kind's (gemm::KindEntry::moe_rg_th)
+int moe_rg_th() const {
+  static const int env = getenv("ARC_MOE_RG_TH") ? atoi(getenv("ARC_MOE_RG_TH")) : 0;
+  if (env == 8 || env == 16) return env;
+  return gemm_defaults().moe_rg_th;
+}
 bool moe_rg_layer_ok(const Layer& L) const {
   for (int i = 0; i < 3; ++i)
     if (!moe_rg_type(L.ex_type[i])) return false;
@@ -489,8 +495,11 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
         fold ? " -DRG_Q2A=" + std::to_string(i == 2 ? q2m_hq_ : q2_aq_) +
                    " -DRG_Q2S=" + std::to_string((i == 2 ? q2m_sc_ : q2_sc_) / 4)
              : std::string();
+    // (the tile's slots a half-pass: gemm::KindEntry::moe_rg_th, ARC_MOE_RG_TH=8 / 16; the SG8 form's tile is whole)
+    const int th = moe_rg_th();
+    const std::string th_defs = th != 16 ? " -DRG_TH=" + std::to_string(th) : std::string();
     const std::string rg_opts = "-cl-intel-256-GRF-per-thread -DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
-                                (ink_up ? ink_situ_defs() : std::string()) + fold_defs;
+                                (ink_up ? ink_situ_defs() : std::string()) + fold_defs + th_defs;
     cl_kernel k = kernel("decode", rg_opts, "moe_rg");
     cl_kernel kx = xdefs.empty() ? nullptr : rgx_kernel(rgx_key(L, i), rg_opts + xdefs);
     const bool x_check = kx && rgx_state_[rgx_key(L, i)] == 0;
