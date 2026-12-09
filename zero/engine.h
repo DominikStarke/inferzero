@@ -945,7 +945,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       leave_out_ = false;
       if (hc_rows_n_[0] + hc_rows_n_[1] + hc_rows_n_[2] + hc_rows_n_[3] && !opt.dry)
         LOG_INF("inferzero: HC mixer matrices: %d as Q8_0, %d as Q8 with Q6_K's scales, %d as BF16, %d as f32 "
-                "(ARC_HC_Q8EXACT=0: neither Q8 form)\n", hc_rows_n_[0], hc_rows_n_[1], hc_rows_n_[2], hc_rows_n_[3]);
+                "(the Q8 forms by default; ARC_HC_Q8EXACT=0 would load f32)\n", hc_rows_n_[0], hc_rows_n_[1],
+                hc_rows_n_[2], hc_rows_n_[3]);
       tp_loaded();  // (a split model: the host copies of its cut tensors freed)
       if (host_bytes_ && !opt.dry)
         zlog::eprintf("inferzero: %.2f GiB of the weights in host memory (outside the GPU share); prompt chunks of %d, "

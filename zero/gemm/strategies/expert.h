@@ -273,7 +273,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   const auto kq_t = [](uint32_t t) { return t >= GGML_Q2_K && t <= GGML_Q6_K; };
   const auto k35_t = [](uint32_t t) { return t == GGML_Q3_K || t == GGML_Q5_K; };
   static const int small_e = getenv("ARC_MOE_SMALL_GRF") ? atoi(getenv("ARC_MOE_SMALL_GRF")) : 0;
-  const bool s256 = small_e == 256 ? true : small_e == 128 ? false : gd.moe_small256;
+  const bool s256 = small_e == 256 ? true : small_e == 128 ? false : gd.moe_small256 || (gd.moe_small256_chunks && !x.gu2);
   const bool gu_kq = kq_t(L.ex_type[0]) || kq_t(L.ex_type[1]), gu_k35 = k35_t(L.ex_type[0]) || k35_t(L.ex_type[1]);
   const bool dn_kq = kq_t(L.ex_type[2]), dn_k35 = k35_t(L.ex_type[2]);
   // (2026-12-09: precise mode's one-token tile (Q2F, TM 1) at 128 registers where its type spills nothing there on
@@ -289,13 +289,30 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  and is bit for bit, but the laptop's 125H measured moe_down 341 / 332 -> 382 / 381 ms over 64 tokens, A B B A,
   //  Qwen4 35B precise, 2026-12-09: slower, not taken)
   const bool dn_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[2], true));
-  x.gu_grf256 = gu_q2f256 || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
+  // (Lunar Lake, 2026-12-09: the prompt tiles too, TM 4 / 8 (precise, -DQ2F, with and without -DGU_TWO) and TM 8 / 16
+  //  (fast, with and without -DASCT), at 128 where the type fits (gemm::GpuDefaults::moe_tiles128): ocloc 26.40 lnl-m,
+  //  IQ3_S / IQ2_S / IQ4_XS / IQ4_NL / Q4_K / Q5_K / Q6_K / Q8_0, with and without -DXCACHE, 352 forms: 0 scratch
+  //  messages at 128 and the same instructions as at 256 (within 6), but IQ4_NL's down at TM 4, 4 rows (the compiler's
+  //  own note: "spilled around 9-21"), which stays at 256. a1ex4's 140V (#128), Qwen4 UD-IQ4_XS precise before RG_KQ:
+  //  moe_gateup 11,959 -> 9,035 ms and moe_down 7,711 -> 5,848 ms at 128, ARC_GRF=all=256 gate / up 20.5 s. Bit for
+  //  bit. ARC_MOE_GRF=256 / ARC_MOE_Q2F_GRF=256 put them back at 256)
+  const auto tile_fit = [&](uint32_t t, bool down) {
+    if (!gd.moe_tiles128 || tm == 1 || moe_grf256) return false;
+    if (q2f && q2f_e == "256") return false;
+    if (down && t == GGML_IQ4_NL && tm <= 4 && x.dn_rows > 1) return false;
+    return t == GGML_IQ3_S || t == GGML_IQ2_S || t == GGML_IQ4_XS || t == GGML_IQ4_NL || t == GGML_Q4_K ||
+           t == GGML_Q5_K || t == GGML_Q6_K || t == GGML_Q8_0;
+  };
+  const bool gu_t128 = tile_fit(L.ex_type[0], false) && tile_fit(L.ex_type[1], false);
+  const bool dn_t128 = tile_fit(L.ex_type[2], true);
+  x.gu_grf256 = !gu_t128 && (gu_q2f256 || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35)));
   // (Xe-LPG, the down tile of Q3_K / Q5_K without the expert cache (experts resident): it spills at 128 there too,
   //  ocloc 26.40 mtl-h TM 1, 2 rows 7, 4 rows 14-32 scratch messages; with -DXCACHE none, nor any other type's. At
   //  256 none. The 140T's moe_down_q -DQT=14 -DGROWS=4 -DTM=1 -DXCACHE -DGU_TWO, 96 bytes a thread with its driver's
   //  26.05 (#127), builds without a spill with 26.40 on mtl-h / arl-h / dg2-g10, at 2 and 4 rows: left at 128)
   const bool dn_lpg = !small_e && gemm_kind() == gemm::Kind::XeLPG && dn_k35 && !xc_;
-  x.dn_grf256 = dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35)) || dn_lpg;
+  x.dn_grf256 = !dn_t128 && (dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35)) ||
+                             dn_lpg);
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
@@ -640,9 +657,14 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     // (the tile's slots a half-pass: gemm::KindEntry::moe_rg_th, ARC_MOE_RG_TH=8 / 16; the SG8 form's tile is whole)
     const int th = moe_rg_th();
     const std::string th_defs = th != 16 ? " -DRG_TH=" + std::to_string(th) : std::string();
-    const std::string rg_opts = "-cl-intel-256-GRF-per-thread -DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
+    const std::string rg_defs = "-DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
                                 (ink_up ? ink_situ_defs() : std::string()) + fold_defs + th_defs;
-    cl_kernel k = kernel("decode", rg_opts, "moe_rg");
+    const std::string rg_opts = "-cl-intel-256-GRF-per-thread " + rg_defs;
+    // (the DP4a form at 128 registers: gemm::GpuDefaults::moe_rg_grf128, Lunar Lake; ARC_MOE_RG_GRF=128 / 256 on any
+    //  kind. The XMX form below keeps 256; so do the folded passes and Inkling's up pass by default, not checked at 128)
+    static const int rg_grf_e = getenv("ARC_MOE_RG_GRF") ? atoi(getenv("ARC_MOE_RG_GRF")) : 0;
+    const bool rg128 = rg_grf_e == 128 || (rg_grf_e != 256 && gemm_defaults().moe_rg_grf128 && !fold && !ink_up);
+    cl_kernel k = kernel("decode", rg128 ? rg_defs : rg_opts, "moe_rg");
     // (ARC_MOE_RG_TM: the XMX form in tiles of x.rg_tm slots, over moe_scan's second list; the DP4a form, the first-use
     //  check's reference, keeps the 16-slot tiles: the same slots, each with the same steps, so the same bytes)
     const bool tm2 = x.rg_tm != 16;
