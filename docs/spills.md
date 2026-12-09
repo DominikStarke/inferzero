@@ -105,6 +105,13 @@ lines, 50 kernel and GPU pairs. What it shows:
 - **The B-series' `gemv_mt` (MTP verification, 2-8 rows), 960-2,304 bytes a thread at 128 on a Pro B50 (#154).
   Fixed 2026-12-09:** ocloc 26.40 bmg-g21 spills from rows x tokens 15 on and gives 0 at 256, so the B-series builds
   it at 256 there (before-after). `gemv_mt_v`'s 128-896 bytes on that card: 0 at 128 with 26.40, left to the rebuild.
+- **`attn_fx` (HD 256) on Lunar Lake with the Windows driver (a1ex4's 140V, #128, 2026-12-09):** the 27B's
+  `-DNT=16 -DNH=2 -DFX_PF -DNO_SG8` spills 2,176 bytes a thread, already at 256 registers. Ocloc 26.40 (lnl-m) gives 0
+  for every form, so this driver's compiler alone spills. The narrower forms spill more on it: nh=1 2,240, nt=8 2,240,
+  nt=8,nh=1 2,688, while pf=0 gives 1,664. Pf=0 was a wash on Qwen4's precise pp4096 (-2.2 %, inside the runs' 4 %
+  drift), so Lunar Lake has no narrow_form entry. Fewer heads or tokens a work-group don't lower the spill, so the
+  pressure is each sub-group's 256-dim output accumulator, with its P and V tiles. **An idea, not built:** a form that
+  splits a head's 256 dims over two sub-groups.
 
 ## The rule
 

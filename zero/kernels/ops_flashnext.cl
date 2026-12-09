@@ -808,7 +808,10 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
 #ifdef QSA_LIST
   {
     // (a word holds 32 blocks, 32 x QR keys, a multiple of 16: a tile never crosses two threads' words)
-    const int pos = pos0 + m, tb = nv * QR / 16;  // (tiles from tb on: the tail's)
+    // (tiles from tb on: the tail's, each holding a key past the last whole block. Where the row's keys end on a block
+    //  boundary (nv x QR = pos + 1) there is no such key: the last tile's blocks are all in the mask, so it is listed
+    //  only if one of them is selected; the qsl check found it listed always, 2026-12-09)
+    const int pos = pos0 + m, tb = (nv * QR + (nv * QR > pos ? 15 : 0)) / 16;
     const int t0 = w0 * 32 * QR / 16, t1 = min(tb, (min(nv, w1 * 32) * QR + 15) / 16);
     int cnt = 0;
     for (int t = t0; t < t1; ++t) {

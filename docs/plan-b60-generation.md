@@ -1,33 +1,35 @@
 # The B-series' Qwen4 generation toward 99 % of bandwidth (2026-12-09)
 
-Part of QUEUE.md's 99 % row. The starting point is Andr010's B60 profile (#121 comment 7474714380, 12-07):
+Part of QUEUE.md's 99 % row. The baseline is Andr010's B60 profile on 2026.12.09.08 (#121, `bench-prof-gen-08.txt`):
 - the model: Qwen4-35B-A3B GSQ-RCO IQ3_S, precise mode;
-- the driver: 26.40 on Linux;
-- the run: `--bench-pp 4096 --n 128 --prof-gen`;
-- the result: tg128 47.51 tok/s, 21.05 ms a step with 20.52 ms of kernels.
+- the run: `--bench-pp 512 --n 128 --prof-gen`, so the attention sees ~512-640 keys;
+- the result: tg128 55.17 tok/s, 17.43 ms of kernels a token, 0.69 ms idle; no spills printed.
 
-On .08 the same card runs ~55 tok/s (18.2 ms a step). A competing Level Zero engine reports ~125 tok/s plain on a
-B70.
+The earlier baseline (12-07, at 4K depth on .07: 47.51 tok/s, 20.52 ms of kernels) had attention at 3.77 ms a token.
+A competing Level Zero engine reports ~125 tok/s plain on a B70.
 
 ## Per token
 
 Columns:
-- ms: the run's kernel time divided by 128;
+- ms: the run's kernel time divided by 128 (the share of the B60's bandwidth in brackets, where the profile gives it);
 - MB: the bytes a call times the calls a token;
 - floor: the MB at 451.4 GB/s, 99 % of the B60's 456.
 
 | block | kernels | ms | MB | floor ms | gap ms |
 |---|---|---|---|---|---|
-| HC mixers | hc_up1, hc_down1, hc_combine | 6.39 (.08: ~5.4) | 1,411 (f32) | 3.13 | 3.3 (.08: ~2.3) |
-| MoE | moe_gateup, moe_down, gemm_router, router_sh, down_sh, moe_route, moe_quant, moe_combine, swiglu_quant | 4.62 | ~665 | 1.47 | 3.15 |
-| attention, 10 layers at 4K | attention, qsa_select, qsa_score, qsa, qsa_ix, attn_prep, attn_combine, attn_gate_quant, gemm_k / v | 3.77 | ~40-80 | ~0.15 | 3.6 |
-| dense GEMVs | gemm_qkvz, lm_head, ssm_out, gemm_q, gemm_o, gemm_ab | 5.02 | ~1,316 | 2.92 | 2.1 |
-| DeltaNet and the rest | gdn_recur, gdn_conv, gated_norm_quant, ple, lg | 0.62 | ~130 | 0.29 | 0.33 |
-| total | | 20.4 | ~3,560 | 7.9 (~127 tok/s) | 12.5 |
+| HC mixers | hc_up1 2.82 (54 %), hc_down1 2.40 (67 %) | 5.22 | 1,411 (f32) | 3.13 | 2.1 |
+| MoE | moe_gateup 1.78 (33 %), moe_down 1.22 (26 %), the f32 router 0.53, router_sh 0.47, down_sh 0.24, moe_route / moe_quant / moe_combine / swiglu_quant 0.49 | 4.73 | ~665 | 1.47 | 3.3 |
+| attention, 10 layers at ~512 keys | attention 1.34 (10 launches of 133 us, 13.5 GB/s), attn_prep 0.25, qsa_ix / qsa / combine / gate 0.17 | 1.76 | < 20 | < 0.05 | 1.7 |
+| dense GEMVs | gemm_qkvz 1.70 (64 %), lm_head 1.39 (67 %), ssm_out 0.80 (51 %), gemm_q 0.40, gemm_ab 0.40, gemm_o 0.26 | 4.95 | ~1,316 | 2.92 | 2.0 |
+| DeltaNet and the rest | gdn_recur 0.32 (87 %), gdn_conv, gated_norm_quant, ple, lg | ~0.77 | ~130 | 0.29 | 0.5 |
+| total | | 17.43 | ~3,560 | 7.9 (~127 tok/s) | 9.5 |
 
-This GGUF stores its HC mixers in f32: 1.41 GB of the 3.56 GB a token. The engine stores a mixer in Q8 only where
-the file's own Q8_0 / Q6_K comes back bit for bit (`engine_load.h` hc_mixer_weight). As Q8_0 they would be 0.37 GB,
-and the floor 5.6 ms (~178 tok/s).
+The f32 HC mixers are this file's single largest block of bytes: ~1.4 GB of the 3.56 GB a token, 5.2 ms (160 mixers in
+f32, 2 in BF16). The engine stores a mixer in Q8 only where the file's own Q8_0 / Q6_K comes back bit for bit
+(`engine_load.h` hc_mixer_weight). As Q8_0 they would be 0.37 GB, and the floor 5.6 ms (~178 tok/s): step 3b.
+
+The attention's 1.34 ms at only ~512 keys is the occupancy problem at shallow depth too: each layer's decode attention
+runs a few work-groups for 133 us, far from any byte floor. Step 1 is measured at this depth as well as at 4K and 32K.
 
 A token takes ~1,000 launches. The small kernels between the products take 3-15 us each, ~1.7 ms a token together.
 
@@ -40,8 +42,8 @@ A token takes ~1,000 launches. The small kernels between the products take 3-15 
    - qsa_score and qsa_ix inside qsa_select;
    - QSA stays at its trained 2,048 keys.
 
-   Measured at 4K and 32K, A B B A, in both modes, on the B60, the 140T and the laptop. Expected: ~1 ms a token
-   instead of 3.6.
+   Measured at ~512 keys, 4K and 32K, A B B A, in both modes, on the B60, the 140T and the laptop. Expected: ~1 ms a token
+   instead of 3.6 at 4K, and ~0.5 ms instead of 1.76 at ~512 keys.
 2. **MoE: every expert's rows in one launch, spread by the GPU's thread count.** moe_down gets swiglu_quant in its
    prologue and moe_combine in its epilogue. Each expert's sums keep their order (bit for bit where it can). The
    router as Q8 rows only with KL checked in both modes. Expected: ~2 ms a token instead of 4.6.
