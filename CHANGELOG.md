@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Split models on two or more A770s: no more GPU-to-GPU sums unless asked (#156).** On two A770s under Linux the
+  first direct sums reset the whole host. The split now keeps the sums in host memory on Alchemist, and doesn't even
+  time a direct copy there, unless `ARC_TP_P2P=1`; the start-up line says why. On other GPUs the direct path is
+  chosen only when it times at least as fast as host memory (B-series pairs: within 2 %), no longer at 0.8x of it.
+  The prompt-only direct split stays on Max stacks only. The numbers don't change: every path adds the same parts in
+  the same order.
+
 - **Qwen4 and Flash Next over several GPUs by layers (`--split layer`).** They ran only with the tensor split before. On
   two A770s, one in a PCIe 3.0 x4 slot, generation went 16.9 -> 42.0 tok/s against the tensor split, whose sums per
   layer wait on the slow link. The same logits as one GPU, bit for bit. (#151, lact-lab)

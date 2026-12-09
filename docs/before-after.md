@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, a split model's direct GPU-to-GPU sums: opt-in on Alchemist, and only at least as fast as host memory
+  elsewhere** (`zero/mgpu/engine_tp.h` choose_sums, `zero/clrt.h` kind_for; #156):
+  - Before: zchef2k's 2 x A770 (Linux xe, compute runtime 26.05), `serverz --gpus 2 --split tensor`. The links timed
+    9.3 GB/s direct against 10.9 through host memory, and the 0.8x rule chose direct. The whole host reset in the
+    kernel warm-up, with no kernel log. With `ARC_TP_P2P=0` it was stable on 26.05 and 26.09.
+  - After:
+    - on Alchemist, host memory unless `ARC_TP_P2P=1` / `=prompt`, and no direct copy timed at start;
+    - elsewhere, direct only at >= 1.0x of host memory (B-series pairs 0.98x, for #17's two B60s at 14.1 against 14.2
+      GB/s, measured +13-17 % on the 4K prompt);
+    - the 0.5-0.8x prompt-only split only on Max stacks (#48).
+  - Speed: two A770s lose nothing measured (their direct path wasn't measured faster, and it reset the host).
+    MaineTim's chipset-x4 board (#19: 2.4 host, 2.4-2.7 direct) and #17's B60s choose as before.
+  - Accuracy: **bit for bit**. The path only moves the same parts, added in rank order. Hashes from earlier runs: host,
+    direct and `=prompt` equal under `ARC_TP_SIM` (11-19); #17's `cmp` of 16 tokens' logits on two B60s. Not run on two
+    GPUs here (no second GPU); built for Windows.
+
 - **2026-12-09, the B-series' verification GEMV `gemv_mt` at 256 registers from rows x tokens 15 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_grf256_from, `strategies/gemv.h` plan_gemv_mt):
   - catduckgnaf's Pro B50 (#154, the kit's MTP set, the 27B IQ3_S, .09) printed `gemv_mt -DQT=10 -DGROWS=5` at TB
