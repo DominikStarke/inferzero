@@ -419,7 +419,7 @@ int main() {
     check(def == 1 && got[0] == 0 && got[1] == 1 && got[2] == 2,
           std::string("QSA's decode split, ") + hw.what + ": default " + std::to_string(def));
   }
-  // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (the B-series' Linux gq 8
+  // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (Alchemist: 2; the B-series' Linux gq 8
   // spilled), off below; u1=0 / 1 by hand on any GPU
   for (const Hw& hw : hws)
     for (int lin = 0; lin < 2; ++lin)
@@ -432,10 +432,23 @@ int main() {
         on.plan = "u1=1", off.plan = "u1=0", g8.plan = "gq=8";
         const bool hon = gemm::plan_attention(in, env_of(on)).fa_u1, hoff = gemm::plan_attention(in, env_of(off)).fa_u1;
         const gemm::AttnPlan h8 = gemm::plan_attention(in, env_of(g8));
-        check(d.fa_u1 == (d.fa_gq > 6) && hon && !hoff && h8.fa_u1 == (h8.fa_gq > 6) && (hpg != 8 || h8.fa_u1),
+        const int from = in.kind == gemm::Kind::XeHPG ? 2 : 6;  // (Alchemist from 3 q heads, 2026-12-10, #125)
+        check(d.fa_u1 == (d.fa_gq > from) && hon && !hoff && h8.fa_u1 == (h8.fa_gq > from) && (hpg != 8 || h8.fa_u1),
               std::string("attn_fa's u1, ") + hw.what + (lin ? " Linux" : " Windows") + ", " + std::to_string(hpg) +
                   " q heads a kv head: gq " + std::to_string(d.fa_gq) + " u1 " + std::to_string(d.fa_u1));
       }
+  // attn_fa's q heads a sub-group at most 4 on Alchemist, whatever is asked (2026-12-10: above 4 it spills even with
+  // u1); other kinds take gq=8
+  for (const Hw& hw : hws) {
+    gemm::AttnIn in;
+    in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = true, in.integrated = hw.igpu;
+    in.hpg = 8, in.hd = 256, in.fx_hd = 256, in.os_linux = true;
+    Sw g8;
+    g8.plan = "gq=8";
+    const int got = gemm::plan_attention(in, env_of(g8)).fa_gq;
+    check(got == (in.kind == gemm::Kind::XeHPG ? 4 : 8), std::string("attn_fa's gq=8 by hand, ") + hw.what + ": gq " +
+                                                            std::to_string(got));
+  }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");
   return fails ? 1 : 0;

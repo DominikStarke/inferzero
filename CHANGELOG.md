@@ -13,6 +13,12 @@
   The prompt-only direct split stays on Max stacks only. The numbers don't change: every path adds the same parts in
   the same order.
 
+- **Alchemist: the decode attention no longer spills when set to 3 or more q heads a sub-group.** At 4 q heads
+  (`ARC_ATTN_PLAN=gq=4`, as the sweep tries) `attn_fa` spilled 3.3 KB a thread on an A770 (#125). From 3 q heads it
+  now runs its loops one row at a time, the form the B-series takes above 6, with the same results bit for bit.
+  Above 4 q heads it spills either way, so Alchemist now takes at most 4 (a larger value is lowered, with a note).
+  Alchemist's default, 2 q heads, doesn't change.
+
 - **Qwen4 and Flash Next over several GPUs by layers (`--split layer`).** They ran only with the tensor split before. On
   two A770s, one in a PCIe 3.0 x4 slot, generation went 16.9 -> 42.0 tok/s against the tensor split, whose sums per
   layer wait on the slow link. The same logits as one GPU, bit for bit. (#151, lact-lab)

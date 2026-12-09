@@ -84,7 +84,7 @@ That property is what every speed change is held to:
   elsewhere** (`zero/mgpu/engine_tp.h` choose_sums, `zero/clrt.h` kind_for; #156):
   - Before: zchef2k's 2 x A770 (Linux xe, compute runtime 26.05), `serverz --gpus 2 --split tensor`. The links timed
     9.3 GB/s direct against 10.9 through host memory, and the 0.8x rule chose direct. The whole host reset in the
-    kernel warm-up, with no kernel log. With `ARC_TP_P2P=0` it was stable on 26.05 and 26.09.
+    kernel warm-up, with no kernel log. With `ARC_TP_P2P=0` it was stable on 2026.12.05.05 and 2026.12.09.09.
   - After:
     - on Alchemist, host memory unless `ARC_TP_P2P=1` / `=prompt`, and no direct copy timed at start;
     - elsewhere, direct only at >= 1.0x of host memory (B-series pairs 0.98x, for #17's two B60s at 14.1 against 14.2
@@ -95,6 +95,31 @@ That property is what every speed change is held to:
   - Accuracy: **bit for bit**. The path only moves the same parts, added in rank order. Hashes from earlier runs: host,
     direct and `=prompt` equal under `ARC_TP_SIM` (11-19); #17's `cmp` of 16 tokens' logits on two B60s. Not run on two
     GPUs here (no second GPU); built for Windows.
+
+- **2026-12-10, Alchemist's `attn_fa` one row at a time from 3 q heads a sub-group (`u1`), bit for bit**
+  (`zero/gemm/attn_plan.h` plan_attention; #125):
+  - Before: zchef2k's A770 (Linux, compute runtime 26.05) printed `attn_fa` at GQ 4 spilling 3,296 / 3,456 bytes a
+    thread with `FA_QSA` / `FA_QSA_SPLIT`. `u1` was on only above 6 q heads.
+  - Ocloc 26.40 dg2-g10 at 256 registers, scratch messages plain / split, without -> with `FA_U1`:
+
+    | GQ | `FA_QSA` | `FA_QSA_SPLIT` |
+    |---|---|---|
+    | 2 (the default) | 0 -> 0 | 0 -> 0 |
+    | 3 | 37 -> 0 | 40 -> 0 |
+    | 4 | 128 -> 0 | 161 -> 0 |
+    | 6 | 276 -> 91 | 361 -> 161 |
+    | 8 | 797 -> 386 | 870 -> 500 |
+
+    At 128 registers GQ 4 still spills with it (277 / 309). Above 4 q heads Alchemist spills either way.
+  - After:
+    - `u1` on Alchemist from 3 q heads;
+    - `gq` at most 4 there: a larger value, by hand or from the sweep, is lowered to 4 with a note.
+
+    The default (2) is unchanged, so this applies only to `gq` set by hand or by the sweep. Speed: not measured (no
+    Alchemist here); the spill-free forms are the ones to time.
+  - Accuracy: **bit for bit** (`FA_U1` only changes the loop's unrolling). `tests/test_attn_plan` covers the new rule.
+  - Also checked: `moe_rg` Q4_K / Q5_K (QT 12 / 13) with and without `XCACHE` and `RG_IMUL` has 0 scratch on dg2-g10
+    and bmg-g21 with 26.40. Nothing changed there.
 
 - **2026-12-09, the B-series' verification GEMV `gemv_mt` at 256 registers from rows x tokens 15 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_grf256_from, `strategies/gemv.h` plan_gemv_mt):
