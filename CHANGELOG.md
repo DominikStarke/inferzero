@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
+  forms of it spilling up to 1,920 bytes a thread with `--mtp`, all at 5 rows and 4-8 tokens. Those forms now get
+  256 registers on Battlemage cards, as `gemv_mt` got in .10. Results are unchanged. `ARC_GEMV_MT_GRF=128` gives the
+  old register file for comparison.
+
 - **Qwen4 over 3 GPUs: the attention can be split by q-head (`ARC_TP_ATT_QSPLIT=1`, opt-in).** With 2 kv-heads its
   attention stayed whole on every one of 3 GPUs; now the q-heads go 4 / 4 / 8. Three Pro B50s: prompt +3.6 % at 4K
   and +11 % at 16K, generation +4.1 %. Opt-in, because the prompt path's same top token against one GPU is 97.9 %.

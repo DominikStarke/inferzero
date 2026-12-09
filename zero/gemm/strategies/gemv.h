@@ -461,12 +461,12 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
   //  scratch messages a thread, 2 rows and 8 tokens 21-55; 16 or fewer none. Kept at 128 until a B60 / B70 MTP A B with
   //  ARC_GEMV_MT_GRF=256 decides: 128 measured faster for MTP there (2026-12-07, docs/spills.md))
   m.grf256 = gemv_mt_grf256();
-  // (the kind's gemv_mt_grf256_from: gemv_mt's forms that spill at 128 built at 256 at once, not twice through the
-  //  rebuild; ARC_GEMV_MT_GRF=128 keeps 128 for an owner's A B)
+  // (the kind's gemv_mt_grf256_from / gemv_mt_v_grf256_from: the forms that spill at 128 built at 256 at once, not
+  //  twice through the rebuild; ARC_GEMV_MT_GRF=128 keeps 128 for an owner's A B)
   {
     static const char* e = getenv("ARC_GEMV_MT_GRF");
-    const int from = gemm_defaults().gemv_mt_grf256_from;
-    if (!m.vk && from > 0 && m.rows * m.tb >= from && !(e && std::string(e) == "128")) m.grf256 = true;
+    const int from = m.vk ? (m.fused ? 0 : gemm_defaults().gemv_mt_v_grf256_from) : gemm_defaults().gemv_mt_grf256_from;
+    if (from > 0 && m.rows * m.tb >= from && !(e && std::string(e) == "128")) m.grf256 = true;
   }
   m.head = &w == &lm_head_;  // (its softcap in the epilogue, head_defs)
 }

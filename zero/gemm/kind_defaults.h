@@ -235,9 +235,13 @@ struct GpuDefaults {
   // B-series, 15 (2026-12-09). catduckgnaf's B50 (#154, the kit's MTP set, 27B IQ3_S): gemv_mt -DQT=10 -DGROWS=5 at
   // TB 3-7 spilled 960-2,304 bytes a thread at 128, QT=12 960-1,600, and .09's rebuild then built each twice. Ocloc
   // 26.40 bmg-g21: 0 scratch messages at 256 for every one; at 128 none below rows x tokens 15, and from 15 on all but
-  // four forms spill (QT 10 / 12 / 13 / 14 / 20, rows 1-5, tokens 2-8). gemv_mt_v: 0 at 128 there (left to the
-  // rebuild where a driver spills)
+  // four forms spill (QT 10 / 12 / 13 / 14 / 20, rows 1-5, tokens 2-8)
   int gemv_mt_grf256_from = 0;
+  // the same for gemv_mt_v (one pass; the fused two-pass form keeps 128, measured faster for MTP on a B60): the
+  // B-series, 20 (2026-12-10). Ocloc 26.40 bmg-g21 gives it 0 scratch messages at 128, but manoreken2's B60 (#121,
+  // .10.01, Windows, the 27B GSQ IQ3_S --mtp --spill-scan) printed 22 forms spilling 128-1,920 bytes a thread, all
+  // -DGROWS=5 at TB 4-8 (QT 16-29), and catduckgnaf's B50 (#154) QT 16-22 at TB 5-7: from rows x tokens 20 on
+  int gemv_mt_v_grf256_from = 0;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -264,6 +268,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  unmeasured)
   d.moe_q2_gemm = k == Kind::XeLPG || k == Kind::XeLPGPlus;
   d.gemv_mt_grf256_from = k == Kind::Xe2HPG ? 15 : 0;
+  d.gemv_mt_v_grf256_from = k == Kind::Xe2HPG ? 20 : 0;
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;

@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the B-series' verification GEMV `gemv_mt_v` at 256 registers from rows x tokens 20 on, bit for bit**
+  (`zero/gemm/kind_defaults.h` gemv_mt_v_grf256_from, `strategies/gemv.h` plan_gemv_mt; #121):
+  - manoreken2's Pro B60 (Windows, .10.01, the 27B GSQ IQ3_S `--mtp --spill-scan`) printed 22 `gemv_mt_v` forms
+    spilling at 128: `-DGROWS=5` at TB 4-8, QT 16-29, 128-1,920 bytes a thread. The 2026-12-09 rule (256 from rows x
+    tokens 15) took `gemv_mt` only, since ocloc 26.40 bmg-g21 gives `gemv_mt_v` 0 at 128; that card's driver
+    compiles it differently. catduckgnaf's B50 (#154) had shown the same forms (QT 16-22, TB 5-7).
+  - The B-series now builds one-pass `gemv_mt_v` at 256 from rows x tokens 20 (5 rows x 4 tokens, the smallest
+    form that spilled), at once instead of twice through the rebuild. The fused two-pass form (`-DQ2F`) keeps 128,
+    which a B60 measured faster for MTP. `ARC_GEMV_MT_GRF=128` keeps 128 for an A B.
+  - The register file changes no result. The other kinds unchanged (the rule reads 0 there). Speed: the B-series
+    owners to measure (MTP tg, A B B A with `ARC_GEMV_MT_GRF=128`). No extra memory.
 - **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
   (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):
   - Before: the q-head split needed the GPU count to be a multiple of the kv-heads, so Qwen4 over 3 kept its attention
