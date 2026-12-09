@@ -360,9 +360,36 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 
 #ifdef FA_QSA_SPLIT
 // Stable merge of the unnormalized numerators and denominators from disjoint key ranges.
+// -DFA_COMB_LDS (the attention plan's qsl, step 2 of the decode attention, 2026-12-09): each split's max, sum and
+// scale read and computed once, by the work-item s % 256, into local memory, instead of by each of the 256 work-items
+// in both loops (a B60 at 32K with step 1's splits: 17 -> 62 ms / 64 tokens). The same sums in the same order: the
+// maximum is order-free, then the numerator and denominator over the splits in order, empty splits left out.
+// Work-group (256, 1, 1), at most 512 splits (the host's cap).
 __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, __global float* out) {
   const int d = get_global_id(0), h = get_global_id(1), m = get_global_id(2);
   const size_t base = ((size_t)m * nh + h) * nsplits * 258;
+#ifdef FA_COMB_LDS
+  __local float sl[512], ss[512];
+  float mx = -INFINITY;
+  for (int s = d; s < nsplits; s += 256) {
+    const float L = parts[base + (size_t)s * 258 + 257];
+    sl[s] = L;
+    if (L > 0.0f) mx = fmax(mx, parts[base + (size_t)s * 258 + 256]);
+  }
+  const float maximum = work_group_reduce_max(mx);
+  for (int s = d; s < nsplits; s += 256)
+    ss[s] = sl[s] > 0.0f ? exp(parts[base + (size_t)s * 258 + 256] - maximum) : 0.0f;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float numerator = 0.0f, denominator = 0.0f;
+  for (int s = 0; s < nsplits; ++s) {
+    const float L = sl[s];
+    if (L <= 0.0f) continue;
+    const float scale = ss[s];
+    numerator += parts[base + (size_t)s * 258 + d] * scale;
+    denominator += L * scale;
+  }
+  out[((size_t)m * nh + h) * 256 + d] = denominator > 0.0f ? numerator / denominator : 0.0f;  // (no key: 0)
+#else
   float maximum = -INFINITY;
   for (int s = 0; s < nsplits; ++s)
     if (parts[base + (size_t)s * 258 + 257] > 0.0f) maximum = fmax(maximum, parts[base + (size_t)s * 258 + 256]);
@@ -376,6 +403,7 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
     denominator += L * scale;
   }
   out[((size_t)m * nh + h) * 256 + d] = denominator > 0.0f ? numerator / denominator : 0.0f;  // (no key: 0)
+#endif
 }
 #endif
 

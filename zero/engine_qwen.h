@@ -357,7 +357,7 @@
       int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
       if (qlist) {
         const int tiles = std::min(p / 16 + 1, hp.qsa_topk / std::max(1, L.qr) + 2), gs = nkv * nsp;  // (as attn_fa's)
-        ns = std::clamp((attn_plan().dec_sg + gs - 1) / gs, 1, std::max(1, std::min(512, tiles / 2)));  // (2 tiles a split at least)
+        ns = std::clamp((qsa_dec_sg() + gs - 1) / gs, 1, std::max(1, std::min(512, tiles / 2)));  // (2 tiles a split at least)
       }
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
       if (qlist) {
@@ -624,7 +624,7 @@
     if (split && attn_plan().qsl) {
       const int all = (pos0 + T + 15) / 16;
       const int tiles = qlist ? std::min(all, hp.qsa_topk / std::max(1, L.qr) + 2) : all;  // (seen tiles at most: a selected block each, the tail)
-      ns = std::clamp((attn_plan().dec_sg + hgs - 1) / hgs, 1, std::max(1, std::min(512 / T, tiles / 2)));
+      ns = std::clamp((qsa_dec_sg() + hgs - 1) / hgs, 1, std::max(1, std::min(512 / T, tiles / 2)));
     }
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" +
                              (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + (qlist ? " -DFA_QLIST" : "") +
@@ -643,7 +643,7 @@
     launch_flops(attn_f_bytes(nkv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0));
     run("attention", k, 3, gws, lws);
     if (split) {
-      cl_kernel combine = kernel("ops", defs, "qsa_fa_combine");
+      cl_kernel combine = kernel("ops", defs + (attn_plan().qsl ? " -DFA_COMB_LDS" : ""), "qsa_fa_combine");  // (step 2)
       set_args(combine, 0, fa_part_, nh, ns, o_);
       size_t global[3] = {256, (size_t)nh, (size_t)T}, local[3] = {256, 1, 1};
       run("attn_combine", combine, 3, global, local);

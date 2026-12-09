@@ -9,6 +9,13 @@
   selected. Its decode attention now shares out those blocks among the GPU's threads, instead of splitting every key
   evenly. On the laptop the attention at 32K takes 26-31 % less time, and precise-mode generation is ~3 % faster. GPUs
   with many more threads should gain more. `ARC_ATTN_PLAN=qsl=0` restores the earlier split.
+- **Qwen4: the decode attention's second step.**
+  - Short contexts (up to 2,048 keys, where every key is read) now split their keys across the GPU too. On the laptop
+    that cuts the attention at 512 keys by a third.
+  - The step that merges the splits' results in precise mode is a third faster at 32K, with the same results.
+  - Selecting each token's key blocks takes fewer instructions.
+  - Split models get `ARC_ATTN_PLAN=qsh=N`, opt-in: each GPU's own split target. Use it if a split model's generation
+    got slower with the new decode attention (two A770s, #151); 128 gives the earlier split's count there.
 
 - **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
   H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.

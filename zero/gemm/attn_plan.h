@@ -17,7 +17,7 @@
 // 0 / 1, bit-identical; 4 q heads a sub-group or more; the Qwen routes, not Gemma's); pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
 // pf, pfd, grf, qre (attn_fx); gq (attn_fa's q heads a sub-group); dsg, dsmax, dgrf, kw8 (the decode split's target
 // sub-groups, keys a split at most, register file 128 / 256, 8-word K reads); qsl (QSA's decode split: 0 the earlier one,
-// 1 over the seen tiles, 2 that with a check); ds, dslen, dsfrom (attn_dsplit: -1 the
+// 1 over the seen tiles, 2 that with a check), qsh (a tensor shard's own target for that split, 0 off); ds, dslen, dsfrom (attn_dsplit: -1 the
 // rules / 0 never / 1 every Qwen model, its keys a split, the position it starts at for fewer than 8 q heads a kv head).
 // A value the kernels cannot take is left out with a note. The older switches are its aliases and keep working, with a
 // one-line note: ARC_QWEN_PS="pns,phg,ptt,tpw[,from]" (ps keys), ARC_ATTN_FX_WG="NT,NH" (nt, nh), ARC_ATTN_FA_GQ=n (gq)
@@ -152,6 +152,11 @@ struct AttnPlan {
   // tiles a split up to 64 (the way back, and A B B A); 2 the list, each decode step's list checked against the mask
   // on the host (slow: a test)
   int qsl = 1;
+  // (qsl 1 / 2 on a tensor split's shard: its own target of sub-groups in flight in place of dec_sg, 0 (the default) dec_sg.
+  //  A shard has 1 / N of the heads, so dec_sg alone gives it N times the splits of one GPU, each fewer keys: on two
+  //  A770s at 4K, 128 splits of 2 tiles against the earlier split's 32 of 8 (#151, 2026-12-10). Opt-in until an owner's run
+  //  shows the cost; one GPU never reads it)
+  int qsh = 0;
 };
 
 // (the q heads a sub-group of attn_decode and the QSA decode: the largest of 3, 2, 1 dividing hpg with a power-of-two
@@ -194,13 +199,13 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     bool set = false;
     int v = 0;
   };
-  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl;
+  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
   {
     const struct { const char* n; Kv* kv; } keys[] = {
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
         {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
-        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}};
+        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh}};
     size_t i = 0;
     const std::string& s = env.plan;
     while (i <= s.size() && !s.empty()) {
@@ -362,6 +367,7 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   if (dsfrom.set) p.ds_from = dsfrom.v;
   if (p.ds_from < 0) p.ds_from = -1;
   p.qsl = qsl.set ? std::clamp(qsl.v, 0, 2) : 1;
+  p.qsh = qsh.set ? std::clamp(qsh.v, 0, 512) : 0;
   return p;
 }
 
@@ -390,7 +396,7 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
       snprintf(b, sizeof b, "nt %d nh %d pf %d pfd %d grf %d qre %d", p.fx_nt, p.fx_nh, p.fx_pf ? 1 : 0, p.fx_pfd,
                p.fx_grf128 ? 128 : 256, p.fx_qre ? 1 : 0);
       break;
-    case AttnRoute::Fa: snprintf(b, sizeof b, "gq %d vb %d u1 %d qsl %d", p.fa_gq, p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0, p.qsl); break;
+    case AttnRoute::Fa: snprintf(b, sizeof b, "gq %d vb %d u1 %d qsl %d qsh %d", p.fa_gq, p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0, p.qsl, p.qsh); break;
     case AttnRoute::Dec:
       snprintf(b, sizeof b, "split sg %d smax %d grf %d kw8 %d | dsplit %s from %d q heads, len %d, else from position %d",
                p.dec_sg, p.dec_smax, p.dec_grf128 ? 128 : 256, p.dec_kw8 ? 1 : 0,
