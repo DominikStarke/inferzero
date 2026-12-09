@@ -121,6 +121,53 @@ That property is what every speed change is held to:
   - Also checked: `moe_rg` Q4_K / Q5_K (QT 12 / 13) with and without `XCACHE` and `RG_IMUL` has 0 scratch on dg2-g10
     and bmg-g21 with 26.40. Nothing changed there.
 
+- **2026-12-10, QSA's decode attention, step 2: the dense rows split too, the precise combine once a split, a cheaper
+  list, and the shard target `qsh` (opt-in); KL-checked** (`zero/engine_qwen.h` qsa_float_attention / qsa_attention /
+  qsa_seq, `zero/kernels/ops_attn.cl` qsa_fa_combine -DFA_COMB_LDS, `ops_flashnext.cl` qsa_select -DQSA_LIST and
+  qsa_tq, `zero/gemm/attn_plan.h` qsh):
+  - What changed, under `qsl` 1 (the default; `qsl=0` the way back):
+    - rows up to 2,048 keys (dense: every key read) split over the tiles toward `dsg` sub-groups too;
+    - the split count capped at half the seen tiles (2 tiles a split at least), the seen tiles counted as top-k / QR + 2;
+    - precise mode's combine: each split's max, sum and scale read and computed once, into local memory, not by each
+      of the 256 work-items. Same sums in the same order;
+    - `qsa_select`'s list built from each word's tile mask (1,944 instructions on mtl-h against step 1's 2,009);
+    - the tail's copy and the indexer's queries in one kernel, `qsa_tq`;
+    - `qsh=N` (opt-in, 0 the default): a tensor shard's own target in place of `dsg`. One GPU never reads it.
+  - Laptop (Core Ultra 5 125H), Qwen4 35B-A3B UD-IQ4_XS, A B B A of `qsl` 0 / 1 / 1 / 0, the kernels' ms over the run:
+
+    | | tok/s | attention | combine | select |
+    |---|---|---|---|---|
+    | precise 512 keys, tg128 | 17.29 / 17.68 / 17.66 / 17.65 | 169 -> 110 | – | – |
+    | precise 4K, tg64 | 16.39 / 16.62 / 16.63 / 16.55 | 251 -> 217 | 36 / 36 | 50 / 50 |
+    | precise 32K, tg64 | 14.78 / 15.35 / 15.38 / 14.88 | 536 -> 397 | 37 / 37 | 71 -> 72 |
+    | fast 512 keys, tg128 | 18.59 / 19.34 / 19.39 / 19.42 | 66 / 66 | 9 / 9 | – |
+    | fast 4K, tg64 | 18.42 / 17.20 / 18.53 / 18.47 | 73 -> 58 | 28 -> 18 | 49 -> 54 |
+    | fast 32K, tg64 | 17.43 / 17.70 / 17.88 / 17.55 | 152 -> 105 | 34 -> 18 | 70 -> 75 |
+
+    (fast 4K's 17.20: one slow run, its kernels the same as the next run's; fast 512 has no dense split, the first
+    run cold.) The precise combine, a build without `FA_COMB_LDS` against one with it, 32K tg64, A B B A: 14.79 /
+    15.30 / 14.99 / 15.25 tok/s, combine 81.0 (cold) / 25.8 / 25.8 / 39.1 ms: -34 % against the warm run.
+  - The B60 (Andr010, step 1 at 32K precise: select 74, combine 62, attention 48 ms) is the card this was for: its
+    numbers to come from a run of this build.
+  - Accuracy:
+    - bit for bit with `qsl=0` in both modes (topk 64 hashes = main), the 4B and 27B = main, `FA_COMB_LDS` = the
+      combine before it (c1fca41406a576b7);
+    - against f32, 480 positions, `qsl=2` (the list checked every step, 0 rows differ): precise KL 0.01057, max 0.747
+      (pos 327, margin 0.71), 99.1 % the same top token without near-ties; fast 0.0343, max 0.991 (pos 229), 94.6 %;
+    - against `qsl=0`, 128 decoded: precise 512 0.00007 / max 0.0089, 4K 0.00007 / 0.0054, 32K 0.00088 / 0.0193,
+      100 % without near-ties; fast 4K 0.0064 / 0.073, 32K 0.0050 / 0.087. The 32K max comes from the text: step 1's
+      build (main) on the same text gives the same numbers (0.00088 / 0.01931, 121 / 121).
+    - `qsh`: on one GPU not read (precise topk 64, `qsh=128` = c1fca41406a576b7). On a 2-GPU tensor split
+      (`ARC_TP_SIM=1`, precise, a 4,096-token prompt, 64 tokens generated, logit dumps compared row by row up to the
+      first different top token), against `qsl=0`: `qsl=1` KL mean 0.00023 / max 0.0072, the top tokens first apart at
+      row 55 of 65; `qsh=128` 0.00000 / 0.00018, the same top token at all 65 rows (by the formula, the earlier split's
+      32 splits of 8 tiles); `qsh=256` as `qsl=1` to 5 decimals. Four different hashes. Speed under `ARC_TP_SIM` says
+      nothing (one GPU runs both shards).
+    - Launch budget: 6 models, 0 over.
+  - Spills (ocloc 26.40), 0 scratch messages: `qsa_select`'s list and `qsa_tq` on mtl-h / arl-h / dg2-g10 / bmg-g21;
+    both combines on mtl-h / dg2-g10 / bmg-g21 / ptl-h.
+  - Memory: none added (the combine's 4 KB of local memory a work-group).
+
 - **2026-12-09, the B-series' verification GEMV `gemv_mt` at 256 registers from rows x tokens 15 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_grf256_from, `strategies/gemv.h` plan_gemv_mt):
   - catduckgnaf's Pro B50 (#154, the kit's MTP set, the 27B IQ3_S, .09) printed `gemv_mt -DQT=10 -DGROWS=5` at TB

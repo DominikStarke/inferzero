@@ -418,6 +418,14 @@ int main() {
     }
     check(def == 1 && got[0] == 0 && got[1] == 1 && got[2] == 2,
           std::string("QSA's decode split, ") + hw.what + ": default " + std::to_string(def));
+    // (a tensor shard's own target, 2026-12-10: off by default, qsh=N taken within 0..512)
+    Sw a, b, c;
+    a.plan = "qsh=128", b.plan = "qsh=9999", c.plan = "qsh=-3";
+    const int q0 = gemm::plan_attention(in, env_of(Sw{})).qsh, qa = gemm::plan_attention(in, env_of(a)).qsh,
+              qb = gemm::plan_attention(in, env_of(b)).qsh, qc = gemm::plan_attention(in, env_of(c)).qsh;
+    check(q0 == 0 && qa == 128 && qb == 512 && qc == 0, std::string("QSA's shard target qsh, ") + hw.what + ": " +
+                                                         std::to_string(q0) + " / " + std::to_string(qa) + " / " +
+                                                         std::to_string(qb) + " / " + std::to_string(qc));
   }
   // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (Alchemist: 2; the B-series' Linux gq 8
   // spilled), off below; u1=0 / 1 by hand on any GPU

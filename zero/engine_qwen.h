@@ -249,16 +249,26 @@
       size_t g1 = (size_t)16 * (b1 - b0), l1 = 16;
       run("qsa", k, 1, &g1, &l1);
     }
-    {
+    static const bool qsa_always = getenv("ARC_QSA_ALWAYS") != nullptr;  // (read once: every QSA layer)
+    const bool dense = b1 <= ntop && !qsa_always;  // every row sees at most ntop blocks
+    // (sparse, without the 27B's QSA_PRE: the tail and the indexer queries in one launch, qsa_tq, the same values; the
+    //  plan's qsl=0 keeps the two launches. Step 2 of the decode attention, 2026-12-09)
+    const bool tq = !dense && !L.ix_kp && attn_plan().qsl;
+    if (!tq) {
       cl_kernel k = kernel("ops", defs, "qsa_tail");
       int tt = T;
       set_args(k, 0, ixo, ld, p0, tt, L.qtail, kp, eps, rs, rp, ur);
       size_t g1 = D, l1 = D;
       run("qsa", k, 1, &g1, &l1);
     }
-    static const bool qsa_always = getenv("ARC_QSA_ALWAYS") != nullptr;  // (read once: every QSA layer)
-    if (b1 <= ntop && !qsa_always) return false;  // every row sees at most ntop blocks: dense
-    {
+    if (dense) return false;
+    if (tq) {
+      cl_kernel k = kernel("ops", defs, "qsa_tq");
+      int tt = T;
+      set_args(k, 0, ixo, ld, p0, L.ix_qn, eps, ts, nr, qsa_qx_, rs, rp, ur, sect, tt, L.qtail);
+      size_t gws[2] = {(size_t)16 * (H + 1), (size_t)T}, lws[2] = {16, 1};
+      run("qsa", k, 2, gws, lws);
+    } else {
       cl_kernel k = kernel("ops", defs, "qsa_q");
       set_args(k, 0, ixo, ld, p0, L.ix_qn, eps, ts, nr, qsa_qx_, rs, rp, ur, sect);
       size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {16, 1};
@@ -288,7 +298,7 @@
       }
       {
         // (up to 8 rows: the seen tiles' list too, for the decode split, where its words a thread fit, QSA_LW)
-        qsa_listed_ = T <= 8 && qsa_tl_ && attn_plan().qsl && (qmw + 255) / 256 <= 8;
+        qsa_listed_ = T <= 8 && qsa_tl_ && attn_plan().qsl && (qmw + 255) / 256 <= 8 && QR <= 16 && 16 % QR == 0;
         cl_kernel k = kernel("ops", defs + (qsa_listed_ ? " -DQSA_LIST" : ""), "qsa_select");
         set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
         if (qsa_listed_) {
@@ -346,8 +356,8 @@
       while (S > 32 && (p / S + 1) * nkv * nsp < 512) S /= 2;
       int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
       if (qlist) {
-        const int tiles = std::min(p / 16 + 1, hp.qsa_topk + 16), gs = nkv * nsp;
-        ns = std::clamp((attn_plan().dec_sg + gs - 1) / gs, 1, std::min(512, tiles));
+        const int tiles = std::min(p / 16 + 1, hp.qsa_topk / std::max(1, L.qr) + 2), gs = nkv * nsp;  // (as attn_fa's)
+        ns = std::clamp((qsa_dec_sg() + gs - 1) / gs, 1, std::max(1, std::min(512, tiles / 2)));  // (2 tiles a split at least)
       }
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
       if (qlist) {
@@ -605,12 +615,16 @@
     // (the plan's qsl: the split over the row's seen tiles where qsa_select listed them (sparse rows), toward dec_sg
     //  sub-groups, at most fa_part_'s 512 splits a row over the 8 rows' room (8 x 64); else the earlier split, equal
     //  shares of every tile, 8 tiles a split up to 64)
+    //  Step 2 (2026-12-09): the dense rows too (QSA dense below 2,048 keys, or off): every tile, toward the same
+    //  target; and at least 2 tiles a split, as the combine's cost grows with the splits (precise 4K: 22 -> 37 ms / 64
+    //  tokens on the 125H at one tile a split)
     const bool qlist = split && sparse && qsa_listed_;
     const int gq = fa_gq(), hgs = hp.n_head / gq;
     int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
-    if (qlist) {
-      const int tiles = std::min((pos0 + T + 15) / 16, hp.qsa_topk + 16);  // (seen tiles at most: a key each, the tail)
-      ns = std::clamp((attn_plan().dec_sg + hgs - 1) / hgs, 1, std::min(512 / T, tiles));
+    if (split && attn_plan().qsl) {
+      const int all = (pos0 + T + 15) / 16;
+      const int tiles = qlist ? std::min(all, hp.qsa_topk / std::max(1, L.qr) + 2) : all;  // (seen tiles at most: a selected block each, the tail)
+      ns = std::clamp((qsa_dec_sg() + hgs - 1) / hgs, 1, std::max(1, std::min(512 / T, tiles / 2)));
     }
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" +
                              (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + (qlist ? " -DFA_QLIST" : "") +
@@ -629,7 +643,7 @@
     launch_flops(attn_f_bytes(nkv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0));
     run("attention", k, 3, gws, lws);
     if (split) {
-      cl_kernel combine = kernel("ops", defs, "qsa_fa_combine");
+      cl_kernel combine = kernel("ops", defs + (attn_plan().qsl ? " -DFA_COMB_LDS" : ""), "qsa_fa_combine");  // (step 2)
       set_args(combine, 0, fa_part_, nh, ns, o_);
       size_t global[3] = {256, (size_t)nh, (size_t)T}, local[3] = {256, 1, 1};
       run("attn_combine", combine, 3, global, local);

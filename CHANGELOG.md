@@ -47,6 +47,14 @@
   the MoE expert tiles for models without experts, which never use them. On a B580 one of those tiles spilled
   registers at every start. A MoE model loaded after a dense one in the same server still runs its own check.
 
+- **Qwen4: the decode attention's second step.**
+  - Short contexts (up to 2,048 keys, where every key is read) now split their keys across the GPU too. On the laptop
+    that cuts the attention at 512 keys by a third.
+  - The step that merges the splits' results in precise mode is a third faster at 32K, with the same results.
+  - Selecting each token's key blocks takes fewer instructions.
+  - Split models get `ARC_ATTN_PLAN=qsh=N`, opt-in: each GPU's own split target. Use it if a split model's generation
+    got slower with the new decode attention (two A770s, #151); 128 gives the earlier split's count there.
+
 - **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
   H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.
 - **Faster prompts for IQ3-class weights on Xe-LPG, the 140T and Alchemist without `--act` int8 rows.** Their DP4a GEMM

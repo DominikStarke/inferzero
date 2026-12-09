@@ -389,6 +389,8 @@
   std::string fa_vb_def() const { return attn_plan().fa_vb ? " -DFA_VB" : ""; }
   // (its loops one row at a time, the plan's u1: -DFA_U1, every build)
   std::string fa_u1_def() const { return attn_plan().fa_u1 ? " -DFA_U1" : ""; }
+  // (QSA's list split, both modes: its target of sub-groups in flight; a tensor shard's own with the plan's qsh)
+  int qsa_dec_sg() const { return opt.tp_size > 1 && attn_plan().qsh > 0 ? attn_plan().qsh : attn_plan().dec_sg; }
   // the largest number of q heads <= cap that divides hpg: a sub-group of the attention kernels holds GQ consecutive
   // q heads and reads the kv head of the first (hpg 5 with GQ 4 gave heads 5-7 kv head 0)
   static int gq_div(int hpg, int cap) {
