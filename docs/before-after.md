@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
+  - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
+  - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`
+    the way back. The same commands in the same order: the same results.
+  - Measured by an owner, a 140T on Linux (xe driver, 26.05; #127), Qwen4 35B-A3B UD-Q4_K_XL, `--bench-pp 512 --n 64
+    --prof-gen` on 2026.12.09.02, A B B A (0 / 64 / 64 / 0): tg64 14.13 / 21.17 / 21.18 / 14.67 tok/s (+48 %), the GPU
+    idle 14.5 of 70.8 and 12.7 of 68.2 ms a token at 0, none at 64; pp512 409.0 / 438.8 / 437.7 / 410.3 (+7 %). 16:
+    20.24, 128: 21.46 tok/s. Windows not measured.
+  - Not taken for Xe-LPG: the laptop's 125H (Windows), Qwen4 35B-A3B UD-IQ4_XS, the same command, A B B A (0 / 64 /
+    64 / 0): tg64 16.99 / 16.15 / 16.30 / 17.37 tok/s (-5.5 %), pp512 208.3 / 197.2 / 205.4 / 207.3; its GPU idles
+    under 0.1 ms a token unbatched, 2.4-2.8 ms batched. Logits of the golden prompt + 64 tokens the same at 0 and 64
+    (38C37B74F1D5CB37).
+
 - **2026-12-09, the register file of the forms that spill at 128: the XMX prompt GEMM's fits-128 table and the
   8-lane two-row GEMVs, bit for bit** (`zero/gemm/layer.h` xmx_fits128, `zero/engine_setup.h` gemm_kernel,
   `zero/gemm/strategies/expert.h` moe_gemm_grf and plan_experts, `zero/gemm/strategies/gemv.h`):

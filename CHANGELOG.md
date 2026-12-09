@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Arc 140T / 130T (Arrow Lake H): generation ~48 % faster.** The engine now hands the GPU its kernels in recorded
+  lists of up to 64 by default (`ARC_BATCH=64`), as on Alchemist cards. Kernels sent one at a time left this iGPU
+  idle 13-15 ms of each ~70 ms token. An owner's 140T on Linux with Qwen4 35B-A3B: generation 14.1 -> 21.2 tok/s, a
+  512-token prompt +7 %. The same kernels run in the same order, so the answers are the same bit for bit. Measured on
+  Linux; Windows gets the same default. `ARC_BATCH=0` turns it off.
+
 - **B-series and other 16-lane cards: the prompt GEMMs that spilled now don't.** The XMX prompt GEMM is built with
   128 registers a thread on these cards. For four weight layouts, and for two expert tiles, that was too few: they
   spilled 768-4,288 bytes a thread on a Pro B60, a B580 and a B50. Those forms now build with 256, and every other
