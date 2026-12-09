@@ -608,8 +608,17 @@
     //  103, 102 -DACT32 and 103 -DACT32 spilled with it, ocloc 26.40 bmg-g21 / bmg-g31 / lnl-m 29-73 scratch messages
     //  (MaineTim's B60, #121: 1,024 / 1,920 / 2,176 bytes a thread), and 0 without it; 2026-12-08)
     const bool tp_keep = (qtype == 102 || qtype == 103) && gemm_defaults().w8min_tp_keep && !grf.empty();
+    // (101 without -DACT32 on DP4a at 16 tokens, on the GPUs with 32-byte registers (8-lane sub-groups: Xe-LPG, the 140T,
+    //  Alchemist): 8 tokens a step instead of gemm.cl's 16. At TP 16 it spills 15 scratch messages at 256 registers,
+    //  ocloc 26.40 mtl-h / arl-h / dg2-g10 (a 140T's driver 26.44: 288 bytes a thread, tof06, #127), at TP 8 none, with
+    //  the same instructions (1,793 / 1,792). Each token's sums keep their terms and order: bit for bit. The laptop's
+    //  driver (32.0.101.9175) does not spill it at 16, and TP 8 is faster there too: the 27B --act256 (101 without
+    //  -DACT32) pp4096 A B B A (TP 16 / 8 / 8 / 16) 111.5 / 137.6 / 127.0 / 109.4 tok/s, gate + up + down 23.7 / 17.8 /
+    //  19.8 / 23.9 s. 2026-12-09)
+    const bool tp8 = cl_.sg8 && qtype == 101 && !act32 && tmv == 16 && !(xmx < 0 ? xmx_ : xmx != 0);
     return kernel("gemm", grf + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
+                              (tp8 ? " -DTP=8" : "") +
                               (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +
                               ((xmx < 0 ? xmx_ : xmx != 0) ? xmx_defs() + xe2_x2d() + xe2_wpf() : std::string()),
                   "gemm");
