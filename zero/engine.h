@@ -1044,6 +1044,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     last_drafts_.clear();  // (a verification pass never settled, a batch that threw: nothing left of them)
     vrows_ = dfl_used_ = spec_ = false;
     batch_.clear();
+    ckpts_.clear();  // (the prompt checkpoints: their KV cache rows are gone)
     dfl_cap_lo_ = dfl_cap_base_ = dfl_cap_end_ = 0;
     nc_lo_ = nc_hi_ = -1;
     if (hlast_) fill(hlast_, mtp_hw() * 4);

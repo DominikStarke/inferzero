@@ -932,6 +932,15 @@ class Server {
   }
 
   static constexpr int kSnaps = 3;  // recurrent-state snapshot slots (see prepare_prefix)
+  // the prompt checkpoints' host RAM, all slots together (server_chat.h; ARC_PROMPT_CKPT_GB, default 1, 0: none)
+  static size_t ckpt_budget() {
+    static const size_t b = [] {
+      const char* e = getenv("ARC_PROMPT_CKPT_GB");
+      const double g = e ? std::clamp(atof(e), 0.0, 1024.0) : 1.0;
+      return (size_t)(g * 1073741824.0);
+    }();
+    return b;
+  }
   // Brings the engine to the state after `P[0..start)` reusing cached work; returns start.
   size_t prepare_prefix(const std::vector<int>& P) {
     if (P.empty()) return 0;  // (chat() refuses empty prompts; P.size() - 1 below would wrap)
@@ -975,8 +984,15 @@ class Server {
     const int hpos = eng_.host_snapshot_pos();
     if (hpos > (int)L) eng_.drop_host_snapshot();  // the request diverges inside the system prompt
     if (hpos >= 0 && hpos <= (int)L && hpos > bp) { best = kSnaps; bp = hpos; }
+    // (the prompt checkpoints, server_chat.h: the last one at or before L, as best kSnaps + 1)
+    eng_.ckpt_drop_after((int)L);
+    const int nc = eng_.ckpt_count();
+    if (nc > 0 && eng_.ckpt_pos(nc - 1) > bp) { best = kSnaps + 1; bp = eng_.ckpt_pos(nc - 1); }
     // (a restore the engine refuses: the conversation from the start, not the new tokens on the old position)
-    if (best >= 0 && (best == kSnaps ? eng_.restore_host() : eng_.restore(best))) {
+    if (best >= 0 && (best > kSnaps    ? eng_.ckpt_restore(nc - 1)
+                      : best == kSnaps ? eng_.restore_host()
+                                       : eng_.restore(best))) {
+      eng_.ckpt_drop_after(bp);
       for (int s = 0; s < kSnaps; ++s) if (eng_.snapshot_pos(s) > bp) eng_.drop_snapshot(s);
       cached_.resize(bp);
       return bp;

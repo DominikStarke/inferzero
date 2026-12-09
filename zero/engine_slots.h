@@ -271,6 +271,56 @@
     return true;
   }
 
+  // Prompt checkpoints (#147, 2026-12-09): host snapshots taken inside a long prompt, at its chunk boundaries, so a
+  // later request of a DeltaNet hybrid that shares the prompt's start resumes at the last one before it diverges,
+  // not at the system prompt's end. Each is a host snapshot (the recurrent states, the MTP row: snapshot_host), kept
+  // by the bound slot in position order; the server chooses where and how many (tools/server_chat.h). The KV cache
+  // rows before a checkpoint stay where they are: it is valid while the tokens before it are the cache's.
+  // (the mirrored call runs on every shard; snapshot_host inside it is nested, so each shard fills its own)
+  void ckpt_take() {
+    TP_MIRROR(ckpt_take(), TpMirror::kNone, 0);
+    HostSnap keep = std::move(hsnap_);
+    snapshot_host();
+    const int p = hsnap_.pos;
+    if (p >= 0) {
+      while (!ckpts_.empty() && ckpts_.back().pos >= p) ckpts_.pop_back();
+      ckpts_.push_back(std::move(hsnap_));
+    }
+    hsnap_ = std::move(keep);
+  }
+  int ckpt_count() const { return (int)ckpts_.size(); }
+  int ckpt_pos(int i) const { return ckpts_[i].pos; }
+  template <class HS>  // (HostSnap: declared further down, zero/engine_sessions.h)
+  static size_t host_snap_bytes(const HS& s) {
+    size_t n = s.h.size();
+    for (const auto& v : s.S) n += v.size();
+    for (const auto& v : s.ds) n += v.size();
+    for (const auto& v : s.ring) n += v.size();
+    return n;
+  }
+  size_t ckpt_bytes() const {
+    size_t n = 0;
+    for (const auto& c : ckpts_) n += host_snap_bytes(c);
+    return n;
+  }
+  void ckpt_drop(int i) {
+    TP_MIRROR(ckpt_drop(i), TpMirror::kNone, 0);
+    if (i >= 0 && i < (int)ckpts_.size()) ckpts_.erase(ckpts_.begin() + i);
+  }
+  // every checkpoint past position p
+  void ckpt_drop_after(int p) {
+    TP_MIRROR(ckpt_drop_after(p), TpMirror::kNone, 0);
+    while (!ckpts_.empty() && ckpts_.back().pos > p) ckpts_.pop_back();
+  }
+  bool ckpt_restore(int i) {
+    TP_MIRROR(ckpt_restore(i), TpMirror::kNone, 0);
+    if (i < 0 || i >= (int)ckpts_.size()) return false;
+    std::swap(hsnap_, ckpts_[i]);
+    const bool ok = restore_host();
+    std::swap(hsnap_, ckpts_[i]);
+    return ok;
+  }
+
   // ---------------------------------------------------------------- conversation slots (server --slots)
   // Several conversations held at once, one step at a time: each slot has its own KV caches, DeltaNet and conv
   // states (with Flash Next's PLE history and QSA tails inside), QSA pooled keys, the MTP block's KV cache and
@@ -629,6 +679,7 @@
     h.ple_prev[1] = ple_prev_[1];
     h.snaps = std::move(snaps_);
     h.hsnap = std::move(hsnap_);
+    h.ckpts = std::move(ckpts_);
     h.dfl_ema = dfl_ema_;
     h.dfl_wait = dfl_wait_;
     h.dfl_gap = dfl_gap_;
@@ -652,6 +703,7 @@
     ple_prev_[1] = g.ple_prev[1];
     snaps_ = std::move(g.snaps);
     hsnap_ = std::move(g.hsnap);
+    ckpts_ = std::move(g.ckpts);
     dfl_ema_ = g.dfl_ema;
     dfl_wait_ = g.dfl_wait;
     dfl_gap_ = g.dfl_gap;

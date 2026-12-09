@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Long prompts resume near where they change, on DeltaNet models (#147).** Qwen4 and the other models with DeltaNet
+  layers can resume a cached prompt only where their recurrent states were kept. That was the system prompt's end and
+  the turn starts, so a request that shared a long start with the last one past the system prompt processed all of it
+  again. Examples: a classifier whose conversation changes at its end, or an agent's user message that grows. The
+  server now also keeps those states in host RAM at the chunk boundaries of a long prompt, and such a request resumes
+  at the last one before it diverges. Qwen4 35B on the laptop, a 10K-token system prompt and a user message growing by
+  ~900 tokens a request: the sixth request answered after 9.0 s instead of 31.8 s. The answers are the same token for
+  token, log-probs included. Up to `ARC_PROMPT_CKPT_GB` of RAM (default 1, all slots together; 0 turns them off);
+  73 MiB a checkpoint for the 35B. The request's log line says how many it holds.
+
 - **MoE models from the SSD: long prompts keep the RAM tier's experts (#123).** With the GPU's expert cache and the
   RAM tier together short of every expert, a full tier evicted the expert demoted longest ago for each new one. A
   prompt chunk sweeps the layers in order and touches nearly every expert, so that evicted exactly what the next chunk

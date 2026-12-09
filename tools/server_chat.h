@@ -557,6 +557,41 @@
       if (ok && !rings_) eng_.snapshot_host();  // (ring models resume anywhere in their cache: rewind())
       if (ok) save_prefix(P, sys_cut, folder);
     }
+    // prompt checkpoints (#147): a DeltaNet hybrid resumes only where its recurrent states were kept, so a request
+    // that shares a long start with an earlier one past the system prompt (a classifier's conversation that changes
+    // at its end; an agent's growing user message) took the whole tail again. Host snapshots at the chunk boundaries
+    // after the system prompt, up to the next stage's cut, let it resume at the last one before it diverges
+    // (prepare_prefix). Under ARC_PROMPT_CKPT_GB of host RAM (default 1, split among the slots; 0: none): when the
+    // next would pass it, the one whose neighbours are closest goes, so they thin out evenly over a long prompt.
+    // The boundaries are the chunks' own (sys_cut + k * step, step a multiple of max_chunk): the prompt is processed
+    // in the same pieces as without them. Not with media (the token path only) or just-in-time weights (each piece
+    // would read every matrix again)
+    if (ok && !client_gone() && !rings_ && spans.empty() && eng_.w8_resident && ckpt_budget() > 0) {
+      size_t lim = P.size();
+      if (turn_cut > done && turn_cut < gen_cut) lim = turn_cut;
+      else if (gen_cut > done && gen_cut < P.size()) lim = gen_cut;
+      const size_t mc = (size_t)std::max(1, eng_.max_chunk);
+      const size_t step = (std::max<size_t>(mc, 2048) + mc - 1) / mc * mc;
+      const size_t base = std::min(sys_cut, done);
+      const size_t budget = ckpt_budget() / std::max<size_t>(1, slots_.size());
+      for (size_t c = base + step; ok && c < lim && !client_gone(); c += step) {
+        if (c <= done) continue;
+        ok = feed(c);
+        if (!ok || done != c) break;
+        eng_.ckpt_take();
+        while (eng_.ckpt_count() > 1 && eng_.ckpt_bytes() > budget) {
+          int drop = 0;  // (the last one stays: the deepest)
+          size_t gap = SIZE_MAX;
+          for (int i = 0; i + 1 < eng_.ckpt_count(); ++i) {
+            const size_t lo = i > 0 ? (size_t)eng_.ckpt_pos(i - 1) : base;
+            const size_t g = (size_t)eng_.ckpt_pos(i + 1) - lo;
+            if (g < gap) { gap = g; drop = i; }
+          }
+          eng_.ckpt_drop(drop);
+        }
+        if (eng_.ckpt_bytes() > budget) eng_.ckpt_drop(0);  // (one alone over the budget)
+      }
+    }
     if (ok && !client_gone() && turn_cut > done && turn_cut < gen_cut) {
       ok = feed(turn_cut);
       if (ok) eng_.snapshot(2);
@@ -570,6 +605,9 @@
     if (ok && done == P.size()) eng_.snapshot(1);
     eng_.cancel = nullptr;  // (generation: see Engine::cancel)
     last_gen_cut_ = (int)gen_cut;
+    // (the prompt checkpoints this slot holds, for the request's log line: read now, while the slot is bound)
+    const int ckpt_n = eng_.ckpt_count();
+    const double ckpt_mib = eng_.ckpt_bytes() / 1048576.0;
     const double prompt_ms = ms_since(t_prompt);
     if (!ok || client_gone()) {
       zlog::eprintf("[%s] cancelled by the client after %.1f s: prompt %zu tok (cached %zu), processed up to %zu\n",
@@ -1099,6 +1137,7 @@
               dr_drafts[1], dr_steps[0], dr_acc[0], dr_drafts[0]);
     if (n_tool_fixed) zlog::eprintf(" | tool call: %d of %d tokens corrected", n_tool_fixed, n_tool_tok);
     if (n_batched) zlog::eprintf(" | %d steps batched with other slots", n_batched);
+    if (ckpt_n > 0) zlog::eprintf(" | %d prompt checkpoints (%.0f MiB)", ckpt_n, ckpt_mib);
     const double ttft_s = std::chrono::duration<double>(t_gen - t_req).count();
     zlog::eprintf(" | first token %.2f s | context %zu of %d | slot %d\n", ttft_s, P.size() + gen.size(), eng_.ctx, my_slot);
     try {  // (/metrics, tools/server_metrics.h; never a reason the answer fails)

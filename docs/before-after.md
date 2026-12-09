@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, prompt checkpoints for DeltaNet models** (#147; `tools/server_chat.h`, `prepare_prefix`,
+  `zero/engine_slots.h` `ckpt_*`, `ARC_PROMPT_CKPT_GB`):
+  - Before: a DeltaNet hybrid resumed a cached prompt at the system prompt's end or a turn start only. A request
+    that changed past the system prompt processed everything after it again.
+  - After: host snapshots at the chunk boundaries after the system prompt (every `max(--chunk, 2048)` tokens, at the
+    chunks' own splits), up to the next turn's cut, under 1 GiB of host RAM by default (all slots together; thinned
+    evenly past it). `prepare_prefix` resumes at the last one before the request diverges.
+  - The laptop, serverz, Qwen4 35B-A3B UD-IQ4_XS (precise mode), `--chunk 2048 --ctx 32768 --no-prefix-cache`. A 10K-token system
+    prompt (330 rules), then a user message growing by ~900 tokens a request (a coding agent's steps to classify), 8
+    tokens at temperature 0. The first answer's time in seconds, and the cached tokens:
+
+    | request | 1 | 2 | 3 | 4 | 5 | 6 |
+    |---|---|---|---|---|---|---|
+    | prompt tokens | 11,388 | 12,271 | 13,176 | 14,086 | 14,996 | 15,906 |
+    | before (`ARC_PROMPT_CKPT_GB=0`) | 61.3 | 10.8 (10,480) | 16.2 (10,480) | 20.6 (10,480) | 26.1 (10,480) | 31.2 (10,480) |
+    | after | 60.9 | 10.8 (10,480) | 16.0 (10,480) | 8.6 (12,528) | 14.1 (12,528) | 8.4 (14,576) |
+
+    The answers: the same top token at all 48 positions, and the top-10 log-probs the same at every one (KL 0),
+    with checkpoints and without. The same with 2 slots and 0.15 GiB (one 73 MiB checkpoint a slot, the deepest).
+    Taking them: no cost seen (request 1, 60.9 against 61.3 s). Host RAM: 73 MiB a checkpoint for the 35B. A 1 GiB
+    budget holds 14, which covers ~28K tokens at 2,048 apart. Longer prompts thin them evenly.
+
 - **2026-12-09, CPU experts for K-quants** (#146; `zero/cpu/cpu_experts.h` `dot_kq`, `zero/cpu/engine_xcpu.h`
   `xcpu_q2`):
   - Before: `ARC_XCPU` had no kernels for Q2_K-Q6_K experts. On Q3_K_M / Q4_K_M MoE files the CPU took none of the

@@ -62,7 +62,9 @@ bool xcpu_on() const {
 // Qwen4's precise mode: both passes by default (2026-12-09, #146: its layers reached the CPU only with the K-quant
 // kernels). The laptop, Qwen4 35B UD-IQ4_XS, a 22 % cache, every miss on the CPU (ARC_XCPU_GGUF), --kl-decode over 480
 // positions: one pass KL 0.01099 / 0.01377 (prose / code), the top token 96.8 / 96.5 %, under the 98 % bar; two passes
-// 0.00377 (prose), 99.1 %; the GPU's experts 0.00126 / 0.00124. ARC_XCPU_Q2=0 / 1 decides for every model
+// 0.00377 (prose), 99.1 %; the GPU's experts 0.00126 / 0.00124. ARC_XCPU_Q2=0 / 1 decides for every model.
+// (read only in two-pass mode: both callers test q2f first, engine_moe.h, so fast mode's CPU experts run one pass
+//  whatever this says)
 bool xcpu_q2() const {
   static const int e = getenv("ARC_XCPU_Q2") ? (atoi(getenv("ARC_XCPU_Q2")) != 0 ? 1 : 0) : -1;
   return e >= 0 ? e == 1 : hp.qwen4;
