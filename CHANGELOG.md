@@ -18,6 +18,14 @@
   now runs its loops one row at a time, the form the B-series takes above 6, with the same results bit for bit.
   Above 4 q heads it spills either way, so Alchemist now takes at most 4 (a larger value is lowered, with a note).
   Alchemist's default, 2 q heads, doesn't change.
+- **Copy drafting on the tensor split (`serverz --gpus N --mtp --copy-draft`).** The drafts come from the context, so
+  the split only verifies them. Three Pro B50s: the 27B's code edit +14.5 %, Ornith 35B-A3B and summaries unchanged,
+  the text the same as without it. (#140, catduckgnaf)
+- **`ARC_TP_WEIGHTS=a,b,...`: the tensor split's shares by weight**, for GPUs with different memory or speed. Unset,
+  the shares are as before, bit for bit. `runz --gpus N` also prints each GPU's weight bytes per block type. (#139,
+  #137, catduckgnaf)
+- **`runz --gpus N` builds the generation kernels before the timed runs.** The first run after a build had reported
+  a fraction of the real speed (three B50s: 4.1 against 29.8 tok/s, the same median step). (#155, catduckgnaf)
 
 - **Qwen4 and Flash Next over several GPUs by layers (`--split layer`).** They ran only with the tensor split before. On
   two A770s, one in a PCIe 3.0 x4 slot, generation went 16.9 -> 42.0 tok/s against the tensor split, whose sums per

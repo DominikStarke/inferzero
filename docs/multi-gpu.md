@@ -34,6 +34,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_OVERLAP=1`, `ARC_TP_LM=1` | off | the prompt sums beside the next chunk's work; `LM`: a dense split model with resident weights runs its prompts layer by layer without the overlap (to measure the two apart) |
 | `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
 | `ARC_TP_ATT_KVSPLIT=1` | off | a MoE model's attention divided by kv-head over the first GPUs when there are more GPUs than kv-heads (the 35B over 3); the others skip it ("Mixture of experts"). The launchers' switch "Attention by kv-head (3+ GPUs)" (`-Opt kv_split`, `--opt kv_split`) |
+| `ARC_TP_WEIGHTS=a,b,...` | even shares | the tensor split's shares by weight, one positive number per GPU in rank order (`1.1,1.1,0.8`): each GPU's DeltaNet heads, FFN columns, experts and vocabulary rows in that proportion, for cards with different memory or speed. A wrong count or value stops the load with an error. `runz --gpus N` prints each GPU's weight bytes per block (2026-12-10, #139 / #137 by catduckgnaf) |
 | `ARC_TP_RG_GU=0` | on | a split MoE model's expert gate / up on `moe_rg`; `0`: per tile |
 | `ARC_TP_TIMEOUT=s` | 120 (5 to 3,600) | the failsafe's limit for a sum, counted again from each expert read from the SSD ("When a GPU hangs") |
 | `ARC_XRAM_GB=N` / `0` | up to 32 GiB per GPU, 128 GiB in all | experts kept in RAM ("Experts in RAM") |
@@ -261,7 +262,10 @@ The limits:
 - N at most half the k-heads, at most the kv-heads, at most the FFN width / 256;
 - 2 to 4 GPUs for the 27B and 4B.
 
-MTP / DFlash2 drafting and the NPU are off in a split model. Slots (batched decoding) work since 2026-11-02 (see
+MTP / DFlash2 drafting and the NPU are off in a split model. Copy drafting (`serverz --mtp --copy-draft`) works on
+the tensor split since 2026-12-10 (#140 by catduckgnaf): the drafts come from the context, so no drafter runs, and
+the split only verifies them. Three Pro B50s, a fresh server per run, A B B A: the 27B's code edit 29.5 -> 33.8
+tok/s (+14.5 %), Ornith 35B-A3B and the summaries unchanged, the text the same with and without it. Slots (batched decoding) work since 2026-11-02 (see
 below).
 
 ### The sums in pieces (`ARC_TP_PIPE`, 2026-11-12, on by default since the same evening; `=0` off)
