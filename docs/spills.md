@@ -124,8 +124,8 @@ lines, 50 kernel and GPU pairs. What it shows:
   built at 256 already, takes its **narrower form** where `zrt::narrow_form` (`zero/clrt.h`) lists one: a few defines that keep fewer values live and change no sum's
   terms or order, each checked with ocloc 26.40 and on the laptop. The first: `gemm` QTYPE 101 without `-DACT32` on
   DP4a, `-DTP=8` (8 tokens a step instead of 16), 15 scratch messages -> 0 on mtl-h / arl-h / dg2-g10 (a 140T's
-  26.44: 288 bytes a thread). Not by default: the laptop's driver does not spill the TP 16 form, and TP 8 cost its
-  27B pp4096 3.1 %. `ARC_SPILL_REBUILD=0` turns both off; `=2` is a test that takes every kernel as spilling and runs
+  26.44: 288 bytes a thread). On the laptop, whose driver spills neither, TP 8 was faster too (the 27B `--act256`
+  pp4096 111.5 -> 127-138 tok/s). `ARC_SPILL_REBUILD=0` turns both off; `=2` is a test that takes every kernel as spilling and runs
   both steps where they build (the logits must equal `=0`'s).
 
 ## The spill scan

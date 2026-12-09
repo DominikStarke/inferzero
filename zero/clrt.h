@@ -267,7 +267,7 @@ inline bool opt_prefix(const std::string& o, const std::string& t) {
 //  - gemm, the W8 layout 101 (IQ3-class weights) on DP4a at 16 tokens: -DTP=8, 8 tokens a step instead of 16 (gemm.cl
 //    TP). ocloc 26.40 mtl-h / arl-h / dg2-g10 at 256: 15 scratch messages -> 0, 1,793 / 1,792 instructions; a 140T's
 //    driver 26.44 spilled it 288 bytes a thread (tof06, #127). The laptop's driver (32.0.101.9175) does not spill it,
-//    and there TP 8 cost the 27B's pp4096 3.1 % (A B B A 138.3 / 130.5 / 134.0 / 134.7 tok/s, drift 2.7 %; 2026-12-09)
+//    and there TP 8 was faster anyway: the 27B --act256 pp4096 A B B A 111.5 / 137.6 / 127.0 / 109.4 tok/s (2026-12-09)
 // The defines to add to kernel `name` built with o, or nullptr; an empty name: any kernel (build() keeps the source)
 inline const char* narrow_form(const std::string& name, const std::string& o) {
   if ((name.empty() || name == "gemm") && opt_has(o, "-DQTYPE=101") && !opt_has(o, "-DACT32") &&

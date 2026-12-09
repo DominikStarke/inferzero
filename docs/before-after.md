@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the rebuild on spill (`ARC_SPILL_REBUILD`, on by default), bit for bit** (`zero/clrt.h` spill_rebuild,
+  narrow_form):
+  - Before: a kernel the driver spilled was said in the log and run as it was. After: one built at 128 registers that
+    the driver says spills is built again at 256 and used if it spills less; one that still spills, or was built at
+    256, takes its narrower form where `zrt::narrow_form` lists one (`gemm` QTYPE 101 without `-DACT32`: `-DTP=8`).
+    One log line each.
+  - Bit for bit: `ARC_SPILL_REBUILD=2` (a test: every kernel taken as spilling, both steps used where they build) on
+    the laptop's 125H, the 27B GSQ-RCO IQ3_S: 42 kernels rebuilt at 256, logits 786d217ed37d83f9 as `=0` and the
+    default; with `--act256` (QTYPE 101 without `-DACT32`) the narrower form used, logits 9eeab57d8634a984 as `=0`.
+  - TP 8 against TP 16 on QTYPE 101 without `-DACT32`, the laptop (whose driver spills neither): the 27B `--act256`
+    pp4096, A B B A (`ARC_GEMM_DEFS` unset / `-DTP=8` / `-DTP=8` / unset) 111.5 / 137.6 / 127.0 / 109.4 tok/s, gate +
+    up + down 23.7 / 17.8 / 19.8 / 23.9 s. (An earlier "-3.1 %" without `--act256` compared two identical kernels:
+    the 27B builds 101 with `-DACT32` there.)
+  - No extra memory beyond the sources kept for the programs that may need a rebuild (one copy per distinct source).
 - **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
   - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
   - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`
