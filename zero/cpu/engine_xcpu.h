@@ -59,9 +59,13 @@ bool xcpu_on() const {
 // both. ARC_XCPU_Q2=1: the CPU runs both passes too (A2's form, for exactness). (Run to run the one-pass KL moves with
 // which experts the CPU takes, set by the background fills' timing: code 0.00168-0.00519 over 6 runs, chat
 // 0.00084-0.00152 over 3, the top token >= 98.4 %; two passes 0.00222-0.00224)
-static bool xcpu_q2() {
-  static const bool on = getenv("ARC_XCPU_Q2") && atoi(getenv("ARC_XCPU_Q2")) != 0;
-  return on;
+// Qwen4's precise mode: both passes by default (2026-12-09, #146: its layers reached the CPU only with the K-quant
+// kernels). The laptop, Qwen4 35B UD-IQ4_XS, a 22 % cache, every miss on the CPU (ARC_XCPU_GGUF), --kl-decode over 480
+// positions: one pass KL 0.01099 / 0.01377 (prose / code), the top token 96.8 / 96.5 %, under the 98 % bar; two passes
+// 0.00377 (prose), 99.1 %; the GPU's experts 0.00126 / 0.00124. ARC_XCPU_Q2=0 / 1 decides for every model
+bool xcpu_q2() const {
+  static const int e = getenv("ARC_XCPU_Q2") ? (atoi(getenv("ARC_XCPU_Q2")) != 0 ? 1 : 0) : -1;
+  return e >= 0 ? e == 1 : hp.qwen4;
 }
 static int xcpu_threads() {
   static const int t = getenv("ARC_XCPU_THREADS") ? std::max(1, atoi(getenv("ARC_XCPU_THREADS")))
@@ -94,6 +98,13 @@ void xcpu_report() {
   for (uint32_t t : miss) names += (names.empty() ? "" : ", ") + std::string(ggml_type_name(t));
   LOG_INF("CPU experts (ARC_XCPU): off for %d of %d layers: no CPU kernel for %s (those layers' experts stay on the GPU)\n",
           off, moe, names.c_str());
+}
+// ARC_XCPU_GGUF=1 (a test, 2026-12-09): a miss not in the RAM tier goes to the CPU too, read from the GGUF's own rows.
+// An iGPU has no tier, so without it the CPU's experts never run there; with it the laptop checks them end to end
+// (the KL of ARC_XCPU=1 against =0 through --kl-decode). Not for speed: the GGUF's pages are read from the SSD
+bool xcpu_gguf_test(const Layer& L) const {
+  static const bool on = getenv("ARC_XCPU_GGUF") && atoi(getenv("ARC_XCPU_GGUF")) != 0;
+  return on && L.il >= 0 && L.il < (int)xcpu_l_.size() && xcpu_l_[L.il].ok && xcpu_l_[L.il].gguf;
 }
 // (this layer's experts all have CPU kernels, separate gate / up, a down width the activations' blocks divide)
 bool xcpu_layer_ok(const Layer& L) {
@@ -187,7 +198,7 @@ void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int 
       S.kd = X.kg[2].blk < 256 ? F : Fp;
       ++xcpu_ram_;
     } else {
-      // (cannot happen: a miss comes here only with its record in the tier, and its record stays there for the layer:
+      // (ARC_XCPU_GGUF's test misses; otherwise cannot happen: a miss comes here only with its record in the tier, and its record stays there for the layer:
       //  with ARC_XTIER_COMP=0 records never leave; with the complement (the default), they leave only when the cache takes the expert or
       //  tier_evict takes the record, which leaves the layer ensure() serves alone, xcache.h)
       if (!X.gguf)

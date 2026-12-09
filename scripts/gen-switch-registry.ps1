@@ -121,6 +121,7 @@ $overrides = @{
   FN_KV16 = $hid; QSA_TOPK = $hid; XSPLIT_TP = $hid; XLIST_SYNC = $hid; LOGITS_FULL = $hid; QSA_ALWAYS = $hid
   XMX_TRY = $hid; X16_TRY = $hid; XMX_SPEED = $hid; TP_F16_LIMIT = $hid; GPU_FAULT_TEST = $hid
   FIT_PARTS = $hid; SLOT_BYTES = $hid; MEDIA_PASSES = $hid
+  XCPU_GGUF = $hid  # (the CPU experts' end-to-end check on an iGPU, which has no RAM tier)
   REPLAY = $hid; REPLAY_PROBE = $hid  # (replay removed 2026-12-05: read only to say once that they are ignored)
   DIST_KEEP = "stays hidden: packaging"
   GRF = $hid  # (the register-file sweep's test: all=128 / all=256, or a kernel's name=128 / 256; never a default)
