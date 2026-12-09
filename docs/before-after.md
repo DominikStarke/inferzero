@@ -4119,6 +4119,16 @@ That property is what every speed change is held to:
 
 ### What did not pay off (kept out on purpose)
 
+- The RAM tier's prompt rule per request ("epoch", 2026-12-09, #123): a full tier on a prompt chunk would evict its
+  oldest record demoted by an earlier request and drop the demotion only when every record is this request's, so a
+  repeated or new prompt could refresh the tier. `bench/xtrace_sim --tier` (`--repeat N`, `--relabel` added for it), the
+  laptop's Qwen3.6 35B trace (15K-token prompt in chunks of 2,048, 256 tokens), SSD records read, the rule before
+  `ARC_XTIER_SCAN` / today's scan / epoch: tier 0.63, one prompt 17,398 / 10,242 / 10,496; the same prompt twice
+  28,654 / 13,996 / 16,434; two different prompts 28,843 / 14,402 / 16,627; three times 39,910 / 17,765 / 22,372.
+  Tier 0.30: 24,845 / 20,535 / 20,758; 47,707 / 38,912 / 40,231; 47,838 / 39,047 / 40,299; 70,569 / 57,289 / 59,704.
+  Scan is best in every pattern: generation's oldest-first eviction turns the tier over between requests, and
+  evicting during a prompt's sweep only re-reads. Not built in the engine.
+
 - Every Q4_K / Q5_K one-token GEMV through `gemv_v` by default (2026-11-26): bit-identical, but 2-5 % slower than
   `gemv` for the 4B's Q4_K gate / up and the 9B's Q4_K down / qkv on the 125H. `gemv`'s reads, not its decode, set its
   speed, so scales unpacked at load would not help either. Only the tall Q5_K matrices took it (the row above); the
