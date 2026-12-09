@@ -351,6 +351,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_SELF_CHECK",
     "ARC_SLOT_BYTES",
     "ARC_SPEECH_OOM",
+    "ARC_SPILL_REBUILD",
     "ARC_TEST_DRIVER",
     "ARC_TIGHT_SMALL",
     "ARC_TOOL_CONSTRAINT",

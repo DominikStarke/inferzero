@@ -112,6 +112,15 @@ lines, 50 kernel and GPU pairs. What it shows:
   the pilot's kernels in Phase 2, the others in place or in their turn). Its row here goes when the drivers report 0.
 - **Collected, not hunted:** every log the kit gathers carries the start-up warnings, and this table is regenerated
   from the issues before each step that fits kernels.
+- **The safety net at run time (2026-12-09, `ARC_SPILL_REBUILD`, on by default):** which forms spill depends on the
+  driver's compiler. For example, the 140T's `moe_down_q -DQT=14 -DGROWS=4 -DTM=1 -DXCACHE -DGU_TWO` spilled 96
+  bytes with 26.05 and nothing with ocloc 26.40. So when the driver says a kernel built at 128 registers spills, the
+  engine builds that kernel's program again at 256 and uses the result, if it spills less. The answers are the same
+  bit for bit. The log says it once per kernel and options: `kernel X spills N bytes per thread at 128 registers with
+  this driver: rebuilt at 256`. A launch whose work-group is too large for the 256 build goes back to the 128 build,
+  and says so. Not on Xe-LP (no 256-register mode), not under `runz --spill-scan` (it reports the forms as the engine
+  asks them), and not for a kernel `ARC_GRF` decides. The rebuild doesn't replace fitting: a rebuilt form has half the
+  threads a core, so its line in a log is a lead for the table above. `ARC_SPILL_REBUILD=0` turns it off.
 
 ## The spill scan
 
