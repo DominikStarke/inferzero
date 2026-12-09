@@ -5,7 +5,16 @@
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
 #        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
 #        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
-#        [--attn-all] [--attn-kit]
+#        [--attn-all] [--attn-kit] [--grf [--grf-models a.gguf,b.gguf]]
+# --grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (--model,
+#   --moe-model, --grf-models; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at
+#   ARC_GRF=all=128 and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (--quick: not run)
+#   and generation (--bench-pp 512 --n 64) the defaults, all=128, all=256, all=256, all=128, the defaults, each with
+#   --prof / --prof-gen. A table per phase: each kernel's ms at the three, and which of 128 / 256 wins it (both its runs
+#   faster than both of the other's, by 2 % or more). The winners make a per-kernel ARC_GRF list (by the kernels' build
+#   names, runz's grf-names lines; a kernel two phases want differently left out), then the defaults against that
+#   list, A B B A, at each phase. 256 is the aim and 128 the bar to beat (docs/kernel-limits.md). Every run's output
+#   also goes to grf-sweep-<GPU kind>-<date>.txt in the current folder: attach that file to your GPU's issue.
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench/f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
 # Phases (GPXDTKM by default, in this order; --phases picks some; A only when asked: --phases A, or GPAXDTKM):
@@ -71,7 +80,7 @@ die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
 MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
-ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0
+ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; GRF=0; GRF_MODELS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -84,6 +93,8 @@ while [ $# -gt 0 ]; do
     --attn-abba) ATTN_ABBA=1; shift ;;
     --attn-all) ATTN_ALL=1; shift ;;
     --attn-kit) ATTN_KIT=1; shift ;;
+    --grf) GRF=1; shift ;;
+    --grf-models) [ $# -ge 2 ] || die "--grf-models needs files (a.gguf,b.gguf)"; IFS=',' read -r -a GRF_MODELS <<< "$2"; shift 2 ;;
     --contexts) [ $# -ge 2 ] || die "--contexts needs a list (512,4096,32768,max)"; CONTEXTS="$2"; shift 2 ;;
     --xw-args) [ $# -ge 2 ] || die "--xw-args needs options"; XW_ARGS="$2"; shift 2 ;;
     --fresh) FRESH=1; shift ;;
@@ -92,12 +103,23 @@ while [ $# -gt 0 ]; do
     *) die "unknown option $1 (--help)" ;;
   esac
 done
-[ -n "$MODEL" ] || { [ "$ATTN_KIT" = 1 ] && [ -n "$MOE_MODEL" ]; } || die "--model is needed (--help; --attn-kit takes --model, --moe-model or both)"
+[ -n "$MODEL" ] || { { [ "$ATTN_KIT" = 1 ] || [ "$GRF" = 1 ]; } && [ -n "$MOE_MODEL" ]; } || { [ "$GRF" = 1 ] && [ ${#GRF_MODELS[@]} -gt 0 ]; } ||
+  die "--model is needed (--help; --attn-kit takes --model, --moe-model or both; --grf those and --grf-models)"
+for g in "${GRF_MODELS[@]}"; do [ -f "$g" ] || die "--grf-models: not found: $g"; done
+M0="${MODEL:-${MOE_MODEL:-${GRF_MODELS[0]:-}}}"
 [ -z "$MODEL" ] || [ -f "$MODEL" ] || die "not found: $MODEL"
 [ -z "$MOE_MODEL" ] || [ -f "$MOE_MODEL" ] || die "not found: $MOE_MODEL"
 [ -x "$RUNZ" ] || die "bin/runz not found: build it first (build.sh)"
 [ -z "$DFLASH" ] || [ -d "$DFLASH" ] || die "not a folder: $DFLASH"
 [ -z "$DEVICE" ] || [[ "$DEVICE" =~ ^[0-9]+$ ]] || die "--device: a number"
+# (the paths made absolute: runz runs from the repository root, where it reads zero/kernels, whatever the folder this
+#  script was started from; the result files stay in that folder)
+abs_path() { case "$1" in /*|[A-Za-z]:*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+[ -z "$MODEL" ] || MODEL="$(abs_path "$MODEL")"
+[ -z "$MOE_MODEL" ] || MOE_MODEL="$(abs_path "$MOE_MODEL")"
+[ -z "$DFLASH" ] || DFLASH="$(abs_path "$DFLASH")"
+for i in "${!GRF_MODELS[@]}"; do GRF_MODELS[$i]="$(abs_path "${GRF_MODELS[$i]}")"; done
+M0="${MODEL:-${MOE_MODEL:-${GRF_MODELS[0]:-}}}"
 command -v sha256sum > /dev/null || die "sha256sum not found"
 command -v sha1sum > /dev/null || die "sha1sum not found"
 has() { [[ "$PHASES" == *"$1"* ]]; }
@@ -114,7 +136,7 @@ done
 
 # --- the saved runs (going on after an interruption): each finished run's output under a key of the model, its
 # settings, its arguments and how many times that run came before, in a folder per model, device and build
-STATE="$HOME/.inferzero/gpu-sweep/$(printf '%s%s-d%s-%s' "$(basename -- "${MODEL:-$MOE_MODEL}")" "$([ "$ATTN_KIT" = 1 ] && echo -kit)" "$DEVICE" "$(stat -c %Y "$RUNZ")" | tr -c 'A-Za-z0-9._\n-' '_')"
+STATE="$HOME/.inferzero/gpu-sweep/$(printf '%s%s-d%s-%s' "$(basename -- "$M0")" "$(if [ "$GRF" = 1 ]; then echo -grf; elif [ "$ATTN_KIT" = 1 ]; then echo -kit; fi)" "$DEVICE" "$(stat -c %Y "$RUNZ")" | tr -c 'A-Za-z0-9._\n-' '_')"
 [ "$FRESH" = 1 ] && rm -rf "$STATE"
 mkdir -p "$STATE" || die "cannot make $STATE"
 N_SAVED=$(find "$STATE" -maxdepth 1 -type f | wc -l)
@@ -216,7 +238,8 @@ UNSET=()
 for item in "${GEN[@]}" "${PP[@]}" "${MOE[@]}"; do n="${item%%|*}"; [[ "$n" == ARC_* ]] && UNSET+=(-u "$n"); done
 UNSET+=(-u ARC_GEMM_XW_TM -u ARC_GEMM_XW_NC -u ARC_BENCH_RUNS -u ARC_GEMM_XW_BIG -u ARC_GEMM_XW_EPI2 -u ARC_GEMM_XW_DB
         -u ARC_GEMM_XW_SLM_TILE -u ARC_GEMM_XW_SLM_WG -u ARC_GEMM_XW_SLM_CPS -u ARC_GEMM_XW_PTR -u ARC_GEMM_XW_WGX -u ARC_GEMM_XW_LOCK -u ARC_GEMM_XW_2D -u ARC_GEMM_XW_C_RND
-        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI -u ARC_GDN_NORM_EPI)
+        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI -u ARC_GDN_NORM_EPI
+        -u ARC_GRF)
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
 
 # progress on stderr (the results on stdout stay clean to paste): the phase, its step of the steps planned, the time so
@@ -267,13 +290,13 @@ run() {
     # (with drafting flags, the question itself: --bench-pp decodes plain, so MTP's verification kernels would first
     #  build inside a timed run; 2026-11-21)
     if [ ${#d[@]} -gt 0 ]; then
-      env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" --text-file "$QUESTION" --n 16 "${d[@]}" "${a[@]}" > /dev/null 2>&1
+      (cd "$ROOT" && env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" --text-file "$QUESTION" --n 16 "${d[@]}" "${a[@]}") > /dev/null 2>&1
     else
-      env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" --bench-pp 512 --n 16 "${d[@]}" "${a[@]}" > /dev/null 2>&1
+      (cd "$ROOT" && env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" --bench-pp 512 --n 16 "${d[@]}" "${a[@]}") > /dev/null 2>&1
     fi
   fi
   progress "${sset:-defaults} ${*:1:4}"
-  env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" "$@" "${a[@]}" > "$OUT" 2>&1
+  (cd "$ROOT" && env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" "$@" "${a[@]}") > "$OUT" 2>&1
   local rc=$?
   [ -n "$sf" ] && [ "$rc" = 0 ] && cp "$OUT" "$sf"
   progress_done
@@ -986,7 +1009,128 @@ kernels() {  # model what(prompt|generation) sset label
     }' "$TMP/k0.tsv" "$TMP/k1.tsv"
 }
 
-echo "inferzero gpu_sweep: $(for f in "$MODEL" "$MOE_MODEL"; do [ -n "$f" ] && basename -- "$f"; done | paste -sd, - | sed 's/,/, /g'); device ${DEVICE:-default}; phases $([ "$ATTN_KIT" = 1 ] && echo "A (the attention kit)" || echo "$PHASES")$([ "$QUICK" = 1 ] && echo ", quick"); $(date -u '+%Y-%m-%d %H:%M UTC')"
+# --- --grf: the register-file sweep (ARC_GRF). Every run's whole output goes to $GRF_FILE too (with the model's path
+# first, so a reader of the file knows which model each table is)
+GRF_FILE=""
+grf_log() { [ -n "$GRF_FILE" ] && { printf '\n===== %s\n' "$1"; [ "${2:-1}" = 1 ] && cat "$OUT"; } >> "$GRF_FILE"; return 0; }
+grf_set() { GS="$1"; [ -n "$2" ] && GS="${GS:+$GS }ARC_GRF=$2"; return 0; }  # base list -> GS
+# one run -> GR_RATE (the prompt's best pass, or generation's tok/s), GR_NOFIT, GR_FAIL; the profile's rows in
+# $TMP/grf_<tag>.tsv, each row's kernels (runz's grf-names lines) added to $TMP/grfn.tsv
+grf_run() {  # model sset phase tag
+  local s="$2"; local -a a
+  case "$3" in
+    pp4096) a=(--bench-pp 4096 --n 0 --prof --must-fit) ;;
+    pp16384) a=(--bench-pp 16384 --n 0 --prof --must-fit); s="${s:+$s }ARC_BENCH_RUNS=1" ;;
+    *) a=(--bench-pp 512 --n 64 --prof-gen --must-fit) ;;
+  esac
+  run "$1" "$s" "${a[@]}"
+  grf_log "$1 | $3 | ${2:-defaults} | ${a[*]}"
+  GR_NOFIT=0; grep -aq 'inferzero: does not fit' "$OUT" && GR_NOFIT=1
+  if [ "$3" = gen ]; then GR_RATE="$(tg_of)"; else GR_RATE="$(best_pp)"; fi
+  GR_RATE="${GR_RATE:-0}"; GR_FAIL="$(err_of)"
+  prof_rows > "$TMP/grf_$4.tsv"
+  grep -a '^grf-names ' "$OUT" | sed -E 's/^grf-names ([^:]+):[ ]?/\1\t/' >> "$TMP/grfn.tsv"
+  return 0
+}
+# one model (and mode): the logits, then each phase's D L H H L D and its table; the picks (kernel, phase, 128 / 256)
+# added to $TMP/grf_picks.tsv; GRF_FN=1 when the model has HC mixers (Qwen4 / Flash Next: a fast mode too)
+grf_part() {  # model base label
+  local m="$1" base="$2" ph h0 hl hh d1 d2 l1 l2 h1 h2 f t; local -a phs
+  echo; echo "=== GRF, the register-file sweep: $3"
+  grf_log "model $m ($3)" 0
+  : > "$TMP/grf_picks.tsv"; GRF_FN=0
+  grf_set "$base" ""; hash_of "$m" "$GS"; h0="$H"
+  grf_set "$base" all=128; hash_of "$m" "$GS"; hl="$H"
+  grf_set "$base" all=256; hash_of "$m" "$GS"; hh="$H"
+  lgx() { if [ "$1" = failed ] || [ "$h0" = failed ]; then echo failed; elif [ "$1" = "$h0" ]; then echo same; else echo "differs (a kernel's numbers depend on its register file: a bug to report)"; fi; }
+  echo "logits (a short prompt, 8 tokens): defaults $h0; all=128 $hl: $(lgx "$hl"); all=256 $hh: $(lgx "$hh")"
+  if [ "$QUICK" = 1 ]; then phs=(pp4096 gen); else phs=(pp4096 pp16384 gen); fi
+  for ph in "${phs[@]}"; do
+    : > "$TMP/grfn.tsv"
+    grf_set "$base" ""; grf_run "$m" "$GS" "$ph" d1; d1="$GR_RATE"; f="$GR_FAIL"
+    if [ "$GR_NOFIT" = 1 ]; then echo; echo "--- $ph: skipped, the context does not fit this GPU (runz --must-fit)"; continue; fi
+    # (runz failed with the defaults: its error, and nothing more on this model and mode; the whole output in the file)
+    if awk -v r="$d1" 'BEGIN { exit !(r + 0 <= 0) }'; then
+      echo; echo "--- $ph: runz failed with the defaults (${f:-no rate in its output}); the rest of $3 skipped, its output in $GRF_FILE"; break
+    fi
+    grf_set "$base" all=128; grf_run "$m" "$GS" "$ph" l1; l1="$GR_RATE"; f="${f:-$GR_FAIL}"
+    grf_set "$base" all=256; grf_run "$m" "$GS" "$ph" h1; h1="$GR_RATE"; f="${f:-$GR_FAIL}"
+    grf_run "$m" "$GS" "$ph" h2; h2="$GR_RATE"; f="${f:-$GR_FAIL}"
+    grf_set "$base" all=128; grf_run "$m" "$GS" "$ph" l2; l2="$GR_RATE"; f="${f:-$GR_FAIL}"
+    grf_set "$base" ""; grf_run "$m" "$GS" "$ph" d2; d2="$GR_RATE"; f="${f:-$GR_FAIL}"
+    grep -q '^hc_' "$TMP/grf_d1.tsv" && GRF_FN=1
+    if [ "$ph" = gen ]; then t="tg64 tok/s"; else t="$ph tok/s"; fi
+    echo; echo "--- $ph: defaults, all=128, all=256, all=256, all=128, defaults (profiled: slower than plain runs)"
+    LC_ALL=C awk -v t="$t" -v d1="$d1" -v d2="$d2" -v l1="$l1" -v l2="$l2" -v h1="$h1" -v h2="$h2" 'BEGIN {
+      printf "%-12s %9s %9s %9s %9s\n", t, "run 1", "run 2", "mean", "vs dflt"; dm = (d1 + d2) / 2
+      n = split("defaults all=128 all=256", L, " "); a[1] = d1; b[1] = d2; a[2] = l1; b[2] = l2; a[3] = h1; b[3] = h2
+      for (i = 1; i <= 3; i++) { mm = (a[i] + b[i]) / 2
+        printf "%-12s %9.1f %9.1f %9.1f %9s\n", L[i], a[i], b[i], mm, (dm > 0 ? sprintf("%+.1f %%", (mm / dm - 1) * 100) : "") } }'
+    [ -n "$f" ] && echo "note: $f"
+    LC_ALL=C awk -F'\t' -v ph="$ph" -v picks="$TMP/grf_picks.tsv" '
+      FILENAME ~ /grfn\.tsv$/ { names[$1] = $2; next }
+      { f = FILENAME; sub(/.*grf_/, "", f); sub(/\.tsv$/, "", f); v[f, $1] = $2 + 0
+        if (f == "d1" && !($1 in o)) { o[$1] = 1; K[++n] = $1 } }
+      END {
+        for (i = 2; i <= n; i++) { x = K[i]; j = i - 1; while (j > 0 && v["d1", K[j]] < v["d1", x]) { K[j + 1] = K[j]; j-- } K[j + 1] = x }
+        printf "%-22s %10s %10s %10s %5s %9s  %s\n", "kernel (ms)", "defaults", "128", "256", "wins", "vs dflt", "kernels"
+        for (i = 1; i <= n; i++) { k = K[i]; d = (v["d1", k] + v["d2", k]) / 2; l = (v["l1", k] + v["l2", k]) / 2; h = (v["h1", k] + v["h2", k]) / 2
+          l1 = v["l1", k]; l2 = v["l2", k]; h1 = v["h1", k]; h2 = v["h2", k]; w = ""
+          if (l1 > 0 && l2 > 0 && h1 > 0 && h2 > 0) {
+            lx = l1 > l2 ? l1 : l2; ln = l1 < l2 ? l1 : l2; hx = h1 > h2 ? h1 : h2; hn = h1 < h2 ? h1 : h2
+            if (lx < hn && l < h * 0.98) w = "128"; else if (hx < ln && h < l * 0.98) w = "256" }
+          best = w == "128" ? l : (w == "256" ? h : d)
+          if (i <= 30) printf "%-22s %10.1f %10.1f %10.1f %5s %9s  %s\n", k, d, l, h, (w == "" ? "-" : w),
+            (w != "" && d > 0 ? sprintf("%+.1f %%", (best / d - 1) * 100) : ""), names[k]
+          if (w != "") { c = split(names[k], kn, " "); for (j = 1; j <= c; j++) if (kn[j] != "") print kn[j] "\t" ph "\t" w >> picks } }
+        if (n > 30) printf "(%d more kernels)\n", n - 30
+      }' "$TMP/grfn.tsv" "$TMP/grf_d1.tsv" "$TMP/grf_d2.tsv" "$TMP/grf_l1.tsv" "$TMP/grf_l2.tsv" "$TMP/grf_h1.tsv" "$TMP/grf_h2.tsv"
+  done
+  return 0
+}
+# the picks as an ARC_GRF list -> GL: a kernel two phases want differently is left out
+grf_list() {
+  GL="$(LC_ALL=C sort -u "$TMP/grf_picks.tsv" | LC_ALL=C awk -F'\t' '{ k = $1; if (!(k in a)) { a[k] = $3; K[++n] = k } else if (a[k] != $3) a[k] = "x" }
+    END { s = ""; for (i = 1; i <= n; i++) if (a[K[i]] != "x") s = s (s == "" ? "" : ",") K[i] "=" a[K[i]]; print s }')"
+}
+grf_confirm() {  # model base label list
+  local m="$1" base="$2" ph a1 b1 b2 a2 h0 hx; local -a phs
+  echo; echo "--- $3: the defaults against ARC_GRF=${4:-(nothing won)}, A B B A"
+  [ -n "$4" ] || return 0
+  if [ "$QUICK" = 1 ]; then phs=(pp4096 gen); else phs=(pp4096 pp16384 gen); fi
+  grf_set "$base" "$4"; hash_of "$m" "$GS"; hx="$H"; grf_set "$base" ""; hash_of "$m" "$GS"; h0="$H"
+  if [ "$hx" = "$h0" ]; then echo "logits: same"; else echo "logits: differs ($hx against $h0): a bug to report"; fi
+  printf '%-10s %9s %9s %9s %9s %9s %7s %4s\n' phase A B B A "B vs A" drift wins
+  for ph in "${phs[@]}"; do
+    : > "$TMP/grfn.tsv"
+    grf_set "$base" ""; grf_run "$m" "$GS" "$ph" a1; a1="$GR_RATE"
+    [ "$GR_NOFIT" = 1 ] && { printf '%-10s skipped: does not fit\n' "$ph"; continue; }
+    grf_set "$base" "$4"; grf_run "$m" "$GS" "$ph" b1; b1="$GR_RATE"; grf_run "$m" "$GS" "$ph" b2; b2="$GR_RATE"
+    grf_set "$base" ""; grf_run "$m" "$GS" "$ph" a2; a2="$GR_RATE"
+    LC_ALL=C awk -v p="$ph" -v a1="$a1" -v b1="$b1" -v b2="$b2" -v a2="$a2" 'BEGIN {
+      ok = a1 > 0 && a2 > 0 && b1 > 0 && b2 > 0; dr = ok ? a2 / a1 - 1 : 0; if (dr < 0) dr = -dr
+      bar = 1 + (dr > 0.005 ? dr : 0.005); w = ok && b1 > a1 * bar && b2 > a2 * bar; pa = (a1 + a2) / 2; pb = (b1 + b2) / 2
+      printf "%-10s %9.1f %9.1f %9.1f %9.1f %9s %7s %4s\n", p, a1, b1, b2, a2, (pa > 0 ? sprintf("%+.1f %%", (pb / pa - 1) * 100) : ""),
+        sprintf("%.1f %%", 100 * dr), (w ? "yes" : "no") }'
+  done
+  return 0
+}
+grf_sweep() {  # kind
+  local m l1 l2 fn; local -a ms=()
+  GRF_FILE="$PWD/grf-sweep-$1-$(date +%Y%m%d-%H%M).txt"
+  echo; echo "=== GRF, the register-file sweep (--grf): GPU kind $1; every run's output in $GRF_FILE"
+  phase_start "GRF" 1
+  for m in "$MODEL" "$MOE_MODEL" "${GRF_MODELS[@]}"; do [ -n "$m" ] && [[ " ${ms[*]} " != *" $m "* ]] && ms+=("$m"); done
+  for m in "${ms[@]}"; do
+    grf_part "$m" "" "$(basename -- "$m"), the defaults"; fn="$GRF_FN"; grf_list; l1="$GL"; l2=""
+    if [ "$fn" = 1 ]; then grf_part "$m" "ARC_FN_PRECISE=0" "$(basename -- "$m"), the fast mode (ARC_FN_PRECISE=0)"; grf_list; l2="$GL"; fi
+    grf_confirm "$m" "" "$(basename -- "$m"), the defaults" "$l1"
+    [ "$fn" = 1 ] && grf_confirm "$m" "ARC_FN_PRECISE=0" "$(basename -- "$m"), the fast mode (ARC_FN_PRECISE=0)" "$l2"
+  done
+  return 0
+}
+
+echo "inferzero gpu_sweep: $(for f in "$MODEL" "$MOE_MODEL" "${GRF_MODELS[@]}"; do [ -n "$f" ] && basename -- "$f"; done | paste -sd, - | sed 's/,/, /g'); device ${DEVICE:-default}; phases $(if [ "$GRF" = 1 ]; then echo "GRF (the register-file sweep)"; elif [ "$ATTN_KIT" = 1 ]; then echo "A (the attention kit)"; else echo "$PHASES"; fi)$([ "$QUICK" = 1 ] && echo ", quick"); $(date -u '+%Y-%m-%d %H:%M UTC')"
 git -C "$ROOT" log -1 --format='commit %h %ad' --date=short 2> /dev/null
 # (2026-11-21: another inferzero run on the GPU at the same time made a whole phase's numbers wrong: wait for it, up
 #  to 30 minutes, then go on with a warning)
@@ -996,8 +1140,15 @@ for w in $(seq 1 180); do
   sleep 10
 done
 pgrep -x 'runz|serverz|xw_peak' > /dev/null 2>&1 && echo "Still running after 30 minutes: going on, but the numbers may be low" >&2
-run "${MODEL:-$MOE_MODEL}" "" --bench-pp 1024 --n 1  # (warm-up: kernels compiled, caches filled)
+run "$M0" "" --bench-pp 1024 --n 1  # (warm-up: kernels compiled, caches filled)
 grep -aE '^inferzero: (GPU|XMX|H8|the H8|prompt attention|kernels compiled)|^loaded:' "$OUT" | head -n 8
+if [ "$GRF" = 1 ]; then
+  # (the register-file sweep alone; the other phases not run)
+  kind_of; grf_sweep "$KIND"
+  rm -rf "$STATE"
+  echo; echo "done: paste everything above into your GPU's issue, and attach $GRF_FILE"
+  exit 0
+fi
 if [ "$ATTN_KIT" = 1 ]; then
   # (the kit alone: --model's part, --moe-model's part or both; the other phases not run)
   kind_of; attn_kit "$KIND"

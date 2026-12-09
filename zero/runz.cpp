@@ -283,6 +283,16 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   return b;
 }
 
+// With ARC_GRF set (the register-file sweep, bench/gpu_sweep -Grf): each profile row's kernels by their build names,
+// the names ARC_GRF's list takes ("grf-names <row>: <kernel> ..."; not a table row)
+static void print_grf_names(Engine& e, const std::vector<std::pair<double, std::string>>& rows) {
+  if (!getenv("ARC_GRF") || !*getenv("ARC_GRF")) return;
+  for (auto& [ms, n] : rows) {
+    std::string ks;
+    for (const std::string& k : e.prof_kn[n]) ks += " " + k;
+    printf("grf-names %s:%s\n", n.c_str(), ks.c_str());
+  }
+}
 // ARC_LAUNCH_STATS: the generated tokens' host waits and the immediate list's cuts by cause, per token (zrt::Why,
 // zero/clrt.h; docs/design-step-waits.md step 0). Segments per token: the cuts, each ending a run of kernels
 static void print_step_waits(const std::vector<zrt::WhySnap>& before, int n) {
@@ -315,6 +325,7 @@ static void print_split_prof(Engine& e, const char* what, int r) {
   for (auto& [ms, n] : rows)
     printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, total > 0 ? 100 * ms / total : 0.0, e.prof_n[n],
            prof_bw(e, n, ms).c_str());
+  print_grf_names(e, rows);
   e.prof_clear();
 }
 // --gpus N --split layer: the model's layers over N GPUs (zero/mgpu/engine_pp.h): the prompt (or --bench-pp N), then
@@ -2465,6 +2476,7 @@ static int run_main(int argc, char** argv) {
     for (auto& [ms, n] : rows)
       printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n],
              prof_bw(eng, n, ms).c_str());
+    print_grf_names(eng, rows);
   }
   return 0;
 }

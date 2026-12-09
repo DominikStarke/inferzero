@@ -4,6 +4,16 @@
 #   .\bench\gpu_sweep.ps1 -Model <Qwen3.8 27B or another dense gguf> [-MoeModel <35B-A3B or Flash Next gguf>]
 #        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
 #        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll] [-AttnKit]
+#        [-Grf [-GrfModels a.gguf,b.gguf]]
+# -Grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (-Model, -MoeModel,
+#   -GrfModels; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at ARC_GRF=all=128
+#   and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (-Quick: not run) and generation
+#   (--bench-pp 512 --n 64) the defaults, all=128, all=256, all=256, all=128, the defaults, each with --prof / --prof-gen.
+#   A table per phase: each kernel's ms at the three, and which of 128 / 256 wins it (both its runs faster than both of
+#   the other's, by 2 % or more). The winners make a per-kernel ARC_GRF list (by the kernels' build names, runz's
+#   grf-names lines; a kernel two phases want differently left out), then the defaults against that list, A B B A, at
+#   each phase. 256 is the aim and 128 the bar to beat (docs/kernel-limits.md). Every run's output also goes to
+#   grf-sweep-<GPU kind>-<date>.txt in the current folder: attach that file to your GPU's issue.
 # It covers the prompt GEMM on DP4a and XMX (W8, H8, f16), the XMX tiles, the GEMVs, attention, DeltaNet, MoE and
 # drafting; bench\f33_sweep.ps1 does the chunked DeltaNet's and XMX attention's KL / emulation checks.
 # Phases (GPXDTKM by default, in this order; -Phases picks some; A only when asked: -Phases A, or GPAXDTKM):
@@ -70,6 +80,8 @@ param(
   [switch]$AttnAbba,
   [switch]$AttnAll,
   [switch]$AttnKit,
+  [switch]$Grf,
+  [string[]]$GrfModels = @(),
   [string]$XwArgs = "",
   [switch]$Quick,
   [switch]$Fresh
@@ -78,10 +90,18 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $runz = Join-Path $root "bin\runz.exe"
 if (-not (Test-Path $runz)) { throw "bin\runz.exe not found (run from the inferzero folder)" }
-if (-not $Model -and -not ($AttnKit -and $MoeModel)) { throw "-Model is needed (-AttnKit takes -Model, -MoeModel or both)" }
+$GrfModels = @(@($GrfModels) | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if (-not $Model -and -not (($AttnKit -or $Grf) -and $MoeModel) -and -not ($Grf -and $GrfModels.Count)) { throw "-Model is needed (-AttnKit takes -Model, -MoeModel or both; -Grf those and -GrfModels)" }
+foreach ($g in $GrfModels) { if (-not (Test-Path $g)) { throw "-GrfModels: not found: $g" } }
 if ($Model -and -not (Test-Path $Model)) { throw "model not found: $Model" }
 if ($MoeModel -and -not (Test-Path $MoeModel)) { throw "not found: $MoeModel" }
 if ($DFlash -and -not (Test-Path $DFlash -PathType Container)) { throw "not a folder: $DFlash" }
+# (the paths made absolute: runz runs from the repository root, where it reads zerokernels, whatever the folder this
+#  script was started from; the result files stay in that folder)
+if ($Model) { $Model = (Resolve-Path -LiteralPath $Model).ProviderPath }
+if ($MoeModel) { $MoeModel = (Resolve-Path -LiteralPath $MoeModel).ProviderPath }
+if ($DFlash) { $DFlash = (Resolve-Path -LiteralPath $DFlash).ProviderPath }
+$GrfModels = @($GrfModels | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("inferzero-gpu-sweep-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory $tmp -Force | Out-Null
@@ -120,7 +140,7 @@ $TILES16 = @("32x64 (default)|", "32x32|ARC_GEMM_XW_NC=2", "32x96|ARC_GEMM_XW_NC
   "16x128|ARC_GEMM_XW_TM=16 ARC_GEMM_XW_NC=8", "64x64|ARC_GEMM_XW_TM=64", "32x64 WGX 1|ARC_GEMM_XW_WGX=1", "32x64 WGX 2|ARC_GEMM_XW_WGX=2")
 $vars = @("ARC_GEMM_XW_TM", "ARC_GEMM_XW_NC", "ARC_BENCH_RUNS", "ARC_GEMM_XW_BIG", "ARC_GEMM_XW_EPI2", "ARC_GEMM_XW_DB",
   "ARC_GEMM_XW_SLM_TILE", "ARC_GEMM_XW_SLM_WG", "ARC_GEMM_XW_SLM_CPS", "ARC_GEMM_XW_PTR", "ARC_GEMM_XW_WGX", "ARC_GEMM_XW_LOCK", "ARC_GEMM_XW_2D", "ARC_GEMM_XW_C_RND", "ARC_GEMM_XW_PF", "ARC_GEMM_XW_PFD", "ARC_GEMM_XW_PFL",
-  "ARC_ATTN_PLAN", "ARC_GEMM_PLAN", "ARC_FN_PRECISE", "ARC_GDN_CONV_EPI", "ARC_GDN_NORM_EPI") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
+  "ARC_ATTN_PLAN", "ARC_GEMM_PLAN", "ARC_FN_PRECISE", "ARC_GDN_CONV_EPI", "ARC_GDN_NORM_EPI", "ARC_GRF") + @(($GEN + $PP + $MOE) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like "ARC_*" })
 if ($Device) { $env:ZE_AFFINITY_MASK = $Device }
 function Vals([string]$item) { $p = $item -split '\|'; if ($Quick) { $p[2] -split ' ' } else { $p[1] -split ' ' } }
 $Contexts = (@($Contexts) | Where-Object { $_ }) -join ','  # (either form, to one comma list)
@@ -135,7 +155,8 @@ foreach ($c in $attnCtx) { if (-not ($c -match '^\d+$' -and [int]$c -ge 512)) { 
 # --- the saved runs (going on after an interruption): each finished run's output under a key of the model, its
 # settings, its arguments and how many times that run came before, in a folder per model, device and build
 $stamp = (Get-Item $runz).LastWriteTimeUtc.Ticks
-$state = Join-Path $env:USERPROFILE (".inferzero\gpu-sweep\" + (("{0}{1}-d{2}-{3}" -f $(if ($Model) { Split-Path $Model -Leaf } else { Split-Path $MoeModel -Leaf }), $(if ($AttnKit) { "-kit" } else { "" }), $Device, $stamp) -replace '[^A-Za-z0-9._-]', '_'))
+$m0 = if ($Model) { $Model } elseif ($MoeModel) { $MoeModel } else { $GrfModels[0] }
+$state = Join-Path $env:USERPROFILE (".inferzero\gpu-sweep\" + (("{0}{1}-d{2}-{3}" -f (Split-Path $m0 -Leaf), $(if ($Grf) { "-grf" } elseif ($AttnKit) { "-kit" } else { "" }), $Device, $stamp) -replace '[^A-Za-z0-9._-]', '_'))
 if ($Fresh) { Remove-Item $state -Recurse -Force -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory $state -Force | Out-Null
 $nSaved = @(Get-ChildItem $state -File -ErrorAction SilentlyContinue).Count
@@ -184,6 +205,7 @@ function Invoke-Runz([string]$m, [string]$sset, [string[]]$a) {
   $eap = $ErrorActionPreference
   try {
     $ErrorActionPreference = "Continue"
+    Push-Location -LiteralPath $root
     foreach ($kv in ($sset -split ' ' | Where-Object { $_ })) {
       if ($kv -like "--chunk=*") { $extra += @("--chunk", $kv.Substring(8)) } else { $p = $kv -split '=', 2; Set-Item "Env:$($p[0])" $p[1] }
     }
@@ -202,6 +224,7 @@ function Invoke-Runz([string]$m, [string]$sset, [string[]]$a) {
     return $out
   } finally {
     $ErrorActionPreference = $eap
+    Pop-Location
     foreach ($v in $vars) { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
   }
 }
@@ -811,8 +834,138 @@ function Kernels([string]$m, [string]$what, [string]$sset, [string]$label) {
   Write-Output ("{0,-22} {1,10} {2,7} {3,10} {4,7} {5,9}" -f "total", (F $t0), "", (F $t1), "", (Pct $t1 $t0))
 }
 
-Write-Output ("inferzero gpu_sweep: {0}; device {1}; phases {2}{3}; {4}" -f ((@($Model, $MoeModel) | Where-Object { $_ } | ForEach-Object { Split-Path $_ -Leaf }) -join ", "),
-  $(if ($Device) { $Device } else { "default" }), $(if ($AttnKit) { "A (the attention kit)" } else { $Phases }), $(if ($Quick) { ", quick" } else { "" }), [DateTime]::UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'"))
+# --- -Grf: the register-file sweep (ARC_GRF). Every run's whole output goes to $script:grfFile too (with the model's
+# path first, so a reader of the file knows which model each table is)
+$script:grfFile = ""
+function Grf-Log([string]$what, $o) {
+  if (-not $script:grfFile) { return }
+  $t = @("", "===== $what") + @($o | ForEach-Object { "$_" })
+  [IO.File]::AppendAllText($script:grfFile, (($t -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+}
+function Grf-Args([string]$ph) {
+  switch ($ph) {
+    "pp4096" { @("--bench-pp", "4096", "--n", "0", "--prof", "--must-fit") }
+    "pp16384" { @("--bench-pp", "16384", "--n", "0", "--prof", "--must-fit") }
+    default { @("--bench-pp", "512", "--n", "64", "--prof-gen", "--must-fit") }
+  }
+}
+# one run: its rate (the prompt's best pass, or generation's tok/s), the profile's rows and each row's kernels
+function Grf-Run([string]$m, [string]$sset, [string]$ph) {
+  $s = if ($ph -eq "pp16384") { (($sset, "ARC_BENCH_RUNS=1") | Where-Object { $_ }) -join " " } else { $sset }
+  $o = Invoke-Runz $m $s (Grf-Args $ph)
+  Grf-Log ("{0} | {1} | {2} | {3}" -f $m, $ph, $(if ($sset) { $sset } else { "defaults" }), ((Grf-Args $ph) -join " ")) $o
+  $names = @{}
+  foreach ($l in $o) { if ($l -match '^grf-names ([A-Za-z0-9_@]+):(.*)$') { $names[$Matches[1]] = @($Matches[2].Trim() -split ' ' | Where-Object { $_ }) } }
+  $rate = if ($ph -eq "gen") { TG $o } else { Best-PP $o }
+  @{ rate = $rate; rows = (Prof-Rows $o); names = $names; nofit = [bool]($o | Where-Object { $_ -match 'inferzero: does not fit' }); fail = (Err-Of $o) }
+}
+function Grf-Set([string]$base, [string]$g) { (($base, $(if ($g) { "ARC_GRF=$g" } else { "" })) | Where-Object { $_ }) -join " " }
+function Grf-Mean($runs, [string]$k) { $a = @($runs | ForEach-Object { [double]$_.rows[$k] }); if ($a.Count) { ($a | Measure-Object -Average).Average } else { 0 } }
+# which of 128 / 256 wins a kernel: both its runs faster than both of the other's, and its mean by 2 % or more
+function Grf-Pick($l, $h, [string]$k) {
+  $l1 = [double]$l[0].rows[$k]; $l2 = [double]$l[1].rows[$k]; $h1 = [double]$h[0].rows[$k]; $h2 = [double]$h[1].rows[$k]
+  if ($l1 -le 0 -or $l2 -le 0 -or $h1 -le 0 -or $h2 -le 0) { return "" }
+  $lm = ($l1 + $l2) / 2; $hm = ($h1 + $h2) / 2
+  if ([Math]::Max($l1, $l2) -lt [Math]::Min($h1, $h2) -and $lm -lt $hm * 0.98) { return "128" }
+  if ([Math]::Max($h1, $h2) -lt [Math]::Min($l1, $l2) -and $hm -lt $lm * 0.98) { return "256" }
+  ""
+}
+# one model (and mode): the logits, then each phase's D L H H L D and its table; returns the phases' picks by kernel name
+function Grf-Part([string]$m, [string]$base, [string]$label) {
+  Write-Output ""; Write-Output ("=== GRF, the register-file sweep: {0}" -f $label)
+  Grf-Log "model $m ($label)" @()
+  $h0 = Hash-Of $m (Grf-Set $base ""); $hl = Hash-Of $m (Grf-Set $base "all=128"); $hh = Hash-Of $m (Grf-Set $base "all=256")
+  $lg = { param($h) if ($h -eq "failed" -or $h0 -eq "failed") { "failed" } elseif ($h -eq $h0) { "same" } else { "differs (a kernel's numbers depend on its register file: a bug to report)" } }
+  Write-Output ("logits (a short prompt, 8 tokens): defaults {0}; all=128 {1}: {2}; all=256 {3}: {4}" -f $h0, $hl, (& $lg $hl), $hh, (& $lg $hh))
+  $phs = if ($Quick) { @("pp4096", "gen") } else { @("pp4096", "pp16384", "gen") }
+  $picks = @{}; $script:grfFn = $false
+  foreach ($ph in $phs) {
+    $d1 = Grf-Run $m (Grf-Set $base "") $ph
+    if ($d1.nofit) { Write-Output ""; Write-Output ("--- {0}: skipped, the context does not fit this GPU (runz --must-fit)" -f $ph); continue }
+    # (runz failed with the defaults: its error, and nothing more on this model and mode; the whole output in the file)
+    if ($d1.rate -le 0) { Write-Output ""; Write-Output ("--- {0}: runz failed with the defaults ({1}); the rest of {2} skipped, its output in {3}" -f $ph, $(if ($d1.fail) { "$($d1.fail)".Trim() } else { "no rate in its output" }), $label, $script:grfFile); break }
+    $l1 = Grf-Run $m (Grf-Set $base "all=128") $ph; $h1 = Grf-Run $m (Grf-Set $base "all=256") $ph
+    $h2 = Grf-Run $m (Grf-Set $base "all=256") $ph; $l2 = Grf-Run $m (Grf-Set $base "all=128") $ph
+    $d2 = Grf-Run $m (Grf-Set $base "") $ph
+    foreach ($k in $d1.rows.Keys) { if ($k -match '^hc_') { $script:grfFn = $true } }
+    $unit = if ($ph -eq "gen") { "tg64 tok/s" } else { "$ph tok/s" }
+    Write-Output ""; Write-Output ("--- {0}: defaults, all=128, all=256, all=256, all=128, defaults (profiled: slower than plain runs)" -f $ph)
+    Write-Output ("{0,-12} {1,9} {2,9} {3,9} {4,9}" -f $unit, "run 1", "run 2", "mean", "vs dflt")
+    $dm = ($d1.rate + $d2.rate) / 2
+    foreach ($r in @(@("defaults", $d1, $d2), @("all=128", $l1, $l2), @("all=256", $h1, $h2))) {
+      $mm = ($r[1].rate + $r[2].rate) / 2
+      Write-Output ("{0,-12} {1,9} {2,9} {3,9} {4,9}" -f $r[0], (F $r[1].rate), (F $r[2].rate), (F $mm), (Pct $mm $dm))
+    }
+    $fail = @($d1, $l1, $h1, $h2, $l2, $d2) | Where-Object { $_.fail } | Select-Object -First 1
+    if ($fail) { Write-Output ("note: " + $fail.fail) }
+    $names = @{}; foreach ($x in $l1, $h1) { foreach ($k in $x.names.Keys) { $names[$k] = $x.names[$k] } }
+    $keys = @($d1.rows.Keys | Sort-Object { - [double]$d1.rows[$_] })
+    Write-Output ("{0,-22} {1,10} {2,10} {3,10} {4,5} {5,9}  {6}" -f "kernel (ms)", "defaults", "128", "256", "wins", "vs dflt", "kernels")
+    $i = 0
+    foreach ($k in $keys) {
+      $dk = Grf-Mean @($d1, $d2) $k; $lk = Grf-Mean @($l1, $l2) $k; $hk = Grf-Mean @($h1, $h2) $k
+      $w = Grf-Pick @($l1, $l2) @($h1, $h2) $k
+      $best = if ($w -eq "128") { $lk } elseif ($w -eq "256") { $hk } else { $dk }
+      if (++$i -le 30) {
+        Write-Output ("{0,-22} {1,10} {2,10} {3,10} {4,5} {5,9}  {6}" -f $k, (F $dk), (F $lk), (F $hk), $(if ($w) { $w } else { "-" }),
+          $(if ($w -and $dk -gt 0) { Pct $best $dk } else { "" }), (@($names[$k]) -join " "))
+      }
+      if ($w) { foreach ($kn in @($names[$k])) { if ($kn) { if (-not $picks.ContainsKey($kn)) { $picks[$kn] = @{} }; $picks[$kn][$ph] = $w } } }
+    }
+    if ($i -gt 30) { Write-Output ("({0} more kernels)" -f ($i - 30)) }
+  }
+  $script:grfPicks = $picks  # (not returned: a function's printed lines would go into the caller's variable too)
+}
+# the picks of one model / mode as an ARC_GRF list: a kernel two phases want differently is left out
+function Grf-List($picks) {
+  $l = @()
+  foreach ($kn in ($picks.Keys | Sort-Object)) {
+    $v = @($picks[$kn].Values | Select-Object -Unique)
+    if ($v.Count -eq 1) { $l += "$kn=$($v[0])" }
+  }
+  $l -join ","
+}
+function Grf-Confirm([string]$m, [string]$base, [string]$label, [string]$list) {
+  Write-Output ""; Write-Output ("--- {0}: the defaults against ARC_GRF={1}, A B B A" -f $label, $(if ($list) { $list } else { "(nothing won)" }))
+  if (-not $list) { return }
+  $phs = if ($Quick) { @("pp4096", "gen") } else { @("pp4096", "pp16384", "gen") }
+  $hx = Hash-Of $m (Grf-Set $base $list); $h0 = Hash-Of $m (Grf-Set $base "")
+  Write-Output ("logits: {0}" -f $(if ($hx -eq $h0) { "same" } else { "differs ($hx against $h0): a bug to report" }))
+  Write-Output ("{0,-10} {1,9} {2,9} {3,9} {4,9} {5,9} {6,7} {7,4}" -f "phase", "A", "B", "B", "A", "B vs A", "drift", "wins")
+  foreach ($ph in $phs) {
+    $a1 = Grf-Run $m (Grf-Set $base "") $ph
+    if ($a1.nofit) { Write-Output ("{0,-10} skipped: does not fit" -f $ph); continue }
+    $b1 = Grf-Run $m (Grf-Set $base $list) $ph; $b2 = Grf-Run $m (Grf-Set $base $list) $ph; $a2 = Grf-Run $m (Grf-Set $base "") $ph
+    $ok = $a1.rate -gt 0 -and $a2.rate -gt 0 -and $b1.rate -gt 0 -and $b2.rate -gt 0
+    $drift = if ($ok) { [Math]::Abs($a2.rate / $a1.rate - 1) } else { 0 }
+    $bar = 1 + [Math]::Max($drift, 0.005)
+    $win = $ok -and $b1.rate -gt $a1.rate * $bar -and $b2.rate -gt $a2.rate * $bar
+    Write-Output ("{0,-10} {1,9} {2,9} {3,9} {4,9} {5,9} {6,7} {7,4}" -f $ph, (F $a1.rate), (F $b1.rate), (F $b2.rate), (F $a2.rate),
+      (Pct (($b1.rate + $b2.rate) / 2) (($a1.rate + $a2.rate) / 2)), ((F (100 * $drift)) + " %"), $(if ($win) { "yes" } else { "no" }))
+  }
+}
+function Grf-Sweep([string]$kind) {
+  $script:grfFile = Join-Path (Get-Location) ("grf-sweep-{0}-{1}.txt" -f $kind, [DateTime]::Now.ToString("yyyyMMdd-HHmm"))
+  Write-Output ""; Write-Output ("=== GRF, the register-file sweep (-Grf): GPU kind {0}; every run's output in {1}" -f $kind, $script:grfFile)
+  Start-Phase "GRF" 1
+  $ms = @(@($Model, $MoeModel) + $GrfModels | Where-Object { $_ } | Select-Object -Unique)
+  foreach ($m in $ms) {
+    try {
+      $lab = (Split-Path $m -Leaf) + ", the defaults"
+      Grf-Part $m "" $lab; $fn = $script:grfFn
+      $parts = @(@{ base = ""; label = $lab; list = (Grf-List $script:grfPicks) })
+      if ($fn) {
+        $lab2 = (Split-Path $m -Leaf) + ", the fast mode (ARC_FN_PRECISE=0)"
+        Grf-Part $m "ARC_FN_PRECISE=0" $lab2
+        $parts += @{ base = "ARC_FN_PRECISE=0"; label = $lab2; list = (Grf-List $script:grfPicks) }
+      }
+      foreach ($x in $parts) { Grf-Confirm $m $x.base $x.label $x.list }
+    } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $m, $_) }
+  }
+}
+
+Write-Output ("inferzero gpu_sweep: {0}; device {1}; phases {2}{3}; {4}" -f ((@($Model, $MoeModel) + $GrfModels | Where-Object { $_ } | ForEach-Object { Split-Path $_ -Leaf }) -join ", "),
+  $(if ($Device) { $Device } else { "default" }), $(if ($Grf) { "GRF (the register-file sweep)" } elseif ($AttnKit) { "A (the attention kit)" } else { $Phases }), $(if ($Quick) { ", quick" } else { "" }), [DateTime]::UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'"))
 try { git -C $root log -1 --format='commit %h %ad' --date=short 2>$null } catch {}
 # (2026-11-21: another inferzero run on the GPU at the same time made a whole phase's numbers wrong, the 4B's MTP 2-2.5x
 #  "slower" among them: wait for it, up to 30 minutes, then go on with a warning)
@@ -824,8 +977,17 @@ for ($w = 0; $w -lt 180; $w++) {
 }
 if (@(Get-Process runz, serverz, xw_peak -ErrorAction SilentlyContinue).Count) { Write-Host "Still running after 30 minutes: going on, but the numbers may be low" -ForegroundColor Yellow }
 Start-Phase "warm-up" 1
-$o = Invoke-Runz $(if ($Model) { $Model } else { $MoeModel }) "" @("--bench-pp", "1024", "--n", "1")
+$o = Invoke-Runz $m0 "" @("--bench-pp", "1024", "--n", "1")
 $o | Where-Object { $_ -match '^inferzero: (GPU|XMX|H8|the H8|prompt attention|kernels compiled)|^loaded:' } | Select-Object -First 8
+if ($Grf) {
+  # (the register-file sweep alone; the other phases not run)
+  Grf-Sweep (Kind-Of $o)
+  Write-Progress -Activity "gpu_sweep" -Completed
+  Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $state -Recurse -Force -ErrorAction SilentlyContinue
+  Write-Output ""; Write-Output ("done: paste everything above into your GPU's issue, and attach {0}" -f $script:grfFile)
+  exit 0
+}
 if ($AttnKit) {
   # (the kit alone: -Model's part, -MoeModel's part or both; the other phases not run)
   Attn-Kit (Kind-Of $o)
