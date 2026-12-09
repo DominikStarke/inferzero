@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, runz ends when a split model gives up on a GPU** (`zero/mgpu/engine_tp.h` tp_gave_up_exit,
+  `zero/runz.cpp` main; #131):
+  - Before: catduckgnaf's Pro B50 (Linux), `ARC_TP_OVERLAP=1 ARC_TP_SIM=1 --gpus 3`. "no sum completed for 120 s",
+    "GPU 0 does not answer: given up on", then no exit: 215 % CPU after 11 minutes, killed by hand, dmesg clean. On
+    the 3 real cards the same run is fine.
+  - After: when the split gives up on a GPU outside serverz, runz's main ends with `_Exit` and code 5 (gpufail's
+    Other) as soon as the error is printed: no destructors or exit handlers, which can wait on the threads given up on.
+    A 20 s backstop ends the process if anything still blocks before that. serverz is unchanged.
+  - Checked on the laptop (Windows), the 4B, `ARC_TP_SIM=1 --gpus 3 ARC_TP_TIMEOUT=10 ARC_TP_HANG=1:5`, with
+    `ARC_TP_OVERLAP` 0 and 1: the error, then exit code 5 after ~30 s. On main the same runs exit with code 1 after
+    ~30 s, so the Windows path did not spin. The spin is Linux's, not reproduced here.
+  - Not reproduced: the hang itself. SIM + OVERLAP over 3 and 2 runs clean here, even with every simulated shard
+    forced onto one compute queue (a temporary local build).
+  - Speed, accuracy and memory: unchanged (only the path after a give-up).
+
 - **2026-12-10, Qwen4's precise mode batches its slots** (`zero/engine_slots.h` batch_ok; #151):
   - Before: `batch_ok` required int8 attention, and Qwen4's default precise mode turns it off (f32 scores), so its
     slots ran one at a time, on one GPU and on every split. zchef2k's 2 x A770 (`serverz --split layer`, no `--mtp`):

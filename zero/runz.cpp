@@ -815,11 +815,19 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
 static int run_main(int argc, char** argv);
 int main(int argc, char** argv) {
   full_speed_process();
+  // (a split model that gave up on a GPU: no destructors or exit handlers, which could wait on the threads it left
+  //  running; code 5, gpufail's Other; engine_tp.h tp_gave_up_exit)
+  auto leave = [](int code) {
+    if (!tp_gave_up().load()) return code;
+    fflush(stdout);
+    fflush(stderr);
+    _Exit(gpufail::Other);
+  };
   try {
-    return run_main(argc, argv);
+    return leave(run_main(argc, argv));
   } catch (const std::exception& e) {
     zlog::eprintf("error: %s\n", e.what());
-    return 1;
+    return leave(1);
   }
 }
 

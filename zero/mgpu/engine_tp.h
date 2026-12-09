@@ -921,6 +921,28 @@ inline void Engine::tpo_free() {
   tpo_ = nullptr;
 }
 
+// A split model that gave up on a GPU outside serverz (runz, the tools): the process ends, with the error said and
+// gpufail's code 5. The threads given up on are left running (detached at shutdown), and the way out after the error
+// could block on them: catduckgnaf's B50, ARC_TP_OVERLAP=1 under ARC_TP_SIM=1 --gpus 3, said "given up on" and spun
+// at 215 % CPU for 11 minutes without exiting (#131, 2026-12-10). The call's error still goes to its caller, which
+// says it and returns (runz's main ends at once when tp_gave_up() is set); if the process is still here 20 s later,
+// it ends from here. serverz keeps running: its split model is broken until loaded again, and the request gets the
+// error.
+inline std::atomic<bool>& tp_gave_up() {
+  static std::atomic<bool> v{false};
+  return v;
+}
+inline void tp_gave_up_exit() {
+  if (tp_gave_up().exchange(true)) return;
+  std::thread([] {
+    std::this_thread::sleep_for(std::chrono::seconds(20));
+    LOG_ERR("inferzero: the split model gave up on a GPU and the process did not end within 20 s: ended here\n");
+    fflush(stdout);
+    fflush(stderr);
+    _Exit(gpufail::Other);
+  }).detach();
+}
+
 // N shards of one model, each on its own GPU and thread; forward() runs them together and joins their logits.
 class TpEngine {
  public:
@@ -1666,6 +1688,7 @@ class TpEngine {
               " (it hangs?); restart (or load the model again)"));
           zlog::eprintf("inferzero: GPU %d does not answer: given up on\n", r);
         }
+      if (!comm_.served) tp_gave_up_exit();  // (runz and the tools: the process ends, below)
       pending_ = 0;
       comm_.fault = true;
       broken_ = true;
