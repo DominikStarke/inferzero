@@ -12,10 +12,11 @@
     c = (c + 15) / 16 * 16;
     if (hp.ds41) return ds_ctx_buf_bytes(c);  // (DeepSeek-V4.1: its own caches and buffers, zero/engine_ds41.h)
     size_t n = 4 * (size_t)std::max(c / 256 + 1, 512) * hp.n_head * (hp.head_dim + 2) * 4;  // apart_
-    if (hp.n_qsa) n += (size_t)256 * qsa_blocks(c) * 4 + (size_t)max_chunk * qsa_mask_words(c) * 4;  // QSA scores, masks
+    if (stage_qsa_count() > 0)
+      n += (size_t)256 * qsa_blocks(c) * 4 + (size_t)max_chunk * qsa_mask_words(c) * 4;  // QSA scores, masks
     if (lm_stream_alloc()) {  // (as alloc_buffers makes it; DeepSeek-V4.1 returned above)
       const int seg = lm_seg_for(c);
-      n += (size_t)(seg + max_chunk) * (hp.hce() + (hp.ple_layer >= 0 ? hp.n_embd : 0)) * 4;  // x_all_ (+ PLE rows)
+      n += (size_t)(seg + max_chunk) * (hp.hce() + (has_ple() ? hp.n_embd : 0)) * 4;  // x_all_ (+ PLE rows)
     }
     return n;
   }
@@ -78,16 +79,18 @@
       int nl = mtp_block_ ? 1 : 0;
       for (const Layer& L : layers_) nl += !hp.recurrent(L.il);
       n += (size_t)nl * hp.n_head_kv * c * kv_pos_bytes();
-      n += (size_t)hp.n_qsa * qsa_blocks(c) * hp.qsa_dim * 4;  // QSA pooled keys
+      n += (size_t)stage_qsa_count() * qsa_blocks(c) * hp.qsa_dim * 4;  // QSA pooled keys
     }
     return n;
   }
+  size_t qsa_tail_bytes() const { return qsa_host() < 0 ? (size_t)stage_qsa_count() * 4096 : 0; }
   // GPU bytes of the server's two recurrent-state snapshots
   size_t snapshot_bytes() const {
     if (hp.inkling) return 2 * (ink_conv_bytes() + (size_t)hp.n_embd * 4);  // (the conv arena, the drafter's row)
     size_t n = 0;
     for (const Layer& L : layers_)
       if (hp.recurrent(L.il)) n += state_bytes() + conv_bytes();
+    n += qsa_tail_bytes();
     return 2 * (n + (has_mtp ? (size_t)hp.n_embd * 4 : 0));
   }
   uint64_t device_mem() const {
@@ -235,6 +238,7 @@
         hsnap_.S.push_back(read_buf(L.S, state_bytes()));
         hsnap_.S.push_back(read_buf(L.conv_state, conv_bytes()));
       }
+    if (qsa_tail_buf_) hsnap_.qtail = read_buf(qsa_tail_buf_, qsa_tail_buf_->size);
     if (has_mtp) {
       flush_mtp_pending();
       hsnap_.h = read_buf(hlast_, mtp_hw() * 4);
@@ -261,6 +265,7 @@
         write_buf(L.S, hsnap_.S[k++]);
         write_buf(L.conv_state, hsnap_.S[k++]);
       }
+    if (qsa_tail_buf_ && !hsnap_.qtail.empty()) write_buf(qsa_tail_buf_, hsnap_.qtail);
     if (has_mtp) {
       write_buf(hlast_, hsnap_.h);
       pend_toks_.clear();
@@ -268,7 +273,7 @@
     pos = hsnap_.pos;
     // verify() embeds directly, without forward()'s PLE predecessor refresh.
     // The restored convolution state owns the history for this checkpoint.
-    if (hp.ple_layer >= 0) ple_sync();
+    if (has_ple()) ple_sync();
     return true;
   }
 
@@ -323,7 +328,7 @@
   int ckpt_pos(int i) const { return ckpts_[i].pos; }
   template <class HS>  // (HostSnap: declared further down, zero/engine_sessions.h)
   static size_t host_snap_bytes(const HS& s) {
-    size_t n = s.h.size();
+    size_t n = s.h.size() + s.qtail.size();
     for (const auto& v : s.S) n += v.size();
     for (const auto& v : s.ds) n += v.size();
     for (const auto& v : s.ring) n += v.size();
@@ -424,6 +429,7 @@
     add(hlast_);
     add(hpend_);
     add(hver_);
+    add(qsa_tail_buf_);
     add(qsa_bak_);  // (the QSA 27B: a slot's tails before its verification pass, settled later)
     for (auto& D : dfl_l_) { add(D.rk); add(D.rv); }
     if (dfl_) {
@@ -514,7 +520,10 @@
     }
     const int Mp = 16;
     if (pp_first()) embed(toks.data(), B, Mp);
-    else pp_load(0, B, Mp, x_);  // (a layer split's later stage: the stage before's rows, zero/mgpu/engine_pp.h)
+    else {
+      pp_load(0, B, Mp, x_);  // (a layer split's later stage: the stage before's rows, zero/mgpu/engine_pp.h)
+      if (has_ple()) ple_embed(toks.data(), B);
+    }
     // (DFlash2: every row's features go to the first accumulator; each slot's ring takes its row below)
     pos = 0;
     dfl_cap_lo_ = dfl_cap_base_ = 0;
@@ -794,6 +803,7 @@
           n += state_bytes() + conv_bytes() + 2 * (size_t)(1 + kMaxDrafts) * hp.conv_dim() * 4 +
                (size_t)(1 + kMaxDrafts) * 2 * hp.ssm_nv * 4;
       }
+    n += qsa_tail_bytes();
     if (has_mtp) n += mtp_hw() * 4 * (1 + max_drafts() + 1 + max_drafts());  // (hlast_, hpend_, hver_)
     n += dfl_l_.size() * 2 * (size_t)dfl_R_ * dfl_nkv_ * 128 * 4;
     if (dfl_) n += (size_t)batch_rows_ * hp.n_embd * 4;

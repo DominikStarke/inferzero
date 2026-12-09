@@ -15,7 +15,7 @@
       hc_gate_ = buf(M * hp.hce() * 4);
       hc_lo_ = buf(M * (size_t)std::max(layers_[0].hc_down[0].N, out_hc_down_.N) * 4);
       hco_ = buf(M * hp.n_embd * 4);
-      if (hp.ple_layer >= 0) {
+      if (has_ple()) {
         ple_emb_ = buf(M * hp.n_embd * 4);
         hc_bak_ = buf(conv_bytes() - ple_hist_off());
         ple_sv_ = buf((size_t)(1 + kMaxDrafts) * hp.hce() * 4);
@@ -23,8 +23,8 @@
         if (!opt.dry) {  // the PLE conv history inside the PLE layer's recurrent state (see conv_bytes)
           cl_buffer_region r{ple_hist_off(), (size_t)ple_hist() * hp.hce() * 4};
           cl_int err;
-          ple_hist_ = clCreateSubBuffer(layers_[hp.ple_layer].conv_state, CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION,
-                                        &r, &err);
+          ple_hist_ = clCreateSubBuffer(layers_[ple_local()].conv_state, CL_MEM_READ_WRITE,
+                                        CL_BUFFER_CREATE_TYPE_REGION, &r, &err);
           CL_CHECK(err);
           mems_.push_back(ple_hist_);
         }
@@ -32,7 +32,7 @@
     }
     // (QSA: Flash Next's and the QSA 27B's indexer buffers. Inside the Flash Next block before 2026-11-21, so a dense
     //  model's indexer GEMM wrote through a buffer never made: the QSA 27B's KL 3.26 with every block selected)
-    if (hp.n_qsa) {
+    if (stage_qsa_count() > 0) {
       qsa_ixo_ = buf(M * (size_t)(1 + hp.qsa_heads) * hp.qsa_dim * 4);
       qsa_qx_ = buf(M * (size_t)hp.qsa_heads * hp.qsa_dim * 4);
       qsa_sc_ = buf((size_t)256 * qsa_blocks(ctx) * 4 + 64);
@@ -231,7 +231,7 @@
       lm_seg_ = lm_seg_for(ctx);
       const size_t rows = (size_t)lm_seg_ + max_chunk;
       x_all_ = buf(rows * hp.hce() * 4);
-      cl_mem ple_all = hp.ple_layer >= 0 ? buf(rows * hp.n_embd * 4) : nullptr;
+      cl_mem ple_all = has_ple() ? buf(rows * hp.n_embd * 4) : nullptr;
       for (size_t r0 = 0; r0 + max_chunk <= rows; r0 += max_chunk) {
         cl_buffer_region reg{r0 * hp.hce() * 4, (size_t)max_chunk * hp.hce() * 4};
         cl_int err;

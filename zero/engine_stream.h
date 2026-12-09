@@ -1328,13 +1328,31 @@
       //  its cache position: ops_flashnext.cl QSA_TAIL_POS, fix/qsa-mrope; both inside the 4 KB page qsa_tail_off gives)
       const size_t tail_bytes = (size_t)(L.qr - 1) * hp.qsa_dim * 4 + 16;
       if (tail_bytes > 4096) throw std::runtime_error("QSA: a compress ratio of " + std::to_string(L.qr) + " does not fit its tail page");
-      if (!opt.dry) {  // its tail raw keys inside a recurrent state (see conv_bytes, qsa_host)
-        cl_buffer_region r{qsa_tail_off(L.qsa_i), tail_bytes};
-        cl_int err;
-        L.qtail = clCreateSubBuffer(layers_[qsa_host()].conv_state, CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &r, &err);
-        CL_CHECK(err);
-        mems_.push_back(L.qtail);
-      }
     }
+  }
+  // Binds every loaded QSA layer's tail sub-buffer after all recurrent layers in this stage have allocated conv_state
+  // (a stage starting at an attention layer allocates conv_state later; one with no recurrent layer uses qsa_tail_buf_)
+  void bind_qsa_tails() {
+    if (qsa_n_ == 0) return;
+    const int qh = qsa_host();
+    if (qh < 0 && !qsa_tail_buf_) {
+      const size_t sz = (size_t)qsa_n_ * 4096;
+      qsa_tail_buf_ = buf(sz);
+      if (!opt.dry) fill(qsa_tail_buf_, sz);
+    }
+    if (opt.dry) return;
+    cl_mem parent = qh >= 0 ? layers_[qh].conv_state : qsa_tail_buf_;
+    const size_t base = qh >= 0 ? qsa_tail_off(0) : 0;
+    auto bind_one = [&](Layer& L) {
+      if (L.qsa_i < 0 || L.qtail) return;
+      const size_t tail_bytes = (size_t)(L.qr - 1) * hp.qsa_dim * 4 + 16;
+      cl_buffer_region r{base + (size_t)L.qsa_i * 4096, tail_bytes};
+      cl_int err;
+      L.qtail = clCreateSubBuffer(parent, CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, &r, &err);
+      CL_CHECK(err);
+      mems_.push_back(L.qtail);
+    };
+    for (auto& L : layers_) bind_one(L);
+    if (mtp_block_) bind_one(mtp_);
   }
 
