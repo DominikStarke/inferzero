@@ -227,7 +227,9 @@
   // rs, ur: the rows' rotary positions as attn_prep takes them, cache position + rs, or with ur each row's own (t, h,
   // w) from rpos_ (an image's rows; not in batched passes). The indexer's queries and pooled keys are rotated at them,
   // as llama.cpp rotates them (2026-12-04, fix/qsa-mrope: before, at the cache position, wrong past an image)
+  bool qsa_listed_ = false;  // (the last qsa_seq wrote the seen tiles' list, qsa_tl_, for its rows)
   bool qsa_seq(Layer& L, int r0x, int T, int pos0, int rs, int ur) {
+    qsa_listed_ = false;
     if (hp.qsa_off) return false;
     const int QR = L.qr, D = hp.qsa_dim, H = hp.qsa_heads, ldx = (1 + H) * D, ntop = hp.qsa_topk / QR;
     const std::string defs = qsa_defs(L);  // (the QSA 27B: -DQSA_PRE, each raw key RMS-normed with its pre_weight as it is
@@ -285,8 +287,14 @@
         run("qsa_score", k, 2, gws, lws);
       }
       {
-        cl_kernel k = kernel("ops", defs, "qsa_select");
+        // (up to 8 rows: the seen tiles' list too, for the decode split, where its words a thread fit, QSA_LW)
+        qsa_listed_ = T <= 8 && qsa_tl_ && attn_plan().qsl && (qmw + 255) / 256 <= 8;
+        cl_kernel k = kernel("ops", defs + (qsa_listed_ ? " -DQSA_LIST" : ""), "qsa_select");
         set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
+        if (qsa_listed_) {
+          int tls = qsa_tls(ctx);
+          set_args(k, 7, qsa_tl_, tls);
+        }
         size_t gws[2] = {256, (size_t)R}, lws[2] = {256, 1};
         run("qsa_select", k, 2, gws, lws);
       }
@@ -324,15 +332,28 @@
       return;
     }
     const int hs = attn_hs_for(hpg), nsp = hpg / hs;
+    // (the plan's qsl: the split over the row's seen tiles, qsa_tl_, toward dec_sg sub-groups, at most apart_'s 512
+    //  splits; 0: the earlier key ranges, 32-256 keys a split toward 512 sub-groups)
+    const bool qlist = qsa_listed_;
     cl_kernel kd = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-                                     " -DHS=" + std::to_string(hs) + " -DTPW=1" + sb_opt(hd) + q, "attn_decode");
+                                     " -DHS=" + std::to_string(hs) + " -DTPW=1" + sb_opt(hd) + q + (qlist ? " -DQLIST" : ""),
+                          "attn_decode");
     int nn = nh, hdd = hd, cp = ctx, w = 0;
+    if (qlist && attn_plan().qsl == 2) qsa_list_check(L, T, pos0);
     for (int t = 0; t < T; ++t) {
       const int p = pos0 + t;
       int S = 256;
       while (S > 32 && (p / S + 1) * nkv * nsp < 512) S /= 2;
       int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
+      if (qlist) {
+        const int tiles = std::min(p / 16 + 1, hp.qsa_topk + 16), gs = nkv * nsp;
+        ns = std::clamp((attn_plan().dec_sg + gs - 1) / gs, 1, std::min(512, tiles));
+      }
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
+      if (qlist) {
+        int tls = qsa_tls(ctx);
+        set_args(kd, 16, qsa_tl_, tls, ns);
+      }
       size_t gws[2] = {(size_t)ns * 16, (size_t)(nkv * nsp)}, lws[2] = {16, (size_t)nsp};
       launch_bytes(attn_bytes(nkv, hd, p + 1, 1, nh, ns), attn_ops(nh, hd, p, 1, hp.qsa_topk));
       run("attention", kd, 2, gws, lws);
@@ -536,6 +557,35 @@
     for (cl_mem& m : bufs) free_buf(m);
     return worst;
   }
+  // (the plan's qsl=2, a test: each listed row's tiles against the tiles the mask lets attn_fa see, read back on the
+  //  host: a key k <= pos is seen if it lies in the incomplete tail (k >= nv x qr) or its block's mask bit is set. A
+  //  difference is said with its layer, row and position; a summary line every 1,000 rows)
+  void qsa_list_check(const Layer& L, int T, int pos0) {
+    const int qmw = qsa_mask_words(ctx), tls = qsa_tls(ctx), qr = std::max(1, L.qr);
+    std::vector<uint32_t> mk((size_t)T * qmw);
+    std::vector<int32_t> tl((size_t)T * tls);
+    CL_CHECK(clEnqueueReadBuffer(cl_.queue, qsa_mask_, CL_TRUE, 0, mk.size() * 4, mk.data(), 0, nullptr, nullptr));
+    CL_CHECK(clEnqueueReadBuffer(cl_.queue, qsa_tl_, CL_TRUE, 0, tl.size() * 4, tl.data(), 0, nullptr, nullptr));
+    static long rows = 0, bad = 0;
+    for (int m = 0; m < T; ++m) {
+      const int pos = pos0 + m, nv = (pos + 1) / qr;
+      std::vector<int> want;
+      for (int t = 0; t <= pos / 16; ++t) {
+        bool seen = false;
+        for (int k = t * 16; k < t * 16 + 16 && k <= pos && !seen; ++k)
+          seen = k >= nv * qr || ((mk[(size_t)m * qmw + (k / qr) / 32] >> ((k / qr) & 31)) & 1u);
+        if (seen) want.push_back(t);
+      }
+      const int32_t* got = tl.data() + (size_t)m * tls;
+      bool same = got[0] == (int)want.size();
+      for (size_t i = 0; same && i < want.size(); ++i) same = got[1 + i] == want[i];
+      ++rows;
+      if (!same && ++bad <= 20)
+        zlog::eprintf("inferzero: qsl check: layer %d row %d position %d: the list has %d tiles, the mask %zu%s\n", L.il,
+                      m, pos, got[0], want.size(), got[0] == (int)want.size() ? " (other tiles)" : "");
+    }
+    if (rows % 1000 < (long)T) zlog::eprintf("inferzero: qsl check: %ld rows, %ld differ\n", rows, bad);
+  }
   void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
     if (T > 8) {
       int nt = 0, nhw = 0;
@@ -552,14 +602,29 @@
       }
     }
     const bool split = T <= 8 && pos0 + T > 128;
-    const int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
-    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + " -DFA_QSA" +
-                             (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + fa_u1_def() + attn_fa_defs();
+    // (the plan's qsl: the split over the row's seen tiles where qsa_select listed them (sparse rows), toward dec_sg
+    //  sub-groups, at most fa_part_'s 512 splits a row over the 8 rows' room (8 x 64); else the earlier split, equal
+    //  shares of every tile, 8 tiles a split up to 64)
+    const bool qlist = split && sparse && qsa_listed_;
+    const int gq = fa_gq(), hgs = hp.n_head / gq;
+    int ns = split ? std::min(64, ((pos0 + T + 15) / 16 + 7) / 8) : 1;
+    if (qlist) {
+      const int tiles = std::min((pos0 + T + 15) / 16, hp.qsa_topk + 16);  // (seen tiles at most: a key each, the tail)
+      ns = std::clamp((attn_plan().dec_sg + hgs - 1) / hgs, 1, std::min(512 / T, tiles));
+    }
+    const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" +
+                             (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + (qlist ? " -DFA_QLIST" : "") +
+                             fa_u1_def() + attn_fa_defs();
     cl_kernel k = kernel("ops", defs, "attn_fa");
     int cap = ctx, nh = hp.n_head, nkv = hp.n_head_kv, pp = pos0, tt = T;
     int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
     set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, nkv, pp, tt, o_, qsa_mask_, qmw, qr);
     if (split) set_args(k, 12, ns, fa_part_);
+    if (qlist) {
+      int tls = qsa_tls(ctx);
+      set_args(k, 14, qsa_tl_, tls);
+      if (attn_plan().qsl == 2) qsa_list_check(L, T, pos0);
+    }
     size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)((T * ns + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
     launch_flops(attn_f_bytes(nkv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0));
     run("attention", k, 3, gws, lws);
