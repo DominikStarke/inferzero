@@ -165,12 +165,14 @@ struct Slru : Lru {
 // tier holds is no SSD read. old: what the SSD reads goes into the tier while it has room, and stays (the engine before
 // ARC_XTIER_COMP). comp: ARC_XTIER_COMP's complement: the SSD's reads stay out; an expert the cache drops goes in if it
 // is not there and there is room; one the cache takes from the tier leaves it. evict: the complement whose full tier
-// drops its least recently demoted expert for the new one (an exclusive two-level LRU)
+// drops its least recently demoted expert for the new one (an exclusive two-level LRU). Prompt chunks (#123, 2026-12-09:
+// a chunk sweeps the layers in order and touches nearly every expert, so oldest-first evicts exactly what the next
+// chunk needs): scan keeps a full tier as it is (the demotion dropped), mru evicts the newest record instead
 struct Tier {
-  bool comp = false, evict = false;
+  bool comp = false, evict = false, scan = false, mru = false;
   size_t cap = 0;
   Od in;  // (front: the least recently demoted)
-  int64_t ssd = 0, hits = 0, lost = 0, ssd_late = 0, reread = 0;
+  int64_t ssd = 0, hits = 0, lost = 0, ssd_late = 0, reread = 0, ssd_prompt = 0;
   KeySet seen;  // (experts read or held before: an SSD read of one is a re-read, not a first touch)
   const bool* late = nullptr;  // (the second half of the trace's generation calls)
 };
@@ -191,6 +193,7 @@ struct LruT : Lru {
         if (t->comp) t->in.del(k);
       } else {
         ++t->ssd;
+        if (prompt) ++t->ssd_prompt;
         if (t->late && *t->late) ++t->ssd_late;
         if (!t->seen.insert(k).second) ++t->reread;
         if (!t->comp && t->in.size() < t->cap) t->in.add(k);
@@ -199,7 +202,11 @@ struct LruT : Lru {
         const int v = victim(cur);
         od.del(v);
         if (t->comp && !t->in.has(v)) {
-          if (t->in.size() >= t->cap && t->evict && t->cap > 0) t->in.pop_front(), ++t->lost;
+          if (t->in.size() >= t->cap && t->evict && t->cap > 0 && !(prompt && t->scan)) {
+            if (prompt && t->mru) t->in.del(t->in.order.back());
+            else t->in.pop_front();
+            ++t->lost;
+          }
           if (t->in.size() < t->cap) t->in.add(v); else ++t->lost;
         }
       }
@@ -414,17 +421,17 @@ int main(int argc, char** argv) {
     for (double f : tiers) {
       printf("  tier %.2f (%lld records), cache + tier %.0f %% of the experts:\n", f, (long long)(f * h.NL * h.NE),
              100.0 * (cached + f * h.NL * h.NE) / ((double)h.NL * h.NE));
-      const char* names[3] = {"old", "complement", "complement+evict"};
-      for (int m = 0; m < 3; ++m) {
+      const char* names[5] = {"old", "complement", "complement+evict", "+evict, scan", "+evict, mru"};
+      for (int m = 0; m < 5; ++m) {
         Tier t;
-        t.comp = m >= 1, t.evict = m == 2;
+        t.comp = m >= 1, t.evict = m >= 2, t.scan = m == 3, t.mru = m == 4;
         t.cap = (size_t)(f * h.NL * h.NE);
         t.late = &g_late;
         int64_t gm, pr;
         run(h, calls, [&t](int n, const std::vector<int>& k) -> Policy* { return new LruT(n, k, &t); }, nullptr, gm, pr);
-        printf("    %-17s SSD %8lld, second half %7lld, re-reads %7lld | tier %8lld | %s %lld\n", names[m],
-               (long long)t.ssd, (long long)t.ssd_late, (long long)t.reread, (long long)t.hits,
-               m == 2 ? "evicted" : "dropped (full)", (long long)t.lost);
+        printf("    %-17s SSD %8lld (prompt %8lld), second half %7lld, re-reads %7lld | tier %8lld | %s %lld\n",
+               names[m], (long long)t.ssd, (long long)t.ssd_prompt, (long long)t.ssd_late, (long long)t.reread,
+               (long long)t.hits, m >= 2 ? "evicted / dropped" : "dropped (full)", (long long)t.lost);
       }
     }
     return 0;
