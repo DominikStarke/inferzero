@@ -602,7 +602,7 @@ struct ExpertStore {
     give_back(layers[l].rec, p);
     return false;
   }
-  std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0}, comp_evicted{0};
+  std::atomic<uint64_t> comp_demoted{0}, comp_lost{0}, comp_reused{0}, comp_evicted{0}, comp_scan{0};
   // (issue #133: the most tier bytes at once in records copied into but not yet published, or freed but not yet
   //  given back (ensure's chain until its copies ran, a deep prefetch's demotions until join): room not in the tier)
   std::atomic<uint64_t> comp_wait_peak{0};

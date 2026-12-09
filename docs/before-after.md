@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the RAM tier evicts nothing on prompt chunks** (#123; `zero/xcache.h` demote, `ARC_XTIER_SCAN`):
+  - Before: in complement mode a full tier took the record of the expert demoted longest ago for every demotion. A
+    prompt chunk sweeps the layers in order, so it evicted what the next chunk read again (a B580, the 35B, ~7x the
+    shortfall a chunk: 31.7 GB over three chunks, 12,073 evicted).
+  - After: on a prompt chunk with the tier full, the demotion is dropped ("on prompts" in the experts line);
+    generation keeps the two-level LRU.
+  - `bench/xtrace_sim --tier` (now with these rules and the prompt's reads apart) on a laptop trace: Qwen3.6 35B-A3B
+    UD-IQ4_XS, 15,396 prompt tokens in chunks of 2,048, then 256 tokens, a 22 % cache (`ARC_XCACHE_GB=3.3`), SSD reads
+    of records, old rule -> this:
+
+    | Tier (cache + tier) | All | Prompt | Generation's second half | Re-reads |
+    |---|---|---|---|---|
+    | 0.30 (52 %) | 24,845 -> 20,535 | 16,623 -> 12,371 | 3,251 -> 3,251 | 17,100 -> 12,790 |
+    | 0.50 (72 %) | 20,328 -> 13,800 | 16,559 -> 10,291 | 1,105 -> 1,112 | 12,583 -> 6,055 |
+    | 0.63 (85 %) | 17,398 -> 10,242 | 16,300 -> 8,988 | 338 -> 298 | 9,653 -> 2,497 |
+    | 0.68 (90 %) | 12,917 -> 9,214 | 12,493 -> 8,461 | 97 -> 136 | 5,172 -> 1,469 |
+    | 0.73 (95 %) | 8,288 -> 7,872 | 8,030 -> 7,570 | 14 -> 20 | 543 -> 127 |
+
+    Evicting the newest record on prompts instead gave the same within 0.3 %; dropping the demotion is simpler.
+  - The laptop (an iGPU, no tier): the same trace's run A B B A with `ARC_XTIER_SCAN=0` / `1`, logits 7E3DDA604DCC836E
+    in all four. A B580 owner's run measures the real tier.
+
 - **2026-12-09, Qwen4: the system-prompt cut covers the request's system messages** (#147; `system_end`,
   `tools/server.cpp`):
   - Before: the cut ended after Qwen4's own first system turn (the effort line, the tools), 13 tokens without tools, so

@@ -941,6 +941,11 @@ struct XCache {
   //  (its thread reads the tier), the layer ensure() serves now (ARC_XCPU's CPU reads its records) and the one before)
   std::list<std::pair<int, char*>> tq_;
   int ens_l_ = -1;  // (the layer of the latest ensure())
+  std::atomic<bool> prompt_now_{false};  // (the latest ensure() served a prompt chunk: demote's scan rule, below)
+  static bool tier_scan() {
+    static const bool on = !getenv("ARC_XTIER_SCAN") || atoi(getenv("ARC_XTIER_SCAN")) != 0;
+    return on;
+  }
   void tier_publish(int l, int e, char* rec) {
     if (!st.publish(l, e, rec)) return;
     tq_.push_back({l * NE + e, rec});
@@ -990,6 +995,13 @@ struct XCache {
       if (it != chain->end() && !it->second.empty()) d = it->second.back(), it->second.pop_back();
     }
     if (!d) d = st.comp_new(rec);
+    // (a prompt chunk with the tier full: the demotion is dropped, no older record evicted for it (#123, 2026-12-09).
+    //  A chunk sweeps the layers in order and touches nearly every expert, so evicting the record demoted longest ago
+    //  took exactly what the next chunk needed: a B580 Qwen3.6 35B read ~7x the shortfall a pass. bench/xtrace_sim
+    //  --tier, the laptop's trace of the 35B (15K-token prompt in chunks of 2,048, 256 tokens), a 22 % cache and a 63 %
+    //  tier: SSD reads 17,398 -> 10,242, the prompt's 16,300 -> 8,988, the generation's second half 338 -> 298.
+    //  Generation keeps evicting oldest first. ARC_XTIER_SCAN=0: evict on prompts too, as before)
+    if (!d && prompt_now_.load(std::memory_order_relaxed) && tier_scan()) { ++st.comp_scan; return false; }
     if (!d) d = tier_evict(rec);
     if (!d) { ++st.comp_lost; return false; }
     ZE_CHECK(zeCommandListAppendMemoryCopy(cl, d, src, rec, nullptr, 0, nullptr));
@@ -1370,6 +1382,7 @@ struct XCache {
     const zrt::WhyDefault why_("expert cache: ensure");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     trace_ensure(l, ids, n, prompt);
     ens_l_ = l;  // (complement mode: tier_evict leaves this layer's records alone)
+    prompt_now_.store(prompt, std::memory_order_relaxed);
     // (a deep prefetch of another layer keeps running, unless it uses this layer's staging half)
     if (pf_layer_ < 0 || pf_layer_ == l || pf_layer_ % 2 == l % 2) join();
     const int busy = pf_.joinable() ? pf_layer_ : -1;

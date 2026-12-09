@@ -2,6 +2,14 @@
 
 ## 2026-12-07 (unreleased)
 
+- **MoE models from the SSD: long prompts keep the RAM tier's experts (#123).** With the GPU's expert cache and the
+  RAM tier together short of every expert, a full tier evicted the expert demoted longest ago for each new one. A
+  prompt chunk sweeps the layers in order and touches nearly every expert, so that evicted exactly what the next chunk
+  needed: a B580 read about 7 times the shortfall each chunk. Now a full tier keeps what it holds during prompt chunks;
+  generation still evicts oldest first. In a simulation of a 15K-token prompt and 256 tokens on Qwen3.6 35B (a 22 %
+  cache, a 63 % tier), the SSD reads fell 41 % (the prompt's 45 %), and generation's stayed as low. Answers are the same
+  bit for bit. `ARC_XTIER_SCAN=0` restores the old rule. Discrete cards only: iGPUs have no RAM tier.
+
 - **Qwen4: the request's system message is cached again (#147).** Qwen4's template opens with its own system turn (the
   effort line and the tools), and the request's system / developer messages follow as system turns of their own. The
   server ended the system prompt after the first of them, about 13 tokens, so a long system message was processed
