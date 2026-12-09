@@ -419,7 +419,8 @@ file, cache tables).
   **Uneven too (2026-12-09).** N no longer has to be a multiple of the kv-heads. The GPUs go to the kv-heads as evenly
   as they divide, the first kv-heads one GPU more, and each kv-head's q-heads over its GPUs as evenly as they divide.
   Every GPU still holds one kv-head and a whole number of its q-heads, so the kernels see an ordinary model of one
-  kv-head. 2 kv-heads over 3 GPUs: GPUs 0 and 1 hold 4 q-heads of kv-head 0 each, GPU 2 the 8 of kv-head 1. Over 4 the
+  kv-head. 2 kv-heads over 3 GPUs: GPUs 0 and 1 hold 4 q-heads of kv-head 0 each, GPU 2 the 8 of kv-head 1, so GPU 2
+  has twice the attention work of the other two (8 q-heads against 4). Over 4 the
   layout is the same as before (the 35B's logits over 4 simulated GPUs byte for byte the same).
 
   Flash Next and Qwen4 (qwen4exp) may use it too. Their QSA block choice is one per row from the indexer, which every
