@@ -19,7 +19,15 @@
 - **CPU experts (`ARC_XCPU`) say when they can't run (#146).** The switch is on by default on the B-series, but the CPU
   has no kernels yet for Q3_K / Q4_K / Q5_K / Q6_K experts, so on Q3_K_M / Q4_K_M MoE files it did nothing, and
   nothing said so. The load now prints, for example, "CPU experts (ARC_XCPU): off for 40 of 40 layers: no CPU kernel
-  for Q3_K, Q5_K". The K-quant kernels themselves are queued.
+  for Q3_K, Q5_K". Since the next entry, the K-quants have kernels and the line names only what is left.
+
+- **CPU experts for K-quant MoE files (#146).** `ARC_XCPU` now has AVX2 kernels for Q2_K, Q3_K, Q4_K, Q5_K and Q6_K
+  experts, read from the GGUF or from the RAM tier's copies, so Q3_K_M / Q4_K_M MoE models get the CPU's help on
+  B-series cards too. A test with no model checks each type against the reference dequantization (`test_cpu_kquants`).
+  Qwen4's precise mode now runs both of its passes on the CPU as well. One pass, the rule for other models, put its
+  top token below 98 % of the reference's on the laptop. `ARC_XCPU_Q2=0` / `1` still decides for every model.
+  The laptop, every expert-cache miss on the CPU: KL against f32 0.0038 (prose) / 0.0014 (code), the same top token
+  99.1 / 100 %; 0.44 ms an expert on 9 threads.
 
 - **A register-file sweep for every kernel: `ARC_GRF` and `bench\gpu_sweep -Grf` (a test, no default changes).**
   - `ARC_GRF=all=128` or `all=256` builds every kernel at that register file. `ARC_GRF=attn_q8=256,moe_gateup_q=128`

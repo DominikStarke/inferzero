@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, CPU experts for K-quants** (#146; `zero/cpu/cpu_experts.h` `dot_kq`, `zero/cpu/engine_xcpu.h`
+  `xcpu_q2`):
+  - Before: `ARC_XCPU` had no kernels for Q2_K-Q6_K experts. On Q3_K_M / Q4_K_M MoE files the CPU took none of the
+    misses: every miss was read and copied to the GPU.
+  - After: AVX2 kernels for the five types, in the GGUF layout and the GPU's padded form (`test_cpu_kquants`: 750
+    rows against `dequant_row` in double, both forms bit for bit the same). Qwen4's precise mode runs both passes on
+    the CPU by default (`ARC_XCPU_Q2`; other models keep one pass).
+  - The laptop, Qwen4 35B-A3B UD-IQ4_XS (gate / up IQ4_XS, down Q4_K in all 40 layers: the down products on the new
+    Q4_K kernel; Q2_K / Q3_K / Q5_K / Q6_K checked by `test_cpu_kquants` only, no K_M file on the laptop), a 22 % cache
+    (`ARC_XCACHE_GB=3.3`), `--kl-decode` over 480 positions against f32, every miss on the CPU through the test
+    switch `ARC_XCPU_GGUF=1` (an iGPU has no RAM tier):
+
+    | | KL prose (max) | top token | KL code (max) | top token |
+    |---|---|---|---|---|
+    | GPU experts (`ARC_XCPU=0`) | 0.00126 (0.035) | 100 % | 0.00124 (0.024) | 100 % |
+    | CPU, one pass (the old rule) | 0.01099 (0.383) | 96.8 % | 0.01377 (0.332) | 96.5 % |
+    | CPU, both passes (the new default) | 0.00380 (0.198) | 99.1 % | 0.00143 (0.021) | 100 % |
+    | fast mode: GPU / CPU | 0.01566 / 0.01802 | 96.1 / 96.1 % | | |
+
+    (top token: without the reference's near-ties.) The CPU: 0.44 ms an expert, 9 threads, 16,522 experts over 64
+    tokens. Speed on a B-series card with a RAM tier is for the owners to measure.
+
 - **2026-12-09, the RAM tier evicts nothing on prompt chunks** (#123; `zero/xcache.h` demote, `ARC_XTIER_SCAN`):
   - Before: in complement mode a full tier took the record of the expert demoted longest ago for every demotion. A
     prompt chunk sweeps the layers in order, so it evicted what the next chunk read again (a B580, the 35B, ~7x the

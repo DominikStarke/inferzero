@@ -265,7 +265,7 @@
         const bool hit = xc_->cached(L.il, e);
         // (ARC_XCPU: a miss whose record is in the RAM tier goes to the CPU; one that is not is read and copied as
         //  before, which puts it in the tier for the next time)
-        if (xcpu && !hit && xc_->st.ram_src(L.il, e)) {
+        if (xcpu && !hit && (xc_->st.ram_src(L.il, e) || xcpu_gguf_test(L))) {
           xmiss.emplace_back(e, tl1[2 + 3 * t]);
           continue;
         }
