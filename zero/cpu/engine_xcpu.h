@@ -68,6 +68,33 @@ static int xcpu_threads() {
                                                   : std::max(1, (int)std::thread::hardware_concurrency() / 2);
   return t;
 }
+// At load, where ARC_XCPU is on: the MoE layers whose expert types have no CPU kernel (cpux::kern), named once. Those
+// layers keep every expert on the GPU, and before this nothing said so: a Q3_K_M / Q4_K_M MoE file got no CPU experts
+// at all on the B-series, where the switch is on by default (#146, 2026-12-09)
+void xcpu_report() {
+  if (!xcpu_on() || !hp.moe_std || hp.gemma || hp.inkling) return;
+  const char* nm[3] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
+  int moe = 0, off = 0;
+  std::vector<uint32_t> miss;
+  for (int il = 0; il < hp.n_layer; ++il) {
+    const std::string p = "blk." + std::to_string(il) + ".";
+    if (!f_.find(p + nm[0])) continue;
+    ++moe;
+    bool lack = false;
+    for (int i = 0; i < 3; ++i) {
+      const GgufTensor* t = f_.find(p + nm[i]);
+      if (!t || (cpux::kern(t->type, false).dot && cpux::kern(t->type, true).dot)) continue;
+      lack = true;
+      if (std::find(miss.begin(), miss.end(), t->type) == miss.end()) miss.push_back(t->type);
+    }
+    off += lack;
+  }
+  if (!off) return;
+  std::string names;
+  for (uint32_t t : miss) names += (names.empty() ? "" : ", ") + std::string(ggml_type_name(t));
+  LOG_INF("CPU experts (ARC_XCPU): off for %d of %d layers: no CPU kernel for %s (those layers' experts stay on the GPU)\n",
+          off, moe, names.c_str());
+}
 // (this layer's experts all have CPU kernels, separate gate / up, a down width the activations' blocks divide)
 bool xcpu_layer_ok(const Layer& L) {
   // (DeepSeek-V4.1 since 2026-11-19: its MXFP4 / Q5_1 / Q8_0 experts and its SwiGLU clamp; Gemma 4 not: gate_up fused)

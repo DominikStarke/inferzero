@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, Qwen4: the system-prompt cut covers the request's system messages** (#147; `system_end`,
+  `tools/server.cpp`):
+  - Before: the cut ended after Qwen4's own first system turn (the effort line, the tools), 13 tokens without tools, so
+    the request's system message was processed on every request.
+  - After: a run of system turns counts as one system prompt; the host snapshot and the prefix file sit after all of
+    them. Other templates write one system turn: their cut is the same.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, serverz `--fast --slots 1`, a 3.7K-token system message (7.6K with a
+    developer message and tools), requests that differ only in the user message, time to first token:
+    - one system message: cached 13 -> 3,756 of 3,772 tokens, 10.3 / 10.5 -> 0.41 / 0.35 s;
+    - system + developer + tools: cached 147 -> 7,633 of 7,646, 21.4 -> 0.38 s;
+    - another conversation in between, then the first system message again: cached 0 -> 3,756 (prefix file loaded in
+      0.11 s), 10.8 -> 0.48 s;
+    - `--slots 2` (each request in an empty slot): the prefix file loaded each time, 3,756 / 7,633 cached, 0.47-0.87 s.
+  - Memory: each prefix file holds the whole system prompt now (115 MB at 3.7K tokens, 158 MB at 7.6K), under
+    `--prefix-cache-gb` as before. Logits unchanged (the cut moves only where the prompt is cached).
+
 - **2026-12-09, precise mode's MoE down projection through decode + GEMM with the mins, opt-in** (`ARC_MOE_Q2_DOWN=1`;
   `zero/gemm/strategies/expert.h`, `gemm.cl` MOE_TILES with 102 / 103, `moe_quant -DMSUM`):
   - Before: Qwen4's Q4_K / Q5_K down projection of a long prompt chunk on `moe_rg`, even with `ARC_MOE_Q2_GEMM`.

@@ -720,7 +720,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     stream_ = hp.moe_std && opt.stream_experts && !getenv("ARC_ZERO_NO_STREAM");
     if (f_.has("inferzero.package") && !stream_)  // (a package keeps its experts only in the expert file)
       throw std::runtime_error("this is an inferzero package: it runs with expert streaming only (no --no-stream)");
-    if (stream_ && !opt.dry) open_experts();
+    if (stream_ && !opt.dry) {
+      open_experts();
+      xcpu_report();  // (#146: the MoE layers ARC_XCPU cannot take, named once)
+    }
     // (streamed experts: 8192-token chunks, each chunk reads a layer's missing experts once and decodes them once;
     // Qwen3.6 35B at ctx 262K, chunk 2048 / 4096 / 8192: expert cache 83 / 81 / 77 %, 32K prompt 485 / 533 / 604
     // tok/s, 128K prompt 284 / 306 / 324, generation at 128K 13.0 / 12.8 / 12.6 tok/s)

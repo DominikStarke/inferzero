@@ -2,6 +2,17 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4: the request's system message is cached again (#147).** Qwen4's template opens with its own system turn (the
+  effort line and the tools), and the request's system / developer messages follow as system turns of their own. The
+  server ended the system prompt after the first of them, about 13 tokens, so a long system message was processed
+  again on every request: an agent harness's 46K-token classifier prompt took 115 s each time. A run of system turns
+  now counts as one system prompt; its snapshot and its prefix file cover all of it. The other models' templates
+  write a single system turn, so their cut is unchanged.
+- **CPU experts (`ARC_XCPU`) say when they can't run (#146).** The switch is on by default on the B-series, but the CPU
+  has no kernels yet for Q3_K / Q4_K / Q5_K / Q6_K experts, so on Q3_K_M / Q4_K_M MoE files it did nothing, and
+  nothing said so. The load now prints, for example, "CPU experts (ARC_XCPU): off for 40 of 40 layers: no CPU kernel
+  for Q3_K, Q5_K". The K-quant kernels themselves are queued.
+
 - **A register-file sweep for every kernel: `ARC_GRF` and `bench\gpu_sweep -Grf` (a test, no default changes).**
   - `ARC_GRF=all=128` or `all=256` builds every kernel at that register file. `ARC_GRF=attn_q8=256,moe_gateup_q=128`
     does it for the named kernels only. Either wins over the family switches (`ARC_MOE_GRF` and the others). A start-up

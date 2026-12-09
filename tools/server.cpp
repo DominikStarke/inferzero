@@ -671,9 +671,13 @@ class Server {
     }
     size_t i0 = 0;
     while (i0 < P.size() && i0 < 2 && P[i0] != im_start_) ++i0;
+    // (a run of system turns counts as one: Qwen4's template opens with its own system turn, the effort line and the
+    //  tools, and the request's system / developer messages follow as system turns of their own. Ending at the first
+    //  turn's end cut ~13 tokens and left a 46K-token system message out of the cache, #147, 2026-12-09. The other
+    //  templates' next turn is the user's, so their cut is the same)
     if (i0 + 1 < P.size() && P[i0] == im_start_ && tok_.piece(P[i0 + 1]) == "system")
       for (size_t i = i0 + 1; i < P.size(); ++i)
-        if (P[i] == im_start_) return i;
+        if (P[i] == im_start_ && !(i + 1 < P.size() && tok_.piece(P[i + 1]) == "system")) return i;
     return 0;
   }
   // A free slot for the request (waits while every slot is in use): the one whose conversation it continues (shares
