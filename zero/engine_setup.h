@@ -577,7 +577,14 @@
   // (the 140T preset, zero/xe2/engine_xe2.h p140_, picks both per GEMM)
   cl_kernel gemm_kernel(int qtype, bool act32, int xmx = -1, int cg = 1, int tm = 0, int g128 = -1) {
     const int tmv = tm ? tm : gemm_tm();
-    const std::string grf = g128 < 0 ? xe2_gemm_grf() : g128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
+    std::string grf = g128 < 0 ? xe2_gemm_grf() : g128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
+    // (the 16-lane XMX form at the default 128 where it spills there: 256, xmx_fits128 in zero/gemm/layer.h.
+    //  ARC_GEMM_GRF=128 asked for keeps 128; an ARC_GRF entry for gemm still decides over both, zero/clrt.h)
+    {
+      static const bool ask128 = getenv("ARC_GEMM_GRF") && std::string(getenv("ARC_GEMM_GRF")) == "128";
+      if (g128 < 0 && grf.empty() && !ask128 && !cl_.sg8 && (xmx < 0 ? xmx_ : xmx != 0) && !xmx_fits128(qtype, act32))
+        grf = "-cl-intel-256-GRF-per-thread ";
+    }
     // (a GPU with 8-lane sub-groups, Arrow Lake H: its DPAS needs a kernel of its own, for the W8 and H8 layouts; the
     //  native types stay on DP4a there. ARC_XMX_TRY=2 / 3: the same kernel with DP4a for DPAS, right and wrong)
     if (cl_.sg8) {

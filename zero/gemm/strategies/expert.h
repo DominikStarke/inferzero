@@ -290,7 +290,12 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  Qwen4 35B precise, 2026-12-09: slower, not taken)
   const bool dn_q2f256 = q2f && !(q2f_fit && tm == 1 && q2f_t1_fits128(L.ex_type[2], true));
   x.gu_grf256 = gu_q2f256 || tm >= 16 || moe_grf256 || (s256 && (tm >= 8 || (gu_kq && tm >= 4) || gu_k35));
-  x.dn_grf256 = dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35));
+  // (Xe-LPG, the down tile of Q3_K / Q5_K without the expert cache (experts resident): it spills at 128 there too,
+  //  ocloc 26.40 mtl-h TM 1, 2 rows 7, 4 rows 14-32 scratch messages; with -DXCACHE none, nor any other type's. At
+  //  256 none. The 140T's moe_down_q -DQT=14 -DGROWS=4 -DTM=1 -DXCACHE -DGU_TWO, 96 bytes a thread with its driver's
+  //  26.05 (#127), builds without a spill with 26.40 on mtl-h / arl-h / dg2-g10, at 2 and 4 rows: left at 128)
+  const bool dn_lpg = !small_e && gemm_kind() == gemm::Kind::XeLPG && dn_k35 && !xc_;
+  x.dn_grf256 = dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35)) || dn_lpg;
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
@@ -810,9 +815,12 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
 // zero/gemm/kind_defaults.h), else 256. ARC_MOE_GRF=128 / 256 decides on any GPU. Moved from zero/xe2/engine_xe2.h
 // (xe2_moe_grf), 2026-12-05. (One test-only change with it: ARC_NO_SG8=1 on an Alchemist card offering DPAS got 128
 // from the traits before; its kind gives 256, as for the dense entries)
-std::string moe_gemm_grf() const {
+// (qtype / xmx16: the 16-lane XMX tile of that layout, which takes 256 where it spills at 128: xmx_fits128 in
+//  zero/gemm/layer.h, the tiles 14 and 100. -1 / false: the kind's choice alone)
+std::string moe_gemm_grf(int qtype = -1, bool xmx16 = false) const {
   static const char* e = getenv("ARC_MOE_GRF");  // (read once)
-  const bool grf128 = e ? std::string(e) == "128" : gemm_defaults().moe_grf128;
+  const bool grf128 = e ? std::string(e) == "128"
+                        : gemm_defaults().moe_grf128 && !(xmx16 && qtype >= 0 && !xmx_fits128(qtype, true, true));
   return xe2_ && grf128 ? std::string() : std::string(kGrf256);
 }
 // ARC_MOE_XW8=1 (zero/engine_setup.h moe_xw8_env, zero/kernels/moe_xw8.cl): the expert tiles of W8 layout 100 / 101 on
@@ -852,7 +860,7 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false) {
                             (moe_dpasw_on() ? " -DX8_DPASW" : "") + (situ ? ink_situ_defs() : std::string()),
                   "gemm_x8");
   }
-  return kernel("gemm", moe_gemm_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
+  return kernel("gemm", moe_gemm_grf(qtype, (xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8) + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
                             ((xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8 ? xmx_defs() : "") +  // (8-lane GPUs: DP4a, gemm_x8 has no tiles)
                             (situ ? ink_situ_defs() : std::string()),
                 "gemm");

@@ -89,6 +89,19 @@ lines, 50 kernel and GPU pairs. What it shows:
   >= 32: 4 rows and 4 tokens (TB 8) 14-50 scratch messages a thread, 2 rows and 8 tokens 21-55 (IQ3_S, IQ3_XXS, IQ4_XS,
   Q6_K); 16 or fewer none; with 256 none. Kept at 128: a B60 measured 128 faster for MTP, and 256 halves the threads
   an EU. A B60 / B70 MTP A B with `ARC_GEMV_MT_GRF=256` decides. 8-lane GPUs and iGPUs build it with 256 already.
+- **The XMX prompt GEMM at 128 on the 64-byte-register kinds (B50 #124: 4,160 bytes; B60 / B580 #121 / #123:
+  768-4,288). Fixed 2026-12-09** (fix/grf-fits128): the forms that spill at 128 (QTYPE 102 with and without `-DACT32`,
+  14, 100, the expert tiles 14 / 100) build at 256; the table and its counts in
+  [kernel-limits.md](kernel-limits.md#the-16-lane-xmx-prompt-gemm-which-forms-fit-128-2026-12-09).
+- **The fused two-pass one-token GEMV at 2 rows on 8-lane GPUs (the 140T #127: `gemv -DQT=13 -DGROWS=2 -DQ2F` 64
+  bytes a thread). Fixed 2026-12-09:** ocloc 26.40 at 128, gemv Q5_K mtl-h 25, arl-h / dg2-g10 3; Q4_K mtl-h 20; gemv_v
+  Q6_K mtl-h 2. Those three take 256 at 2 rows (4 rows did already); none spills at 256.
+- **Xe-LPG's one-token down tile of Q3_K / Q5_K with experts resident** (no `-DXCACHE`): mtl-h 7-32 scratch messages
+  at 128. 256 since 2026-12-09.
+- **The 140T's `moe_down_q -DQT=14 -DGROWS=4 -DTM=1 -DXCACHE -DGU_TWO`, 96 bytes a thread with its driver 26.05
+  (#127):** 0 scratch messages with ocloc 26.40 on mtl-h / arl-h / dg2-g10, at 2 and 4 rows. A compiler difference; left
+  at 128. Spills that one driver gives and another does not are the next item: a kernel the driver says spills at 128
+  is rebuilt at 256.
 
 ## The rule
 

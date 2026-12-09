@@ -1030,6 +1030,9 @@ grf_run() {  # model sset phase tag
   GR_RATE="${GR_RATE:-0}"; GR_FAIL="$(err_of)"
   prof_rows > "$TMP/grf_$4.tsv"
   grep -a '^grf-names ' "$OUT" | sed -E 's/^grf-names ([^:]+):[ ]?/\1\t/' >> "$TMP/grfn.tsv"
+  # (the all=128 runs' spill lines, zero/clrt.h's warning: kernel name and bytes a thread, to $TMP/grfs.tsv)
+  case "$4" in l1|l2) grep -aoE 'kernel [A-Za-z0-9_]+ spills [0-9]+ bytes per thread' "$OUT" |
+    awk '{ print $2 "\t" $4 }' >> "$TMP/grfs.tsv" ;; esac
   return 0
 }
 # one model (and mode): the logits, then each phase's D L H H L D and its table; the picks (kernel, phase, 128 / 256)
@@ -1046,7 +1049,7 @@ grf_part() {  # model base label
   echo "logits (a short prompt, 8 tokens): defaults $h0; all=128 $hl: $(lgx "$hl"); all=256 $hh: $(lgx "$hh")"
   if [ "$QUICK" = 1 ]; then phs=(pp4096 gen); else phs=(pp4096 pp16384 gen); fi
   for ph in "${phs[@]}"; do
-    : > "$TMP/grfn.tsv"
+    : > "$TMP/grfn.tsv"; : > "$TMP/grfs.tsv"
     grf_set "$base" ""; grf_run "$m" "$GS" "$ph" d1; d1="$GR_RATE"; f="$GR_FAIL"
     if [ "$GR_NOFIT" = 1 ]; then echo; echo "--- $ph: skipped, the context does not fit this GPU (runz --must-fit)"; continue; fi
     # (runz failed with the defaults: its error, and nothing more on this model and mode; the whole output in the file)
@@ -1069,6 +1072,7 @@ grf_part() {  # model base label
     [ -n "$f" ] && echo "note: $f"
     LC_ALL=C awk -F'\t' -v ph="$ph" -v picks="$TMP/grf_picks.tsv" '
       FILENAME ~ /grfn\.tsv$/ { names[$1] = $2; next }
+      FILENAME ~ /grfs\.tsv$/ { if ($2 + 0 > sp[$1]) sp[$1] = $2 + 0; next }
       { f = FILENAME; sub(/.*grf_/, "", f); sub(/\.tsv$/, "", f); v[f, $1] = $2 + 0
         if (f == "d1" && !($1 in o)) { o[$1] = 1; K[++n] = $1 } }
       END {
@@ -1082,9 +1086,15 @@ grf_part() {  # model base label
           best = w == "128" ? l : (w == "256" ? h : d)
           if (i <= 30) printf "%-22s %10.1f %10.1f %10.1f %5s %9s  %s\n", k, d, l, h, (w == "" ? "-" : w),
             (w != "" && d > 0 ? sprintf("%+.1f %%", (best / d - 1) * 100) : ""), names[k]
-          if (w != "") { c = split(names[k], kn, " "); for (j = 1; j <= c; j++) if (kn[j] != "") print kn[j] "\t" ph "\t" w >> picks } }
+          # (a kernel that spilled in the all=128 runs is never a 128 winner: it keeps its default. gpu_sweep.ps1 says why)
+          if (w != "") { c = split(names[k], kn, " ")
+            for (j = 1; j <= c; j++) if (kn[j] != "") {
+              if (w == "128" && sp[kn[j]] > 0) { if (!(kn[j] in ex)) X[++nx] = kn[j]; ex[kn[j]] = sp[kn[j]]; continue }
+              print kn[j] "\t" ph "\t" w >> picks } } }
         if (n > 30) printf "(%d more kernels)\n", n - 30
-      }' "$TMP/grfn.tsv" "$TMP/grf_d1.tsv" "$TMP/grf_d2.tsv" "$TMP/grf_l1.tsv" "$TMP/grf_l2.tsv" "$TMP/grf_h1.tsv" "$TMP/grf_h2.tsv"
+        if (nx) { s = ""; for (i = 1; i <= nx; i++) s = s (i > 1 ? ", " : "") X[i] " (" ex[X[i]] " bytes)"
+          print "not 128 winners, they spill at 128 (kept at their defaults): " s }
+      }' "$TMP/grfn.tsv" "$TMP/grfs.tsv" "$TMP/grf_d1.tsv" "$TMP/grf_d2.tsv" "$TMP/grf_l1.tsv" "$TMP/grf_l2.tsv" "$TMP/grf_h1.tsv" "$TMP/grf_h2.tsv"
   done
   return 0
 }

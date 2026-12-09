@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series and other 16-lane cards: the prompt GEMMs that spilled now don't.** The XMX prompt GEMM is built with
+  128 registers a thread on these cards. For four weight layouts, and for two expert tiles, that was too few: they
+  spilled 768-4,288 bytes a thread on a Pro B60, a B580 and a B50. Those forms now build with 256, and every other
+  form keeps 128. A B60's and a B580's 27B prompt with them at 256: pp4096 +2.4 % and +1.9 %. The answers are the same
+  bit for bit. `ARC_GEMM_GRF=128`, `ARC_MOE_GRF=128` or `ARC_GRF` still choose by hand.
+- **iGPUs and Alchemist: three more spill-free forms.** In Qwen4's precise mode, the one-token GEMV at 2 rows a
+  sub-group (Q5_K, Q4_K, and Q6_K's gemv_v) spilled on the 140T and the 125H; those forms now take 256 registers. So
+  do the 125H's Q3_K / Q5_K one-token down tiles when the experts are not behind the expert cache. Bit for bit.
+- **`bench\gpu_sweep` `-Grf`: a kernel that spills at 128 is no longer a 128 winner.** One kernel name covers several
+  forms, and the per-kernel list could pick 128 for one that spilled there (the 140T's `moe_gateup_q`, 1.8-2 KB a
+  thread). Such kernels keep their defaults, and the sweep lists them.
+
 - **Qwen4 / Flash Next generation faster again: one launch fewer a layer (`ARC_HC_LFUSE`, on by default).** The
   combine after each layer's FFN block is now done inside the next layer's first mixer. That is the same kernel form
   that already did the attention block's combine inside the FFN mixer. A token takes 814 launches instead of 852. The
