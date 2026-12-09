@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **`bench/gpu_sweep`: no false "differs" in its logits checks on MoE models that stream experts.** With `ARC_XCPU`
+  on, the CPU computes the experts the GPU's cache misses, so the logits follow the cache's state and the same
+  setting could hash differently from run to run (a Pro B50, #124). The sweep's logits checks now run with
+  `ARC_XCPU=0`, except when the setting being checked is `ARC_XCPU` itself.
+
 - **Qwen4 and Flash Next over several GPUs by layers (`--split layer`).** They ran only with the tensor split before. On
   two A770s, one in a PCIe 3.0 x4 slot, generation went 16.9 -> 42.0 tok/s against the tensor split, whose sums per
   layer wait on the slow link. The same logits as one GPU, bit for bit. (#151, lact-lab)

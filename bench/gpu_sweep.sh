@@ -50,7 +50,8 @@
 #      --moe-model alone: only the MoE part. It prints the expected time once the models are probed;
 #   then for G / P / M:
 #      H  the winners' logits against the defaults (a short prompt, --dump-logits, sha256): "same", or "differs: needs
-#         a KL check" (such a value can't be a default without one);
+#         a KL check" (such a value can't be a default without one). Every logits run with ARC_XCPU=0 but ARC_XCPU's
+#         own: with the CPU taking the cache's misses, the logits follow the cache's state;
 #      C  the best combination: only each setting's best value (a setting with two winning values keeps the faster),
 #         added one at a time from the largest gain down, each kept only when the run gets faster still; then the
 #         defaults against the combination at tg128 and each context's prompt;
@@ -296,7 +297,13 @@ run() {
     fi
   fi
   progress "${sset:-defaults} ${*:1:4}"
-  (cd "$ROOT" && env "${UNSET[@]}" "${e[@]}" "$RUNZ" "$model" "$@" "${a[@]}") > "$OUT" 2>&1
+  # (a logits check with the missed experts on the GPU, unless the setting compared is ARC_XCPU itself: with ARC_XCPU
+  #  on, the CPU computes the experts the GPU's cache misses, in other sums (KL-checked, not bit-identical), so the
+  #  hash follows the cache's state. A Pro B50's Qwen4 (#124): 7 reruns of one setting, the first after other work
+  #  hashed differently; with ARC_XCPU=0 all 7 the same. 2026-12-10)
+  local -a ex=()
+  if [[ " $* " == *" --dump-logits "* ]] && [[ " $sset" != *" ARC_XCPU="* ]]; then ex=(ARC_XCPU=0); fi
+  (cd "$ROOT" && env "${UNSET[@]}" "${e[@]}" ${ex[@]+"${ex[@]}"} "$RUNZ" "$model" "$@" "${a[@]}") > "$OUT" 2>&1
   local rc=$?
   [ -n "$sf" ] && [ "$rc" = 0 ] && cp "$OUT" "$sf"
   progress_done
