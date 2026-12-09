@@ -80,6 +80,66 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, three owner-measured defaults missed before: the 140T's `ARC_MOE_RG_KQ` and small expert forms at 128,
+  the B-series' attention `vb`** (`zero/gemm/kind_defaults.h`, `zero/gemm/strategies/expert.h` s256):
+  - The 140T, `ARC_MOE_RG_KQ` on (KL-checked, as on Xe-LPG / Alchemist / the B-series / Xe3-LPG): tof06 (#127, comment
+    7523858697, .08.14, Linux), Qwen4 UD-IQ4_XS precise pp4096 A B B A 203.4 / 202.8 -> 320.9 / 317.1, 320.8 / 316.4
+    -> 204.3 / 204.4 tok/s (+57 %); moe_gateup 7,002 -> 1,729 ms, moe_down 4,542 -> 2,050 ms. The owner's driver
+    (26.05) printed a 224-byte spill in `moe_rg -DQT=23`; ocloc 26.40 arl-h builds it clean at 256 with `-DXCACHE`:
+    the 26.05 compiler, which the rebuild on spill covers.
+  - The 140T, the per-tile expert kernels' 1-8 token forms at 128 (bit for bit): tof06 (#127, comments 7512632045 /
+    7513720836, .05, Qwen4 fast, `--chunk 128`, default / 128 / 128 / default) tg16 13.24 / 17.26 / 16.61 / 14.76
+    tok/s, `--mtp --n 256` 16.12 / 17.98 / 17.55 / 16.50; pp within noise. ocloc 26.40 arl-h, 420 forms: the 1-8
+    token forms (`-DGU_TWO`) 0 scratch messages at 128 for every type, TM and flag; without `-DGU_TWO` (a prompt
+    chunk's tiles) the K-quants' TM 4 / 8 and every TM 8 down tile spill 5-174, so those stay at 256
+    (`moe_small256_chunks`). Alchemist keeps 256 for all.
+  - The B-series, the attention plan's `vb` on (bit for bit; already on Xe-LPG, the 140T, Xe3-LPG): cbetti's B580
+    (#123, comment 7522452694, .08.05, Linux), Qwen4 precise pp16384, vb 0 / 1 / 1 / 0: attention 4,859.86 /
+    3,555.52 / 3,550.08 / 4,856.00 ms (-27 %, drift 0.1 %); the pp itself storage-bound. The B60 / B70 to confirm.
+
+- **2026-12-09, Lunar Lake (Xe2-LPG): `ARC_MOE_RG_KQ` and `ARC_HC_W8` by default, KL-checked**
+  (`zero/gemm/kind_defaults.h` kind_entry's Xe2LPG row):
+  - Before: both off on Lunar Lake; on by default on Xe-LPG, Xe3-LPG and the B-series (and RG_KQ on Alchemist, HC_W8
+    on the 140T) since 2026-12-08.
+  - After: both on for Lunar Lake. The same kernels and arithmetic as on those kinds: their KL against f32 (Qwen4
+    precise, docs/before-after.md 2026-12-08) applies here.
+  - Measured by an owner, a1ex4's 140V (#128, Windows, driver 32.0.101.9175, 2026.12.07.22), Qwen4 35B-A3B
+    UD-IQ4_XS precise, `--bench-pp 4096 --prof`, runs 0 / 1 / 2: defaults 146.5 / 147.3 / 147.0 tok/s; HC_W8 156.4 /
+    155.3 / 154.9 (+5.6 %, `hc_gemm_f32` 2,336 -> 125 ms); RG_KQ 290.0 / 278.1 / 279.0 (+90 %, `moe_gateup` + `moe_down`
+    19,414 -> 5,792 ms); both 336.1 / 309.8 / 304.2 (2.1x). One order, not A B B A. Measured 2026-12-08 and missed
+    then.
+  - `ARC_HC_Q8EXACT` (the same run, tg128 off / on / on / off 17.37 / 22.91 / 22.61 / 18.18, +27 %): already on by
+    default on every kind (since before 2026.12.07.22); the owner's "on" runs were the default. The load line, which
+    said "(ARC_HC_Q8EXACT=0: neither Q8 form)", now says the Q8 forms are the default.
+
+- **2026-12-09, Lunar Lake (Xe2-LPG): the experts' kernels at 128 registers, bit for bit** (`zero/gemm/kind_defaults.h`
+  moe_rg_grf128 and q2f_fit, `zero/gemm/strategies/expert.h` moe_rg):
+  - Before: `moe_rg` (a prompt chunk's experts) always at 256 registers; precise mode's one-token expert tile at 256
+    on Lunar Lake.
+  - After: `moe_rg`'s DP4a form at 128 on Lunar Lake (`ARC_MOE_RG_GRF`); the one-token tile at 128 for the types
+    that fit (`ARC_MOE_Q2F_GRF=fit`, as on Xe-LPG and the 140T). ocloc 26.40 lnl-m: every `moe_rg` form (8 types,
+    with and without `-DRG_IMUL` and `-DXCACHE`) 0 scratch messages at 128, the same instructions as at 256.
+  - Measured by an owner, a 140V (#128, driver 26.40, Qwen4 35B-A3B UD-IQ3_S precise), the `-Grf` sweep's per-kernel
+    list against the defaults, A B B A: pp4096 195.5 -> 221.6 tok/s (+13 %), pp512 193.5 -> 222.3 (+15 %), tg64 27.33
+    -> 28.13 (+2.9 %). Of the list's 31 entries these two carry the gain: prompt `moe_gateup` 6,657 -> 5,110 ms and
+    `moe_down` 4,106 -> 3,036 ms (`moe_rg`); generation's `moe_down` 221.5 -> 181.9 ms and `moe_gateup` 298.2 ->
+    277.3 ms over 64 tokens (the one-token tile). No other kernel moved by more than 3 ms. Not taken: `gemm=128`
+    (the fits-128 table decides it), the forms that spill at 128. The exact build waits for the owner's A B B A.
+  - The laptop (Xe-LPG, unchanged by default): `ARC_MOE_RG_GRF=128` forced gives the same logits as 256 and the
+    default (golden prompt + 16 tokens, 50C7814142361C7A), but its driver spills `moe_rg` there (IQ4_XS 1,760 bytes a
+    thread, Q4_K 15,552). The same 64 forms with ocloc 26.40 on the other kinds: bmg-g21 / bmg-g31 all fit 128 (the
+    same instructions, IQ4_XS slightly fewer); ptl-h Q4_K / Q5_K spill at 128 (96-165 scratch messages), the rest fit;
+    mtl-h all spill, arl-h / dg2-g10 24 of 32. Those kinds keep 256 until measured.
+  - Also the per-tile expert kernels' prompt tiles (`moe_gateup_q` / `moe_down_q`: precise TM 4 / 8 with `-DQ2F`,
+    fast TM 8 / 16) at 128 on Lunar Lake (gemm::GpuDefaults::moe_tiles128), where the other types and fast mode
+    still run them. ocloc 26.40 lnl-m, the 8 types, with and without `-DXCACHE` / `-DASCT` / `-DGU_TWO`, 1 and 4
+    down rows: 352 forms, 0 scratch messages at 128, the same instructions as at 256 within 6; IQ4_NL's down at TM 4
+    and 4 rows has the compiler's own spill note at 128 and stays at 256. a1ex4's 140V (#128, before RG_KQ) had
+    measured these at 128: `moe_gateup` 11,959 -> 9,035 ms, `moe_down` 7,711 -> 5,848 ms (precise pp4096); with
+    `ARC_GRF=all=256` gate / up 20.5 s. `ARC_MOE_GRF=256` / `ARC_MOE_Q2F_GRF=256` give 256 back.
+  - Golden (the laptop, Xe-LPG, where none of this applies): Qwen4 base / short / mtp / fusion equal to main
+    fdf578bf.
+
 - **2026-12-09, the register file of the forms that spill at 128: the XMX prompt GEMM's fits-128 table and the
   8-lane two-row GEMVs, bit for bit** (`zero/gemm/layer.h` xmx_fits128, `zero/engine_setup.h` gemm_kernel,
   `zero/gemm/strategies/expert.h` moe_gemm_grf and plan_experts, `zero/gemm/strategies/gemv.h`):

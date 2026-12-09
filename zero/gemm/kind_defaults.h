@@ -46,7 +46,9 @@ namespace gemm {
 //  - fa_vb: attn_fa reads a value row as two sub-group block reads and writes its output the same way (-DFA_VB, the
 //    plan's vb, bit for bit; not in the QSA decode's key split): on for Xe-LPG (Meteor Lake, Qwen4 precise pp4096 A B B A:
 //    attention 2,581 -> 1,889 ms, -27 %; 271.8 -> 287.2 tok/s, 2026-12-08) the 140T (with HC_W8 and MOE_Q2_GEMM below, #127)
-//    and the B390 (#126, pp16384 +7 %), off elsewhere until a card measures it
+//    and the B390 (#126, pp16384 +7 %); the B-series since 2026-12-09 (cbetti's B580, #123 comment 7522452694, release
+//    .08.05, Linux, Qwen4 precise pp16384, vb 0 / 1 / 1 / 0: attention 4,859.86 / 3,555.52 / 3,550.08 / 4,856.00 ms,
+//    -27 %), off elsewhere until a card measures it
 struct KindAttn {
   bool fx, q8x;
   int fa_gq, fa_gq_nodpas;
@@ -73,7 +75,7 @@ inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0
 //  vb=0 409 / 390 -> vb=1 434 / 423 tok/s, about +7 %)
 inline constexpr KindAttn kAttnXe3LPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 0, true};
 // (the B-series: the iGPUs' 16-lane XMX values, attn_fa's 8 q heads a sub-group on Linux)
-inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 8};
+inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 8, true};
 inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 
 struct KindEntry {
@@ -105,7 +107,14 @@ struct KindEntry {
   // again); KL-checked, not bit for bit (docs/before-after.md 2026-12-08). Since 2026-12-08 also on the B-series (a B60,
   // #121, Linux, Qwen4 UD-IQ4_XS precise: 4K 805 tok/s with KQ, 841 + XMX, 912 + XMX + FOLD, 16K 706 / 733 / 786, A B B
   // A; a B580, #123: the experts' kernels at 4K 5,767 -> 2,964 ms) and Xe3-LPG (a B390, #126, Windows: 276 -> 460 tok/s,
-  // +66 %, the experts 9,648 -> 3,696 ms, one order). The other kinds until their owners measure it
+  // +66 %, the experts 9,648 -> 3,696 ms, one order). Since 2026-12-09 also on Lunar Lake (Xe2-LPG; a1ex4's 140V, #128,
+  // Windows, 2026.12.07.22, Qwen4 UD-IQ4_XS precise pp4096 --prof: 147.0 -> 279.0 tok/s (+90 %), the experts' kernels
+  // 19,414 -> 5,792 ms; with HC_W8 below 304.2 (2.1x); runs in one order, measured on 2026-12-08 and missed then).
+  // And on the 140T since 2026-12-09 (tof06, #127 comment 7523858697, release .08.14, Linux, Qwen4 UD-IQ4_XS precise
+  // pp4096 A B B A: 203.4 / 202.8 -> 320.9 / 317.1 and 320.8 / 316.4 -> 204.3 / 204.4 tok/s, +57 %; moe_gateup 7,002 ->
+  // 1,729 ms, moe_down 4,542 -> 2,050 ms). The owner's driver (26.05) printed a 224-byte spill in moe_rg -DQT=23; ocloc
+  // 26.40 arl-h builds that form with -DXCACHE clean at 256 (the resident form without -DRG_IMUL: 30 scratch messages,
+  // as before this change). The other kinds until their owners measure it
   bool moe_rg_kq = false;
   // moe_rg's tile slots a half-pass: 16 (whole) on every kind; 8 (decode_moe.cl -DRG_TH=8, ARC_MOE_RG_TH=8; bit for bit)
   // takes the tile in two halves, half the sums live, the weights decoded twice. On the 32-byte-register kinds the whole
@@ -128,7 +137,8 @@ struct KindEntry {
   // Qwen4 UD-IQ4_XS pp4096 A B B A, fast +7.6 %, precise +10 %; dramaDM's 125H (#129) precise 183.27 -> 199.38 tok/s,
   // the mixers 4,053 -> 620 / 542 ms. On the 140T too since 2026-12-08, with MOE_Q2_GEMM and the attention's vb (tof06,
   // #127, Qwen4 precise pp4096 A B B A on .10, the three together: 177.2 / 178.9 -> 196.9 / 197.7 tok/s, +10.9 %).
-  // Off elsewhere until measured
+  // On Lunar Lake too since 2026-12-09 (a1ex4's 140V, #128, the run above: pp4096 147.0 -> 154.9 tok/s alone (+5.6 %),
+  // hc_gemm_f32 2,336 -> 125 ms; with RG_KQ 279.0 -> 304.2). Off elsewhere until measured
   bool hc_w8 = false;
   // moe_rg's XMX form on 16 lanes in tiles of 32 / 64 slots (decode_moe.cl -DRG_TM, ARC_MOE_RG_TM; bit for bit, each
   // slot's steps the 16-slot tile's): each weight row decoded once for 32 / 64 slots, not once per 16. 0 scratch
@@ -143,8 +153,8 @@ inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
       {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLP},
       {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG, true, 16, false, false, true},
-      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, false, 16, false, false, true},
-      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16},
+      {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, true, 16, false, false, true},
+      {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16, true, 16, false, false, true},
       {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXe3LPG, true, 16, false, false, true},
       {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true},
       {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG, true, 16, true, true, true},
@@ -193,14 +203,34 @@ struct GpuDefaults {
   // Xe-LPG: the laptop's 125H (Windows driver 9175) took Qwen4 fast pp512 at 128-token chunks 203.6 / 207.7 -> 196.7 /
   // 195.2 tok/s with them (A B B A, 2026-12-08); ARC_MOE_SMALL_GRF=256 there to try. Not Xe-LP (no 256 mode). Which
   // forms: zero/gemm/strategies/expert.h, 2026-12-08
+  // (the 140T since 2026-12-09: only the prompt chunks' tiles, moe_small256_chunks. Its forms of 1-8 tokens (-DGU_TWO,
+  //  generation and MTP) at 128: ocloc 26.40 arl-h, IQ4_XS / Q4_K / Q5_K / Q6_K / IQ4_NL / IQ3_S / Q8_0, TM 1-8, with
+  //  and without -DXCACHE / -DASCT, 1 and 4 down rows: 0 scratch messages, every one; without -DGU_TWO (a chunk's
+  //  tiles) the K-quants' TM 4 / 8 and every TM 8 down tile spill 5-174. tof06's 140T (#127, comments 7512632045 /
+  //  7513720836, release .05, Linux, Qwen4 fast, --chunk 128, default / 128 / 128 / default): tg16 13.24 / 17.26 /
+  //  16.61 / 14.76 tok/s, --mtp --n 256 16.12 / 17.98 / 17.55 / 16.50; pp within noise. Bit for bit)
   bool moe_small256 = false;
+  bool moe_small256_chunks = false;
 
   // precise mode's one-token expert tile (moe_gateup_q / moe_down_q -DQ2F -DTM=1) at 128 registers for the types that
   // spill nothing there (expert.h q2f_t1_fits128), instead of 256: Xe-LPG and the 140T. The laptop's 125H, Qwen4 35B
   // UD-IQ4_XS: IQ4_XS gate / up 448 / 443 -> 407 / 406 ms over 64 tokens (half the threads at 256; every 256 form
   // tried was slower, docs/kernel-limits.md). The 140T follows the 125H until its owner measures it (#127). ARC_MOE_Q2F_GRF=256 / fit: as
   // before / the 128 form on any kind. 2026-12-09
+  // (Lunar Lake (Xe2-LPG) too since 2026-12-09: a 140V's -Grf sweep (#128, driver 26.40, Qwen4 UD-IQ3_S precise,
+  //  A B B A): generation's moe_down 221.5 -> 181.9 ms and moe_gateup 298.2 -> 277.3 ms over 64 tokens)
   bool q2f_fit = false;
+  // moe_rg (a prompt chunk's experts, DP4a) at 128 registers instead of 256: Lunar Lake (Xe2-LPG). Every form fits 128
+  // there with the same code (ocloc 26.40 lnl-m, IQ3_S / IQ2_S / IQ4_XS / IQ4_NL / Q4_K / Q5_K / Q6_K / Q8_0, with and
+  // without -DRG_IMUL and -DXCACHE: 0 scratch messages at both), so 256 only halved the threads a core. A 140V (#128, Qwen4
+  // UD-IQ3_S precise pp4096, A B B A with the -Grf sweep's list): moe_gateup 6,661 / 6,652 -> 5,133 / 5,086 ms and
+  // moe_down 4,095 / 4,118 -> 3,047 / 3,026 ms, pp4096 195.5 -> 221.6 tok/s (+13 %). Bit for bit: the register file
+  // only. Not the XMX form, the folded passes or Inkling's up pass (not checked at 128). ARC_MOE_RG_GRF=256 / 128: 256
+  // as before / 128 on any kind
+  bool moe_rg_grf128 = false;
+  // the per-tile expert kernels' prompt tiles (moe_gateup_q / moe_down_q, TM 4-16) at 128 registers for the types
+  // checked there: Lunar Lake (expert.h plan_experts tile_fit has the scan and a1ex4's numbers). Bit for bit
+  bool moe_tiles128 = false;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -230,8 +260,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
 
-  d.moe_small256 = k == Kind::XeLPGPlus || k == Kind::XeHPG;
-  d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus;
+  d.moe_small256 = k == Kind::XeHPG;
+  d.moe_small256_chunks = k == Kind::XeLPGPlus;
+  d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG;
+  d.moe_rg_grf128 = k == Kind::Xe2LPG;
+  d.moe_tiles128 = k == Kind::Xe2LPG;
   return d;
 }
 

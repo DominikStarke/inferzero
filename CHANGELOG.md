@@ -2,6 +2,25 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Arc 140T / 130T: Qwen4's precise prompts ~57 % faster, fast-mode generation ~20 % faster.** Q4_K / Q5_K experts
+  now take the faster expert kernel there too (`ARC_MOE_RG_KQ`, KL-checked as on the other kinds), and the expert
+  kernels for 1-8 tokens use 128 registers. An owner's 140T: a 4K prompt 203 -> 319 tok/s; fast-mode generation
+  13.2-14.8 -> 16.6-17.3 tok/s. `ARC_MOE_RG_KQ=0` / `ARC_MOE_SMALL_GRF=256` turn them back.
+- **B-series: the attention ~27 % faster in long prompts.** The attention reads value rows in two block reads (the
+  plan's `vb`), as on the iGPUs. A B580 owner's 16K prompt: attention 4.86 -> 3.55 s. Bit for bit. `ARC_ATTN_PLAN=vb=0`
+  turns it off.
+
+- **Lunar Lake (Arc 140V / 130V): Qwen4's precise prompts about twice as fast.** Two settings that other Intel GPUs
+  already use by default now apply to Lunar Lake too: Q4_K / Q5_K experts go through the faster expert kernel
+  (`ARC_MOE_RG_KQ`), and the HC mixers run as int8 products (`ARC_HC_W8`). An owner's 140V with Qwen4 35B-A3B
+  UD-IQ4_XS: a 4K prompt 147.0 -> 304.2 tok/s. Both were measured on 12-08 but not switched on then. Accuracy is
+  checked as on the other kinds (KL against f32). `=0` turns either off.
+- **Lunar Lake (Arc 140V / 130V): MoE prompts ~13 % faster, generation ~3 % faster.** The kernels that run a
+  prompt's experts (`moe_rg`, and the per-tile kernels' prompt tiles) and precise mode's one-token expert tile now use
+  128 registers on Lunar Lake instead of 256. They need no more than 128 there, so the larger register file only halved the threads each core runs. An
+  owner's 140V with Qwen4 35B-A3B: a 4K prompt 195.5 -> 221.6 tok/s, generation 27.3 -> 28.1 tok/s. The answers are
+  the same bit for bit. `ARC_MOE_RG_GRF=256` and `ARC_MOE_Q2F_GRF=256` turn them back.
+
 - **B-series and other 16-lane cards: the prompt GEMMs that spilled now don't.** The XMX prompt GEMM is built with
   128 registers a thread on these cards. For four weight layouts, and for two expert tiles, that was too few: they
   spilled 768-4,288 bytes a thread on a Pro B60, a B580 and a B50. Those forms now build with 256, and every other
