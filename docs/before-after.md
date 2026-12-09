@@ -126,6 +126,13 @@ That property is what every speed change is held to:
   - Ocloc 26.40: no new spill on bmg-g21, arl-h, mtl-h and dg2-g10 (attn_fa's list form the same or fewer scratch
     messages than without; attn_decode and qsa_select 0).
   - Memory: the tile lists, 8 x (ctx / 16 + 2) ints on QSA models (0.5 MB at 256K), counted in the slot plan.
+- **2026-12-09, the XMX start-up check without its MoE tile cases on dense models (start-up only; the logits bit for
+  bit)** (`zero/engine_setup.h` xmx_check_moe, `zero/engine.h` the cached result's key): the 100 / 101 / 8 "moe" cases
+  only where the model has experts. Before: a dense model built and ran them, QTYPE 8's tile spilling on cbetti's
+  B580 at every start. After: not built; the dense GEMMs' cases as before, so XMX on or off the same as before unless
+  only a MoE tile differed. The per-device cache keyed by whether they ran: a MoE model after a dense one in a server
+  checks its tiles (before, any second model took the first one's result). Not measured: the laptop has no XMX, the
+  check never runs there; the start-up times and the "XMX on" line to come from a B580 / B60 log.
 
 - **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
   bit** (`zero/engine_setup.h` p140_g128):

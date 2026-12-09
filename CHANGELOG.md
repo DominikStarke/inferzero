@@ -18,6 +18,9 @@
   selected. Its decode attention now shares out those blocks among the GPU's threads, instead of splitting every key
   evenly. On the laptop the attention at 32K takes 26-31 % less time, and precise-mode generation is ~3 % faster. GPUs
   with many more threads should gain more. `ARC_ATTN_PLAN=qsl=0` restores the earlier split.
+- **XMX GPUs: dense models start faster.** The start-up check that compares XMX against DP4a no longer builds and runs
+  the MoE expert tiles for models without experts, which never use them. On a B580 one of those tiles spilled
+  registers at every start. A MoE model loaded after a dense one in the same server still runs its own check.
 
 - **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
   H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.
