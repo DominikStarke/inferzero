@@ -403,8 +403,15 @@
         return part(tpg_.nk, 2);
     } else if (!tp_att_whole_ && tpg_.nkv > 0) {
       // (tp_att_qsplit_ is MoE only, which plan_weights does not reach: q / output follow the kv-heads)
-      if (s == "attn_q.weight" || s == "attn_output.weight" || s == "attn_k.weight" || s == "attn_v.weight")
+      if (s == "attn_q.weight" || s == "attn_output.weight" || s == "attn_k.weight" || s == "attn_v.weight") {
+        // (fewer kv-heads than GPUs: the layout is tpkv_'s, not tp_range's, and tp_range with ARC_TP_WEIGHTS refuses
+        //  fewer units than GPUs. KV split: every GPU holds one kv-head, the idle ones too. Q split: one kv-head each,
+        //  1/N of the q-heads.)
+        if (tp_att_kv_) return 1.0 / (double)tpg_.nkv;
+        if (tp_att_qsplit_)
+          return (s == "attn_k.weight" || s == "attn_v.weight") ? 1.0 / (double)tpg_.nkv : 1.0 / (double)N;
         return part(tpg_.nkv, 1);
+      }
     }
     if (!hp.moe && (s == "ffn_gate.weight" || s == "ffn_up.weight" || s == "ffn_down.weight")) return part(tpg_.ff, 256);
     return 1.0;
