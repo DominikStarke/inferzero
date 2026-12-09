@@ -140,7 +140,7 @@ struct AttnPlan {
   bool q8x_kind = false;
   int fa_gq = 1;  // attn_fa: q heads a sub-group
   bool fa_vb = false;  // attn_fa: value rows read and the output written as sub-group blocks (-DFA_VB, bit for bit)
-  bool fa_u1 = false;  // attn_fa: its key and value loops one row at a time (-DFA_U1, bit for bit): above 6 q heads a sub-group
+  bool fa_u1 = false;  // attn_fa: its key and value loops one row at a time (-DFA_U1, bit for bit): above 6 q heads a sub-group (Alchemist: 2)
   // up to 8 rows (attn_decode_rows): the key split's target sub-groups and longest split, the register file, 8-word K
   // reads; attn_dsplit: ds (-1 the rules, 0 never, 1 every Qwen model in the 2-head form), from ds_hpg q heads a kv
   // head, its keys a split, and below ds_hpg from position ds_from (-1 never)
@@ -344,8 +344,11 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   p.fa_vb = vb.set ? vb.v != 0 : k.fa_vb;
   // (its loops one row at a time where 8 q heads a sub-group spill with two: ocloc 26.40 at 256 registers, bmg-g21 /
   //  bmg-g31 / lnl-m / ptl-h, GQ 8 plain / FA_QSA / FA_QSA_SPLIT 169 / 197 / 198 scratch messages, with FA_U1 0; GQ 6
-  //  0 either way. The B-series' Linux default, gq 8, 2026-12-08; u1=0 / 1 by hand)
-  p.fa_u1 = u1.set ? u1.v != 0 : p.fa_gq > 6;
+  //  0 either way. The B-series' Linux default, gq 8, 2026-12-08; u1=0 / 1 by hand. Alchemist from 3 q heads: zchef2k's
+  //  A770 (#125, 26.05) printed attn_fa spilling 3,296 / 3,456 bytes at GQ 4 with FA_QSA / FA_QSA_SPLIT; ocloc 26.40
+  //  dg2-g10 at 256 registers, scratch messages GQ 3 37 / 40 -> 0, GQ 4 128 / 161 -> 0, GQ 6 276 / 361 -> 91 / 161,
+  //  GQ 8 797 / 870 -> 386 / 500, GQ 2 0 either way (its default), 2026-12-10)
+  p.fa_u1 = u1.set ? u1.v != 0 : p.fa_gq > (in.kind == Kind::XeHPG ? 2 : 6);
 
   // ---- up to 8 rows
   p.dec_sg = dsg.set ? std::clamp(dsg.v, 1, 512) : env.dec_sg_set ? std::clamp(env.dec_sg, 1, 512) : k.dec_sg;  // (at most 512: apart_ holds that many splits a row)

@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, Alchemist's `attn_fa` one row at a time from 3 q heads a sub-group (`u1`), bit for bit**
+  (`zero/gemm/attn_plan.h` plan_attention; #125):
+  - Before: zchef2k's A770 (Linux, compute runtime 26.05) printed `attn_fa` at GQ 4 spilling 3,296 / 3,456 bytes a
+    thread with `FA_QSA` / `FA_QSA_SPLIT`. `u1` was on only above 6 q heads.
+  - Ocloc 26.40 dg2-g10 at 256 registers, scratch messages plain / split, without -> with `FA_U1`:
+
+    | GQ | `FA_QSA` | `FA_QSA_SPLIT` |
+    |---|---|---|
+    | 2 (the default) | 0 -> 0 | 0 -> 0 |
+    | 3 | 37 -> 0 | 40 -> 0 |
+    | 4 | 128 -> 0 | 161 -> 0 |
+    | 6 | 276 -> 91 | 361 -> 161 |
+    | 8 | 797 -> 386 | 870 -> 500 |
+
+    At 128 registers GQ 4 still spills with it (277 / 309), so above 4 q heads Alchemist spills either way.
+  - After: `u1` on Alchemist from 3 q heads; the default (2) is unchanged, so this applies only to `gq` set by hand
+    or by the sweep. Speed: not measured (no Alchemist here); the spill-free form is the one to time.
+  - Accuracy: **bit for bit** (`FA_U1` only changes the loop's unrolling). `tests/test_attn_plan` covers the new rule.
+  - Also checked: `moe_rg` Q4_K / Q5_K (QT 12 / 13) with and without `XCACHE` and `RG_IMUL` has 0 scratch on dg2-g10
+    and bmg-g21 with 26.40. zchef2k's 896 / 288 bytes come from the 26.05 compiler: nothing changed.
+
 - **2026-12-09, the B-series' verification GEMV `gemv_mt` at 256 registers from rows x tokens 15 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_grf256_from, `strategies/gemv.h` plan_gemv_mt):
   - catduckgnaf's Pro B50 (#154, the kit's MTP set, the 27B IQ3_S, .09) printed `gemv_mt -DQT=10 -DGROWS=5` at TB
