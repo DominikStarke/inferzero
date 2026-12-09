@@ -674,6 +674,15 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     return 0;
   }
   tp.forward(prompt.data(), std::min((int)prompt.size(), 64));  // warm-up (kernels, page-in)
+  // (the one-token kernels too, untimed, as the one-GPU path's warm_up_once: the pass above builds only the prompt
+  //  path, so each shard built its generation kernels on the first timed step: a 27B's first tg128 12.6 tok/s, the
+  //  rerun 36.5; #131. Reset before it, as the one-GPU path (a short prompt's context has no room past it, #125);
+  //  every prompt run below resets, so the logits are unchanged)
+  if (n_gen > 0) {
+    const int t = prompt[0];
+    tp.reset();
+    tp.forward(&t, 1);
+  }
   const int runs = bench_pp > 0 ? 3 : 1;
   std::vector<float> lg;
   // (--prof / --prof-gen on the tensor split: each shard's events, collected on its own GPU)
