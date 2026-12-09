@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **A split model now says when a GPU's part doesn't fit (#131).** `runz --gpus N` and `serverz --gpus N --ctx N`
+  checked the context against the GPU's memory on one GPU and per layer-split stage, but not on the tensor split.
+  On Windows an allocation past a card's memory still succeeds (the driver pages it to RAM), so a `--ctx` too large
+  for a GPU ran far slower without a word. Each GPU whose part doesn't fit now gets a line with the context that
+  would. `runz --must-fit` exits with code 6, as on one GPU. Nothing is refused; `--ctx auto` already fits.
 - **`bench/gpu_sweep`: no false "differs" in its logits checks on MoE models that stream experts.** With `ARC_XCPU`
   on, the CPU computes the experts the GPU's cache misses, so the logits follow the cache's state and the same
   setting could hash differently from run to run (a Pro B50, #124). The sweep's logits checks now run with

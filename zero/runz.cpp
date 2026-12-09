@@ -579,7 +579,7 @@ static int run_tp_spill_scan(const std::string& model, const EngineOptions& eo, 
 
 static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, const std::vector<int>& toks, int n_gen,
                   int bench_pp, const std::string& dump_logits, bool show, const std::string& kl_ref, int bench_batch,
-                  bool prof = false, bool prof_gen = false) {
+                  bool prof = false, bool prof_gen = false, bool must_fit = false) {
   TpEngine tp(model, eo, gpus);
   Engine& e0 = tp.shard(0);
   Vocab vocab(e0.gguf());
@@ -587,6 +587,12 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
          gpus, e0.hp.n_layer, e0.hp.n_embd, tp.vocab(), e0.gpu_bytes / 1073741824.0,
          e0.w8_resident ? "resident" : "just-in-time", e0.max_chunk, e0.ctx, e0.load_ms);
   print_tp_block_bytes(tp, gpus);
+  fflush(stdout);
+  {  // (as one GPU's check: a line per GPU that does not fit; --must-fit exits with code 6 then)
+    const std::vector<std::string> fw = tp.fit_warnings();
+    for (const std::string& w : fw) zlog::eprintf("inferzero: %s\n", w.c_str());
+    if (must_fit && !fw.empty()) return 6;
+  }
   auto ms_since = [](std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
   };
@@ -1222,7 +1228,7 @@ static int run_main(int argc, char** argv) {
   }
   if (gpus > 1) {
     if (bench_batch > 1) eo.slots = std::min(bench_batch, Engine::kMaxSlots);  // (a split model's slots: made at load)
-    return run_tp(model, eo, gpus, toks, n_gen, bench_pp, dump_logits, show, kl_ref, bench_batch, prof || prof_gen, prof_gen);
+    return run_tp(model, eo, gpus, toks, n_gen, bench_pp, dump_logits, show, kl_ref, bench_batch, prof || prof_gen, prof_gen, must_fit);
   }
   // (--bench-batch on one GPU: the engine sized for its slots at load, as the split model's above, so forward_batch's
   //  rows are not capped at 1 + drafts; add_slots below then finds them made. hibagus, #48, 2026-11-22)
