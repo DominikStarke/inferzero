@@ -160,6 +160,15 @@
   folders do not replace (27B: ~290 MB each); other clients' prompts: the 8 used last. All models together
   stay under `--prefix-cache-gb` (default 8; least recently used go first); `--no-prefix-cache` turns it off.
   Files: `<folder>-<folder hash>-<prompt hash>-<tokens>.arcp`.
+- Prompt checkpoints (models with DeltaNet layers, Qwen4 among them): such a model can resume a
+  cached prompt only where its recurrent states were kept. Besides the system prompt's end and the turn starts, the
+  server keeps them in host RAM at the chunk boundaries of a long prompt after the system prompt. A request that
+  shares a long start with the last one (a classifier's conversation that changes at its end, a user message that
+  grows) then reads only from the last checkpoint before it diverges. They use up to `ARC_PROMPT_CKPT_GB` of RAM
+  (default 1, all slots together; 0 turns them off); past it, they thin out evenly. That RAM is planned at load: the
+  automatic RAM tier for a MoE model's experts is that much smaller, and the budget is capped to the RAM left after
+  the load less 2 GiB, as the load's line "prompt checkpoints: up to X GiB of host RAM" says. The request's log line
+  says how many it holds.
 - The NPU next to the GPU (`--npu on|off|force`, default off): the Intel AI Boost NPU computes part of each prompt
   chunk's matrix products while the GPU computes the rest, through Level Zero alone (Qwen3.8 27B and Gemma 4 12B;
   generation unchanged). Where it pays off, how it is turned on and off, and the results:

@@ -158,6 +158,10 @@ struct EngineOptions {
   bool expert_ram_auto = false;
   size_t stream_reserve = 0;  // bytes the automatic cache size leaves for GPU memory allocated later (image encoders)
   int state_snaps = 0;  // recurrent-state snapshots the caller keeps per slot (serverz 3, runz none): plan_tight's room
+  // host RAM the caller keeps for prompt checkpoints, GiB, all slots and GPUs together (serverz: ARC_PROMPT_CKPT_GB,
+  // runz none). A model with recurrent layers plans it: the automatic RAM tier leaves it free, and ckpt_cap() is it
+  // capped at load to the RAM left (zero/engine_slots.h)
+  double ckpt_gb = 0;
   int slots = 1;  // conversations held at once (server --slots): each further one its own KV caches and states
   // the NPU next to the GPU for prompt chunks (zero/npu/engine_npu.h, --npu): 0 off, 1 on where it pays off (the Qwen3.8
   // 27B), 2 forced on every Qwen model; -1: the ARC_NPU environment variable (unset: off)
@@ -631,6 +635,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       throw;
     }
     plan_fwd_ = true;  // (ARC_GEMM_PLAN=1: the launches from here on are passes', the ones before the load's)
+    if (!opt.dry) plan_ckpt_cap();  // (the prompt checkpoints' RAM, once the load's own is taken: engine_slots.h)
   }
 
   // Frees everything on the GPU (the server switches models in one process).
@@ -1044,6 +1049,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     last_drafts_.clear();  // (a verification pass never settled, a batch that threw: nothing left of them)
     vrows_ = dfl_used_ = spec_ = false;
     batch_.clear();
+    ckpts_.clear();  // (the prompt checkpoints: their KV cache rows are gone)
     dfl_cap_lo_ = dfl_cap_base_ = dfl_cap_end_ = 0;
     nc_lo_ = nc_hi_ = -1;
     if (hlast_) fill(hlast_, mtp_hw() * 4);

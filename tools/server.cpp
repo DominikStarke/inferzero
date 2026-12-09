@@ -268,6 +268,16 @@ static void set_modalities(Json& j, bool vision, bool audio) {
   j.set("type", vision ? "vlm" : "llm");
 }
 
+// the prompt checkpoints' host RAM asked, GiB, all slots and GPUs together (ARC_PROMPT_CKPT_GB, default 1, 0: none):
+// the engine plans it at load and caps it to the RAM left (Engine::ckpt_cap, zero/engine_slots.h; server_chat.h)
+static double prompt_ckpt_gb() {
+  static const double g = [] {
+    const char* e = getenv("ARC_PROMPT_CKPT_GB");
+    return e ? std::clamp(atof(e), 0.0, 1024.0) : 1.0;
+  }();
+  return g;
+}
+
 class Server {
  public:
   ~Server() {  // background writes (saved conversations, system prompt) finish first
@@ -975,8 +985,15 @@ class Server {
     const int hpos = eng_.host_snapshot_pos();
     if (hpos > (int)L) eng_.drop_host_snapshot();  // the request diverges inside the system prompt
     if (hpos >= 0 && hpos <= (int)L && hpos > bp) { best = kSnaps; bp = hpos; }
+    // (the prompt checkpoints, server_chat.h: the last one at or before L, as best kSnaps + 1)
+    eng_.ckpt_drop_after((int)L);
+    const int nc = eng_.ckpt_count();
+    if (nc > 0 && eng_.ckpt_pos(nc - 1) > bp) { best = kSnaps + 1; bp = eng_.ckpt_pos(nc - 1); }
     // (a restore the engine refuses: the conversation from the start, not the new tokens on the old position)
-    if (best >= 0 && (best == kSnaps ? eng_.restore_host() : eng_.restore(best))) {
+    if (best >= 0 && (best > kSnaps    ? eng_.ckpt_restore(nc - 1)
+                      : best == kSnaps ? eng_.restore_host()
+                                       : eng_.restore(best))) {
+      eng_.ckpt_drop_after(bp);
       for (int s = 0; s < kSnaps; ++s) if (eng_.snapshot_pos(s) > bp) eng_.drop_snapshot(s);
       cached_.resize(bp);
       return bp;

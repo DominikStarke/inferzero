@@ -155,6 +155,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   }
   EngineOptions eo = so.eo;
   eo.state_snaps = 3;  // (kSnaps, server.cpp: the memory a model that nearly fills a discrete card keeps for them)
+  eo.ckpt_gb = prompt_ckpt_gb();  // (the prompt checkpoints' host RAM, planned at load: server_chat.h)
   // (--mtp-model: the head or drafter of one model; the engine decides whether it fits (its own test, Qwen heads and
   //  Gemma drafters alike) and, for another model after a switch, says so and loads that one as without it)
   eo.mtp_model_soft = true;
