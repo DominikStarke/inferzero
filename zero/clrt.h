@@ -76,6 +76,12 @@ struct ZKernel {
   ze_kernel_handle_t alt = nullptr;
   int grf_ovr = 0;
   uint32_t grf_max = 0;
+  // (ARC_GRF=all=...: no alt made ahead; grf_own is the program built at all='s register file, whose own build is made
+  //  only when a launch is refused, and grf_args every argument set so far (the last value each), set on that build
+  //  then. A local-memory argument (no value) is kept as its size)
+  struct ZProg* grf_own = nullptr;
+  struct GrfArg { bool set = false, local = false; size_t sz = 0; std::vector<unsigned char> v; };
+  std::vector<GrfArg> grf_args;
 };
 // indirect: built with -DXCACHE (see kernel()); bin_bytes: the native binary's size (bench/xw_peak --all: the code a
 // variant compiles to, a measure of its instructions). src / grf_alt: ARC_GRF's per-kernel list only (the source kept to
@@ -87,6 +93,11 @@ struct ZProg {
   size_t bin_bytes = 0;
   std::string src;
   ZProg* grf_alt[2] = {nullptr, nullptr};  // (at 128, at 256)
+  // (ARC_GRF=all=...: the options the engine asked for, when all= changed their register file, and the builder that
+  //  makes that build later, zrt::grf_refuse)
+  std::string own_opts;
+  void* grf_rt = nullptr;
+  ZProg* (*grf_rebuild)(void* rt, ZProg* p) = nullptr;
 };
 typedef ZMem* cl_mem;
 typedef ZKernel* cl_kernel;
@@ -1606,8 +1617,33 @@ inline void watch_wait(ZKernel* k, ze_event_handle_t ev, bool keep, const uint32
   }
 }
 // ARC_GRF's override of k refused: a launch asks `asked` work-items, more than its override's build takes. k runs its
-// program's own build from now on (ZKernel::alt, which was given every argument too); said once a kernel name
+// program's own build from now on (ZKernel::alt, which was given every argument too); said once a kernel name.
+// With all=, that build is made here, the first time a launch of the program's kernels is refused, and given the
+// arguments set so far (ZKernel::grf_args); not made where every launch fits, so it costs nothing there
 inline void grf_refuse(ZKernel* k, uint32_t asked) {
+  if (!k->alt && k->grf_own) {
+    ZProg* own = k->grf_own;
+    static std::mutex bmu;
+    std::lock_guard<std::mutex> g(bmu);
+    ZProg*& a = own->grf_alt[grf_of(own->own_opts) == 256 ? 1 : 0];
+    if (!a) a = own->grf_rebuild(own->grf_rt, own);
+    ze_kernel_desc_t kd{ZE_STYPE_KERNEL_DESC, nullptr, 0, k->name.c_str()};
+    if (!a || zeKernelCreate(a->m, &kd, &k->alt) != ZE_RESULT_SUCCESS) {
+      k->alt = nullptr;
+      k->grf_own = nullptr;  // (nothing to fall back on: the launch goes on as it would have, said by its own check)
+      LOG_WRN("inferzero: ARC_GRF: %s: its own build could not be made; the override stays\n", k->name.c_str());
+      return;
+    }
+    if (own->indirect) zeKernelSetIndirectAccess(k->alt, 7);
+    for (size_t i = 0; i < k->grf_args.size(); ++i) {
+      const ZKernel::GrfArg& ga = k->grf_args[i];
+      if (ga.set) zeKernelSetArgumentValue(k->alt, (uint32_t)i, ga.sz, ga.local ? nullptr : ga.v.data());
+    }
+    k->grf_args.clear();
+    k->grf_args.shrink_to_fit();
+    k->grf_own = nullptr;
+    k->opts = own->own_opts;
+  }
   std::swap(k->k, k->alt);
   k->gx = k->gy = k->gz = 0;
   const int ovr = k->grf_ovr;
@@ -1650,6 +1686,15 @@ inline cl_int clSetKernelArg(cl_kernel k, cl_uint i, size_t sz, const void* v) {
     return -51;
   }
   if (k->alt) zeKernelSetArgumentValue(k->alt, i, sz, v);  // (ARC_GRF: the other build kept ready, zrt::grf_refuse)
+  else if (k->grf_own) {  // (ARC_GRF=all=: kept for the own build, made only if a launch is refused)
+    if (k->grf_args.size() <= i) k->grf_args.resize(i + 1);
+    ZKernel::GrfArg& ga = k->grf_args[i];
+    ga.set = true;
+    ga.local = v == nullptr;
+    ga.sz = sz;
+    if (v) ga.v.assign((const unsigned char*)v, (const unsigned char*)v + sz);
+    else ga.v.clear();
+  }
   if (a) {
     a->sz = (uint8_t)sz;
     a->gen = gen;
@@ -1692,7 +1737,7 @@ inline void print_last_launch() {
 inline bool kernel_group_fits(cl_kernel k, uint32_t x, uint32_t* limit = nullptr) {
   if (limit) *limit = 0;
   if (k->gx == x && k->gy == 1 && k->gz == 1) return true;
-  if (k->grf_ovr > 0 && k->alt && k->grf_max && x > k->grf_max) zrt::grf_refuse(k, x);  // (ARC_GRF)
+  if (k->grf_ovr > 0 && (k->alt || k->grf_own) && k->grf_max && x > k->grf_max) zrt::grf_refuse(k, x);  // (ARC_GRF)
   if (zeKernelSetGroupSize(k->k, x, 1, 1) == ZE_RESULT_SUCCESS) {
     k->gx = x, k->gy = 1, k->gz = 1;
     return true;
@@ -1730,7 +1775,7 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     for (int d = 0; d < 3; ++d)
       while (ls[d] > 1 && gs[d] % ls[d]) --ls[d];
   }
-  if (k->grf_ovr > 0 && k->alt && k->grf_max && ls[0] * ls[1] * ls[2] > k->grf_max)  // (ARC_GRF: a group too big for it)
+  if (k->grf_ovr > 0 && (k->alt || k->grf_own) && k->grf_max && ls[0] * ls[1] * ls[2] > k->grf_max)  // (ARC_GRF: a group too big for it)
     zrt::grf_refuse(k, ls[0] * ls[1] * ls[2]);
   if (ls[0] != k->gx || ls[1] != k->gy || ls[2] != k->gz) {
     ZE_CHECK(zeKernelSetGroupSize(k->k, ls[0], ls[1], ls[2]));
@@ -2443,6 +2488,12 @@ struct ClRt {
     p->indirect = opts.find("-DXCACHE") != std::string::npos;
     p->opts = opts;
     if (!grf.by_name.empty()) p->src = src;  // (ARC_GRF's per-kernel list: built again at the other register file)
+    if (opts != opts_in) {  // (ARC_GRF=all= changed the register file: the engine's own build made if a launch is refused)
+      p->src = src;
+      p->own_opts = opts_in;
+      p->grf_rt = this;
+      p->grf_rebuild = [](void* rt, ZProg* q) -> ZProg* { return ((ClRt*)rt)->build(q->src, q->own_opts, true); };
+    }
     ze_module_build_log_handle_t log = nullptr;
     const ze_result_t r = zeModuleCreate(zrt::C(), zrt::D().dev, &md, &p->m, &log);
     if (r != ZE_RESULT_SUCCESS && cached) {  // a damaged cache file: compiled again from the source
@@ -2505,6 +2556,13 @@ struct ClRt {
       if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS)
         k->grf_max = kp.maxNumSubgroups * (kp.requiredSubgroupSize ? kp.requiredSubgroupSize : kp.maxSubgroupSize);
       k->grf_ovr = grf_want;
+    } else if (!prog->own_opts.empty()) {  // (ARC_GRF=all=: the same failsafe, its own build made only if needed)
+      ze_kernel_properties_t kp{};
+      kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
+      if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS)
+        k->grf_max = kp.maxNumSubgroups * (kp.requiredSubgroupSize ? kp.requiredSubgroupSize : kp.maxSubgroupSize);
+      k->grf_ovr = zrt::grf_of(prog->opts);
+      k->grf_own = prog;
     }
     // The expert kernels (-DXCACHE) reach memory that is not one of their arguments (each expert's address comes from
     // a table): with indirect access the driver keeps every allocation resident for them; without it an expert in a

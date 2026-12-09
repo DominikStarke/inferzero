@@ -8,7 +8,10 @@
     line names the overrides.
   - Failsafes:
     - 256 is ignored on Xe-LP, which has no such mode: a log line, not an error.
-    - A kernel whose launch needs a bigger work-group than its 256 build allows keeps its own build, with a warning.
+    - A kernel whose launch needs a bigger work-group than its overridden build allows goes back to its own build,
+      with one warning a kernel name. With a list the own build is kept ready; with `all=` it is made only when a
+      launch is refused (nothing extra built where every launch fits), and given the arguments set so far. Checked on
+      the 125H by capping that limit to 64 for a test: 8 kernels went back, the 9B's logits the same as the defaults'.
     - The spill warning still names every build that spills, so the log of an `all=128` run lists each kernel that
       spills at 128 on that GPU. Owners' logs so far: `gemm_x8` (TM 32, CG 2) at 128 and `attn_fa` (FA_QSA) at 256;
       on the laptop's 125H `attn_fa` and `gdn_recur` at 128.
