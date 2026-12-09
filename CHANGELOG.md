@@ -2,6 +2,15 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 and Flash Next over several GPUs by layers (`--split layer`).** They ran only with the tensor split before. On
+  two A770s, one in a PCIe 3.0 x4 slot, generation went 16.9 -> 42.0 tok/s against the tensor split, whose sums per
+  layer wait on the slow link. The same logits as one GPU, bit for bit. (#151, lact-lab)
+- **`runz --spill-scan` on the tensor split (`--gpus N`):** every shard's kernel forms and the multi-GPU sums' are
+  scanned too. (#153, catduckgnaf)
+- **The contributor kit's spill scan also runs with `--mtp`** on models with an MTP head, so drafting's own kernels are
+  scanned. Its first run found the B-series verification spills fixed below. (#154, catduckgnaf)
+- **`ARC_TP_SIM=1` with `--split layer`:** each simulated stage's expert cache now gets its share of the one GPU's
+  memory, as the tensor split's shards do. (#152, lact-lab)
 - **B-series cards: drafting's verification step without spills.** The GEMV that checks MTP drafts spilled 960-2,304
   bytes a thread on a Pro B50 when it handled 15 or more rows x tokens at once. It is now built with 256 registers
   there, at once instead of once at 128 and again after the spill. Bit for bit.

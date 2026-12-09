@@ -89,9 +89,16 @@ between two GPUs per chunk or token.
     of the stage's experts, the RAM tier, any weights in host memory.
   - **Checked:** the 35B over 2 simulated stages, byte for byte one GPU's logits, with every expert cached and with
     2 GiB caches (26-28 % of each stage's experts).
+- **Qwen4 and Flash Next (2026-12-09, #151 by lact-lab):** each stage keeps the per-layer token embedding (PLE)
+  table and state only if it holds the PLE layer, and its own QSA layers' tail keys: in its first DeltaNet layer's state,
+  or in a buffer of their own when the stage has no recurrent layer (a cut such as `--tensor-split 36,3,1`). That buffer
+  goes with the slots, snapshots and saved states. Checked under `ARC_TP_SIM=1` against one GPU, byte for byte: Qwen4
+  35B-A3B UD-IQ4_XS, precise and fast, cuts 20 / 20, 39 / 1 and 37 / 3; the contributor's runs added three stages,
+  `serverz --slots 2` and saved states. Two A770s, one on a PCIe 3.0 x4 slot: generation 16.9 tok/s with the tensor
+  split, 42.0 with the layer split (the contributor's numbers).
 - **Not yet:**
   - saved prompts and sessions in the server (as with the tensor split), images;
-  - MTP drafting, Gemma, Flash Next and DeepSeek;
+  - MTP drafting, Gemma and DeepSeek;
   - a `--ctx` above the largest that fits, with host RAM as the second tier (the experts first, then dense weights);
     CPU experts per stage by its cache share or link (QUEUE, the layer split's memory plan);
   - the hand-off GPU to GPU (it goes through host memory now, ~20 KB a token for the 27B);
