@@ -233,8 +233,9 @@ they read their own memory. The first rule asked for 1.1x and so kept these card
 2.4-2.7 GB/s) the sums now go direct too; that link stays the limit there.
 
 Since 2026-12-10 (#156) the rule is stricter:
-- **Direct only when it times at least as fast as host memory.** B-series pairs keep a 0.98x margin: these B60s'
-  14.1 against 14.2 GB/s is an owner's measured win.
+- **Direct only when it times at least as fast as host memory.** B-series pairs keep a 0.98x margin,
+  because of #17: scenic6942's two B60s above timed 14.1 GB/s direct against 14.2 through host memory (0.993), and
+  direct measured 13-17 % faster on prompts with the same logits.
 - **Never on Alchemist unless asked (`ARC_TP_P2P=1`).** Two A770s on Linux (xe, compute runtime 26.05) reset the
   whole host in the kernel warm-up, the first time the split took the direct path. The 0.8x rule had chosen it at
   9.3 GB/s direct against 10.9 through host memory. There was no kernel log, and llama.cpp's Vulkan row split reset
