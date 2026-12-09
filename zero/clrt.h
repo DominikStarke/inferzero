@@ -242,6 +242,12 @@ inline bool spill_rebuild_on() {
   static const bool on = !getenv("ARC_SPILL_REBUILD") || atoi(getenv("ARC_SPILL_REBUILD")) != 0;
   return on && !spill_scan_on.load(std::memory_order_relaxed);
 }
+// (ARC_SPILL_REBUILD=2, a test: every kernel taken as spilling and every rebuild or narrower form used where it builds,
+//  so a GPU whose driver spills none of them still runs those builds; the logits must equal =0's bit for bit)
+inline bool spill_rebuild_test() {
+  static const bool t = getenv("ARC_SPILL_REBUILD") && atoi(getenv("ARC_SPILL_REBUILD")) == 2;
+  return t;
+}
 // (a build option as a whole token of opts, or a token starting with t)
 inline bool opt_has(const std::string& o, const std::string& t) {
   for (size_t p = o.find(t); p != std::string::npos; p = o.find(t, p + 1))
@@ -2627,8 +2633,11 @@ struct ClRt {
       return said.insert(key + "|" + device_id).second;
     };
     ze_kernel_properties_t kp{};
-    if (!props(k->k, kp) || !kp.spillMemSize) return;
-    uint32_t sp = kp.spillMemSize;
+    const bool test = zrt::spill_rebuild_test();
+    if (!props(k->k, kp) || (!kp.spillMemSize && !test)) return;
+    uint32_t sp = kp.spillMemSize ? kp.spillMemSize : 1;  // (the test mode's 1 for a kernel that does not spill)
+    // (a build is kept if it spills less; in the test mode if it spills no more)
+    const auto better = [&](uint32_t s) { return test ? s <= kp.spillMemSize : s < sp; };
     ZProg* cur = prog;
     // 1. at 128 registers: the build at 256
     if (zrt::grf_of(prog->opts) == 128 && !zrt::grf_xe_lp()) {
@@ -2649,7 +2658,7 @@ struct ClRt {
       ze_kernel_handle_t nk = nullptr;
       ze_kernel_properties_t np{};
       if (a && make(a, nk, np)) {
-        if (np.spillMemSize >= sp) {
+        if (!better(np.spillMemSize)) {
           zeKernelDestroy(nk);  // (no better at 256: the 128 build stays)
         } else {
           if (a->indirect) zeKernelSetIndirectAccess(nk, 7);
@@ -2662,7 +2671,7 @@ struct ClRt {
           if (say_once(k->name + "|" + prog->opts))
             LOG_INF("inferzero: kernel %s spills %u bytes per thread at 128 registers with this driver: rebuilt at 256 "
                     "(%u there; build options: %s)\n", k->name.c_str(), sp, np.spillMemSize, prog->opts.c_str());
-          sp = np.spillMemSize;
+          sp = np.spillMemSize ? np.spillMemSize : test ? 1 : 0;
           cur = a;
         }
       }
@@ -2686,7 +2695,7 @@ struct ClRt {
     ze_kernel_handle_t nk = nullptr;
     ze_kernel_properties_t np{};
     if (!n || !make(n, nk, np)) return;
-    if (np.spillMemSize >= sp) {
+    if (!better(np.spillMemSize)) {
       zeKernelDestroy(nk);  // (no better: the kernel stays, and its spill is said below as before)
       return;
     }

@@ -41,9 +41,9 @@
   on by default).** Whether a kernel spills depends on the driver's compiler, so a form that is clean with one driver
   can spill with another. The engine now reads the driver's own spill count for every kernel it makes at 128 registers.
   When it is not 0, the engine builds that kernel again at 256 and uses it, and the log says so in one line. The
-  answers are the same bit for bit. A kernel that still spills, or was built at 256 already, takes a narrower form where one is listed: so far IQ3-class
-  weights' DP4a prompt GEMM, 8 tokens a step instead of 16, which spilled on a 140T's Linux driver. `ARC_SPILL_REBUILD=0`
-  turns both off.
+  answers are the same bit for bit. A kernel that still spills, or was built at 256 already, takes a narrower form
+  where one is listed: so far IQ3-class weights' DP4a prompt GEMM, 8 tokens a step instead of 16, which spilled on a
+  140T's Linux driver. `ARC_SPILL_REBUILD=0` turns both off.
 
 - **Qwen4 / Flash Next generation faster again: one launch fewer a layer (`ARC_HC_LFUSE`, on by default).** The
   combine after each layer's FFN block is now done inside the next layer's first mixer. That is the same kernel form
