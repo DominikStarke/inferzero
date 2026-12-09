@@ -221,6 +221,9 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #ifdef FA_QSA_SPLIT
                       , int nsplits, __global float* parts
 #endif
+#ifdef FA_QLIST
+                      , __global const int* tl, int tls
+#endif
                       ) {
   const int lane = get_sub_group_local_id();
   const int hg = get_global_id(1);
@@ -240,6 +243,15 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
   for (int r = 0; r < GQ; ++r) { o[r] = 0.0f; mx[r] = -INFINITY; lp[r] = 0.0f; }
 
   const int nblk = pos / 16 + 1;
+#ifdef FA_QLIST
+  // (-DFA_QLIST, with FA_QSA_SPLIT, 2026-12-09: the split takes equal shares of the row's list of seen tiles, qsa_select
+  //  -DQSA_LIST, instead of equal shares of every tile, most of them unseen past QSA's 2,048 keys; each tile as before)
+  __global const int* trow = tl + (size_t)m * tls;
+  const int ntl = trow[0], chunk = (ntl + nsplits - 1) / nsplits;
+  const int i0 = split * chunk, i1 = min(ntl, i0 + chunk);
+  for (int ii = i0; ii < i1; ++ii) {
+    const int b = trow[1 + ii];
+#else
 #ifdef FA_QSA_SPLIT
   const int chunk = (nblk + nsplits - 1) / nsplits;
   const int b0 = split * chunk, b1 = min(nblk, b0 + chunk);
@@ -247,6 +259,7 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
   const int b0 = 0, b1 = nblk;
 #endif
   for (int b = b0; b < b1; ++b) {
+#endif
     const int t0 = b * 16;
 #ifdef FA_QSA
     const int key = t0 + lane;
@@ -1225,11 +1238,22 @@ __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_decode(__global const char* qi, __global const float* qsc, __global const uint* kq,
                           __global const float* ksc, __global const uint4* vq, __global const float* vsc, int cap,
                           int nh, int pos, __global float* part, int qrow, int win, int kstart, int slen QSA_ARGS
+#ifdef QLIST
+                          , __global const int* tl, int tls, int nsplit
+#endif
                          ) {
   const int lane = get_sub_group_local_id(), split = get_global_id(0) / SG;
   const int g = get_global_id(1) / NSP, h0 = g * HPG + (get_global_id(1) % NSP) * HS;
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
+#ifdef QLIST
+  // (-DQLIST with QSA, 2026-12-09, the plan's qsl: the split takes equal shares of the row's seen tiles, qsa_select
+  //  -DQSA_LIST, not a key range; kstart / slen unused. Each tile as before)
+  const int k1 = pos + 1;
+  __global const int* trow = tl + (size_t)qrow * tls;
+  const int ntl = trow[0], chunk = (ntl + nsplit - 1) / nsplit, i0 = split * chunk, i1 = min(ntl, i0 + chunk);
+#else
   const int k0 = max(kstart + split * slen, lo & ~15), k1 = min(pos + 1, kstart + (split + 1) * slen);
+#endif
   uint qw[HS][KC];
   float qs[HS][SB];
 #pragma unroll
@@ -1251,7 +1275,12 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
   }
   const int nbc = cap / 16;
   const size_t blk0 = (size_t)g * nbc;
+#ifdef QLIST
+  for (int ii = i0; ii < i1; ++ii) {
+    const int t0 = trow[1 + ii] * 16;
+#else
   for (int t0 = k0; t0 < k1; t0 += 16) {
+#endif
     const int bs = (t0 / 16) % nbc;
     const size_t b = blk0 + bs, sob = b * SB * 16 + lane;
     const int key = t0 + lane;

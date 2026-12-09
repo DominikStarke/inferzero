@@ -389,7 +389,8 @@ int main() {
       }
     }
   }
-  // attn_fa's value rows as block reads (2026-12-08): on by default on Meteor Lake only; vb=0 / 1 by hand on any GPU
+  // attn_fa's value rows as block reads (2026-12-08): on by default where the kind's entry says (Meteor Lake, the 140T,
+  // the B390, the B-series since 2026-12-08 / 09); vb=0 / 1 by hand on any GPU. Each kind against its entry, not a list
   for (const Hw& hw : hws) {
     gemm::AttnIn in;
     in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = false, in.integrated = hw.igpu;
@@ -399,9 +400,24 @@ int main() {
     on.plan = "vb=1", off.plan = "vb=0";
     std::string notes;
     const bool hon = gemm::plan_attention(in, env_of(on), &notes).fa_vb, hoff = gemm::plan_attention(in, env_of(off), &notes).fa_vb;
-    check(def == (in.kind == gemm::Kind::XeLPG) && hon && !hoff && notes.empty(),
+    check(def == gemm::kind_entry(in.kind).attn.fa_vb && hon && !hoff && notes.empty(),
           std::string("attn_fa's vb, ") + hw.what + ": default " + std::to_string(def) + ", vb=1 " + std::to_string(hon) +
               ", vb=0 " + std::to_string(hoff) + " (notes: " + notes + ")");
+  }
+  // QSA's decode split (2026-12-09): over the seen tiles by default on every kind; qsl=0 the earlier split, 2 the check
+  for (const Hw& hw : hws) {
+    gemm::AttnIn in;
+    in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.integrated = hw.igpu, in.hpg = 8;
+    const int def = gemm::plan_attention(in, env_of(Sw{})).qsl;
+    int got[3];
+    const char* plans[3] = {"qsl=0", "qsl=1", "qsl=2"};
+    for (int v = 0; v < 3; ++v) {
+      Sw s;
+      s.plan = plans[v];
+      got[v] = gemm::plan_attention(in, env_of(s)).qsl;
+    }
+    check(def == 1 && got[0] == 0 && got[1] == 1 && got[2] == 2,
+          std::string("QSA's decode split, ") + hw.what + ": default " + std::to_string(def));
   }
   // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (the B-series' Linux gq 8
   // spilled), off below; u1=0 / 1 by hand on any GPU

@@ -293,6 +293,7 @@
   }
   int qsa_blocks(int c) const { return hp.n_qsa ? (c + 15) / 16 * 16 / hp.qsa_ratio[hp.full_attn_interval - 1] : 0; }
   int qsa_mask_words(int c) const { return (qsa_blocks(c) + 31) / 32; }
+  int qsa_tls(int c) const { return (c + 15) / 16 + 2; }  // (a row of qsa_tl_: its count, then up to every tile)
   std::vector<uint8_t> read_buf(cl_mem b, size_t n, size_t off = 0) {
     std::vector<uint8_t> v(n);
     if (n) CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, off, n, v.data(), 0, nullptr, nullptr));
@@ -873,6 +874,7 @@
   bool ple_known_ = false;
   // QSA: indexer rows of the pass, normed / rotated queries, block scores of up to 256 rows, the selection masks
   cl_mem qsa_ixo_ = nullptr, qsa_qx_ = nullptr, qsa_sc_ = nullptr, qsa_mask_ = nullptr, qsa_tail_buf_ = nullptr;
+  cl_mem qsa_tl_ = nullptr;  // (QSA_LIST: up to 8 rows of qsa_tls(ctx) ints, the seen tiles a row; the plan's qsl)
   int qsa_n_ = 0;
   // (a verification pass on Flash Next: the PLE / QSA state before it, the pass's PLE conv rows and the token ids
   //  before it, so that verify_done() rebuilds the state after the accepted tokens)

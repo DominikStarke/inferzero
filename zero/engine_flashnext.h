@@ -86,7 +86,9 @@
       launch_bytes(raw_bytes(down) + res_b + nw_b + part_b + (cmb ? (uint64_t)4 * E : 0));
       run("hc_down1", k1, 2, g1, l1);
       // (the block input's quantization inside hc_up1, -DHC_UPQ, 2026-11-18: one launch fewer a mixer, bit-identical;
-      //  ARC_HC_UPQ=0: the separate quant_rows as before)
+      //  ARC_HC_UPQ=0: the separate quant_rows as before. Its --prof-gen share (a B60: 54 % of the bandwidth against the
+      //  separate pair's 68 %) is fences and barriers, ~7.7 us a launch, not bytes; plain steps were a wash there,
+      //  docs/lessons-intel-arc-igpu.md, 2026-12-09)
       static const bool upq_env = !getenv("ARC_HC_UPQ") || atoi(getenv("ARC_HC_UPQ")) != 0;
       const bool upq = upq_env && E % 256 == 0;
       // (ARC_HC_UPN, 2026-12-07: hc_up1 with every stream's row loaded before the reductions, -DHC_UPN; bit for bit.

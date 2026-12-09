@@ -14,6 +14,10 @@
 - **B-series cards: drafting's verification step without spills.** The GEMV that checks MTP drafts spilled 960-2,304
   bytes a thread on a Pro B50 when it handled 15 or more rows x tokens at once. It is now built with 256 registers
   there, at once instead of once at 128 and again after the spill. Bit for bit.
+- **Qwen4: faster generation at long context.** Past 2,048 keys, Qwen4's sparse attention reads only the key blocks it
+  selected. Its decode attention now shares out those blocks among the GPU's threads, instead of splitting every key
+  evenly. On the laptop the attention at 32K takes 26-31 % less time, and precise-mode generation is ~3 % faster. GPUs
+  with many more threads should gain more. `ARC_ATTN_PLAN=qsl=0` restores the earlier split.
 
 - **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
   H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.

@@ -730,7 +730,18 @@ __kernel void qsa_score_rt(__global const float* qx, __global const float* pk, i
 // the mask of row r0 + i: its top `ntop` visible blocks (ties: the lower blocks), all of them when it sees no more.
 // Exact selection by a radix select on the score bits (scores >= 0, so their bits sort as the values). mask
 // [M][qmw] words, bit b = block b. grid (256, R), local (256, 1).
-__kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, int ntop, __global uint* mask, int qmw) {
+// -DQSA_LIST (up to 8 rows, the attention plan's qsl, 2026-12-09): also the row's tiles of 16 keys that hold a key
+// the attention sees, in order, for attn_fa -DFA_QLIST's split: tl[row * tls] the count, then the tile indices. The
+// complete blocks' tiles from the mask bits this work-group writes, then every tile of the incomplete tail (always
+// seen; a tile across the last complete block's end counts as the tail's). The mask is written as before
+#ifndef QSA_LW
+#define QSA_LW 8  // (a thread's mask words at most: 256 x 8 x 32 blocks)
+#endif
+__kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, int ntop, __global uint* mask, int qmw
+#ifdef QSA_LIST
+                         , __global int* tl, int tls
+#endif
+                         ) {
   const int i = get_group_id(1), m = r0 + i, lid = get_local_id(0), nv = (pos0 + m + 1) / QR;
   __global const uint* su = (__global const uint*)(sc + (size_t)i * lds);
   __local uint hist[256];
@@ -768,6 +779,9 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
   if (!all)
     for (int b = w0 * 32; b < min(nv, w1 * 32); ++b) eq += su[b] == prefix;
   uint before = work_group_scan_exclusive_add(eq);
+#ifdef QSA_LIST
+  uint wbits[QSA_LW];
+#endif
   for (int w = w0; w < w1; ++w) {
     uint bits = 0;
     for (int j = 0; j < 32; ++j) {
@@ -787,7 +801,36 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
       bits |= (take ? 1u : 0u) << j;
     }
     mask[(size_t)m * qmw + w] = bits;
+#ifdef QSA_LIST
+    if (w - w0 < QSA_LW) wbits[w - w0] = bits;
+#endif
   }
+#ifdef QSA_LIST
+  {
+    // (a word holds 32 blocks, 32 x QR keys, a multiple of 16: a tile never crosses two threads' words)
+    // (tiles from tb on: the tail's, each holding a key past the last whole block. Where the row's keys end on a block
+    //  boundary (nv x QR = pos + 1) there is no such key: the last tile's blocks are all in the mask, so it is listed
+    //  only if one of them is selected; the qsl check found it listed always, 2026-12-09)
+    const int pos = pos0 + m, tb = (nv * QR + (nv * QR > pos ? 15 : 0)) / 16;
+    const int t0 = w0 * 32 * QR / 16, t1 = min(tb, (min(nv, w1 * 32) * QR + 15) / 16);
+    int cnt = 0;
+    for (int t = t0; t < t1; ++t) {
+      bool any = false;
+      for (int b = t * 16 / QR; b <= (t * 16 + 15) / QR && b < nv; ++b) any = any || ((wbits[b / 32 - w0] >> (b & 31)) & 1u);
+      cnt += any;
+    }
+    int at = work_group_scan_exclusive_add(cnt);
+    const int total = work_group_reduce_add(cnt), ntail = pos / 16 + 1 - tb;
+    __global int* row = tl + (size_t)m * tls;
+    for (int t = t0; t < t1; ++t) {
+      bool any = false;
+      for (int b = t * 16 / QR; b <= (t * 16 + 15) / QR && b < nv; ++b) any = any || ((wbits[b / 32 - w0] >> (b & 31)) & 1u);
+      if (any) row[1 + at++] = t;
+    }
+    for (int j = lid; j < ntail; j += 256) row[1 + total + j] = tb + j;
+    if (lid == 0) row[0] = total + ntail;
+  }
+#endif
 }
 
 

@@ -2350,7 +2350,13 @@ static int run_main(int argc, char** argv) {
           if (rr[i] > -1e30f) kl += std::exp((double)rr[i]) * (rr[i] - (l[i] - mx - std::log(z)));
         kl += kl_tail(l.data(), rr);  // (a compact reference's rest, read_kl_ref)
         sum += kl;
-        if (getenv("ARC_KL_SHOW") && kl > atof(getenv("ARC_KL_SHOW"))) printf("pos %zu KL %.3f\n", r, kl);  // (ARC_KL_SHOW=x: positions above x)
+        if (getenv("ARC_KL_SHOW") && kl > atof(getenv("ARC_KL_SHOW"))) {  // (ARC_KL_SHOW=x: positions above x, with the
+          const size_t t1 = std::max_element(rr, rr + V) - rr;              //  reference's top-2 margin in nats)
+          float s2 = -INFINITY;
+          for (size_t i = 0; i < V; ++i)
+            if (i != t1) s2 = std::max(s2, rr[i]);
+          printf("pos %zu KL %.3f, ref top-2 margin %.4f\n", r, kl, (double)rr[t1] - s2);
+        }
         mxk = std::max(mxk, kl);
         agree += (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr); kl_flip(r, l.data(), rr, V);
       }

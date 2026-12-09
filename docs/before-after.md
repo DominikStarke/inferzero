@@ -93,6 +93,40 @@ That property is what every speed change is held to:
     where a driver spills.
   - The register file changes no result. Speed: the B-series owners to measure (MTP tg, A B B A with
     `ARC_GEMV_MT_GRF=128`). The other kinds unchanged. No extra memory.
+- **2026-12-09, QSA's decode attention split over the tiles each row sees (the attention plan's `qsl`, default 1;
+  KL-checked)** (`zero/kernels/ops_flashnext.cl` qsa_select -DQSA_LIST, `ops_attn.cl` attn_fa -DFA_QLIST and
+  attn_decode -DQLIST, `engine_qwen.h` qsa_seq / qsa_float_attention / qsa_attention, `zero/gemm/attn_plan.h`):
+  - Qwen4 / Flash Next with QSA sparse (past 2,048 keys at the trained top-k), up to 8 rows: qsa_select writes each
+    row's seen 16-key tiles (its selected blocks and the incomplete tail block). The decode attention splits that list
+    toward the plan's dec_sg sub-groups (at most 512 splits a row, so fa_part_ / apart_ don't grow), instead of equal
+    shares of every key, of which QSA leaves ~94 % unseen at 32K. `ARC_ATTN_PLAN=qsl=0` is the earlier split;
+    `qsl=2` checks each decode step's list against the mask on the host (a test; it found the last tile of rows ending
+    on a block boundary listed when none of its blocks was selected, harmless, fixed).
+  - The plan's expected: ~1 ms a token of attention on a B60 at 4K instead of 3.6 (docs/plan-b60-generation.md).
+    Measured on the laptop's 125H (tg64, A B B A qsl 0 / 1 / 1 / 0, Qwen4-35B-A3B UD-IQ4_XS):
+    | mode | depth | tok/s | attention ms / 64 tokens | qsa_select | combine |
+    |---|---|---|---|---|---|
+    | precise | 4K | 16.21 / 16.43 / 16.50 / 16.46 | 252 -> 217 | 46 -> 59 | 22 -> 37 |
+    | precise | 32K | 14.61 / 15.14 / 15.10 / 14.66 | 535 -> 397 | 68 -> 88 | 38 -> 38 |
+    | fast | 4K | 17.61 / 16.70 / 18.62 / 18.64 | 67 -> 58 | 45 -> 59 | 19.5 -> 18.5 |
+    | fast | 32K | 17.18 / 17.37 / 17.51 / 17.31 | 153 -> 105 | 67 -> 88 | 34 -> 18.6 |
+    At 512 keys (tg128) the same within noise (precise 17.10 / 17.40 / 17.44 / 17.61, fast 18.77 / 19.04 / 19.14 /
+    19.17): below 2,048 keys QSA is dense and the list unused. The list's ~0.2-0.3 ms a token in qsa_select is step 2's
+    (score and select in one launch). The B60 to measure.
+  - KL against f32 (480 positions of USAGE.md, decode path, ARC_QSA_TOPK=64, ref_sparse64), qsl=0 -> 2: precise mean
+    0.01051 -> 0.01059, max 0.742 -> 0.734, the same top token without near-ties 98.9 -> 99.1 %; fast 0.0293 -> 0.0309,
+    max 0.520 -> 1.103, 94.6 -> 95.7 %. Against the old split on the GPU (128 tokens decoded after 4K / 32K, the
+    trained 2,048 keys): precise mean 0.00007 / 0.00002, max 0.0054 / 0.00055, 100 %; fast 0.0064 / 0.0079, max
+    0.073 / 0.097, 97.5 / 96.9 %. Fast mode moves as much under any change of the sums' order: the list against itself
+    with only the split count changed (dsg=256) gives 0.0077, max 0.167, 96.7 %. The check mode: 0 rows differ in every
+    run.
+  - Logits (the printing-press text, --n 120 --chunk 16, ARC_QSA_TOPK=64): qsl=0 = main in both modes (precise
+    01ab463e39a704dc, fast ca56b87f4e570ae1); qsl=1 precise 5b934fc788acd183, fast 65044e816e5c746e. The 4B and the 27B
+    (no QSA) bit for bit against main (6d74c67e01c76e20, 786d217ed37d83f9). Launch budget: 0 over.
+  - Ocloc 26.40: no new spill on bmg-g21, arl-h, mtl-h and dg2-g10 (attn_fa's list form the same or fewer scratch
+    messages than without; attn_decode and qsa_select 0).
+  - Memory: the tile lists, 8 x (ctx / 16 + 2) ints on QSA models (0.5 MB at 256K), counted in the slot plan.
+
 - **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
   bit** (`zero/engine_setup.h` p140_g128):
   - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;
