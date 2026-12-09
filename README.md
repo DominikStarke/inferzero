@@ -247,8 +247,8 @@ run. Sponsorship buys test hardware, so each change can be measured and checked 
 >
 > **An Arc Pro B60 (24 GB) and a USB4 enclosure.** The card most inferzero users on discrete Arc run: tuned on it, a
 > change reaches B60 and B580 owners (the same chip) the same day, instead of after days of owners' test runs, and
-> its 24 GB fits the larger models whole. Three to four months at the goal pays for it; the receipt is posted in the
-> repository's discussions.
+> its 24 GB fits the larger models whole. Three to four months at the goal pays for it; the receipt is posted in
+> [the sponsoring issue](https://github.com/rizagp/inferzero/issues/149).
 >
 > **Next, goal 2: both Arc generations.** An A770 (Alchemist) next to the B60 (Battlemage), so both generations and
 > the two-GPU split are tested directly.
