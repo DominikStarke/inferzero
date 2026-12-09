@@ -1939,7 +1939,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   //  one a row (Qwen, SB = 1) or hd / 64 (Gemma 4's rings, sb_opt). A launch reads each kv head's positions in its
   //  range at least once, its rows' int8 queries and scales, and writes its output: the split partials (o and the two
   //  softmax terms a split, head and row) or o_'s floats)
-  uint64_t kv_pos_bytes(int hd) const { return 2ull * ((uint64_t)hd + 4ull * (hp.swa_rings ? hd / 64 : 1)); }
+  //  (ARC_KV_V4R: V in 4 bits, hd / 2 bytes)
+  uint64_t kv_pos_bytes(int hd) const {
+    if (kv_v4r() && hd == 256) return (uint64_t)hd + hd / 2 + 8;
+    return 2ull * ((uint64_t)hd + 4ull * (hp.swa_rings ? hd / 64 : 1));
+  }
   // (--prof's operations of attention, 2026-12-08: the (row, key) pairs of rows p0 .. p0 + T - 1, each seeing keys
   //  0 .. its position, at most keep of them (the sparse masks' top keys; 0: all), and per pair and query head 2 x hd
   //  for Q K and 2 x hd for P V)
@@ -2275,7 +2279,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const bool dec_kw8 = ap.dec_kw8;
     auto opts = [&](int tpw) {
       return dec_grf + (dec_kw8 ? "-DDEC_KW8 " : "") + "-DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-             " -DHS=" + std::to_string(hs) + " -DTPW=" + std::to_string(tpw) + sb_opt(hd);
+             " -DHS=" + std::to_string(hs) + " -DTPW=" + std::to_string(tpw) + sb_opt(hd) +
+             (drafter ? std::string() : v4r_opt());  // (ARC_KV_V4R: the model's own cache only)
     };
     // split length: the longest (fewest partials to combine, up to smax) that still gives `target` sub-groups
     auto pick_split = [&](int lo, int plast, int sg_per_split, int smax, int target, int& S, int& kstart, int& ns) {

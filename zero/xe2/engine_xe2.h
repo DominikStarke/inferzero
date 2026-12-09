@@ -378,6 +378,8 @@
     // one kv head, its q heads, 40 tokens at position 0 over a 48-slot cache: three tiles, the last one partial
     const int hpg = hp.n_head / hp.n_head_kv, hd = hp.qwen3 ? hp.head_dim : 256, nh = hpg, M = 40, cap = 48;
     const int nbc = cap / 16, blk_u = 4 * hd, tpw = attn_tpw(), lsz = attn_lsz();
+    // (with ARC_KV_V4R both forms are built with -DV4R and read the first half of vq as 4-bit blocks: the same random
+    //  bytes on both sides, inside the buffer; the same for attnfx_check)
     uint32_t seed = 4243;
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };
     std::vector<uint32_t> qi((size_t)M * nh * hd / 4), kq((size_t)nbc * blk_u), vq((size_t)nbc * blk_u);
@@ -482,7 +484,8 @@
     //  ARC_ATTN_FX_DEFS already names it)
     const bool qre = ap.fx_qre && extra.find("FX_QRE") == std::string::npos;
     return std::string(grf128 ? "" : "-cl-intel-256-GRF-per-thread ") + "-DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
-           " -DNT=" + std::to_string(fx_nt_) + " -DNH=" + std::to_string(fx_nh_) + pfd + (qre ? " -DFX_QRE" : "") + extra;
+           " -DNT=" + std::to_string(fx_nt_) + " -DNH=" + std::to_string(fx_nh_) + pfd + (qre ? " -DFX_QRE" : "") + extra +
+           v4r_opt();  // (ARC_KV_V4R: V's 4-bit blocks, as attn_q8's options say; the start check below reads them too)
   }
   const char* attnfx_which() const { return "attnfx"; }
   const char* attnfx_name() const { return "attn_fx"; }

@@ -7,6 +7,10 @@
 - **Faster prompts for IQ3-class weights on Xe-LPG, the 140T and Alchemist without `--act` int8 rows.** Their DP4a GEMM
   now works on 8 tokens a step instead of 16: no spill with the newer compilers, and on the laptop the 27B (`--act256`)
   prompt went from ~110 to ~130 tok/s. Bit for bit.
+- **New, opt-in: a 25 % smaller KV cache (`ARC_KV_V4R=1`).** The cache's values (V) are rotated and stored in 4 bits
+  instead of 8, for the Qwen 3.5 / 3.6 / 3.8 models and Qwen4's fast mode. More context fits in the same memory, and
+  long prompts' attention is ~11 % faster. It costs some accuracy (the 35B-A3B's KL 0.004 -> 0.009), so it stays off
+  by default. Saved sessions record it and refuse to load with the other setting.
 - **Arc 140T / 130T (Arrow Lake H): generation ~48 % faster.** The engine now hands the GPU its kernels in recorded
   lists of up to 64 by default (`ARC_BATCH=64`), as on Alchemist cards. Kernels sent one at a time left this iGPU
   idle 13-15 ms of each ~70 ms token. An owner's 140T on Linux with Qwen4 35B-A3B: generation 14.1 -> 21.2 tok/s, a

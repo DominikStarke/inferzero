@@ -360,6 +360,18 @@
   // int8 attention scale blocks per row: Gemma 4 one per 64 dims (its V rows have a few large dims, which a single
   // row scale lets swamp the others: measured against an f32 reference), Qwen one per row (as accurate there, faster)
   std::string sb_opt(int hd) const { return " -DSB=" + std::to_string(hp.swa_rings ? hd / 64 : 1); }
+  // ARC_KV_V4R=1 (opt-in, KL-checked): the int8 cache's V rotated per head (a fixed sign per dim, then Walsh-Hadamard)
+  // and stored in 4 bits, half its bytes (kernels/ops_attn.cl -DV4R): K / V 520 -> 392 bytes a position and kv head.
+  // Only where V is the int8 cache of the Qwen attention with one scale a row and 256-dim heads: Qwen3.5 / 3.6 / 3.8
+  // and Qwen4's fast mode; not Qwen4's precise mode (f16 rows), Qwen3 dense, Gemma 4, DeepSeek-V4.1 or Inkling 2,
+  // whose caches are their own. Every program builds the same choice (the switch read once, the rest from the model),
+  // the shards of a split model included. With it unset every build option and buffer is as before
+  bool kv_v4r() const {
+    static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
+    return on && opt.attn_int8 && !hp.gemma && !hp.swa_rings && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
+           hp.head_dim == 256;
+  }
+  std::string v4r_opt() const { return kv_v4r() ? " -DV4R" : ""; }
 
   int gq() const { return gq_div(hp.n_head / hp.n_head_kv, 4); }
   // (ARC_ATTN_FA_DEFS: further -D options for attn_fa's test forms, -DFA_U1 (kernels/ops_attn.cl, docs/spills.md);

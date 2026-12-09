@@ -385,13 +385,14 @@
     return h8_out_env() && !h8_q2() && h8_row() && !h8f_defs_.empty() && !wide_rows(T) && h8_takes(next, Mp) &&
            next.K == K && K % 256 == 0 && K % hb == 0 && K / hb <= 16 && (size_t)K * 4 + 64 <= 60 * 1024;
   }
-  // (name: gated_norm_h8r or attn_gate_h8r; args: the kernel's own up to act32, set by the caller after this builds it)
-  cl_kernel h8_out_kernel(const char* name, int K, int Mp, int role) {
+  // (name: gated_norm_h8r or attn_gate_h8r; args: the kernel's own up to act32, set by the caller after this builds it;
+  //  extra: further options, attn_gate_h8r's -DV4R)
+  cl_kernel h8_out_kernel(const char* name, int K, int Mp, int role, const std::string& extra = std::string()) {
     XwRole xr(this, role);  // (the input in the order of the GEMM that reads it, as rmsnorm_h8)
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     return kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" + std::to_string(h8_block(K)) +
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
-                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)), name);
+                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) + extra, name);
   }
   void h8_out_run(const char* name, cl_kernel k, int K, int Mp) {
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

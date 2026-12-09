@@ -107,6 +107,21 @@ That property is what every speed change is held to:
     up + down 23.7 / 17.8 / 19.8 / 23.9 s. (An earlier "-3.1 %" without `--act256` compared two identical kernels:
     the 27B builds 101 with `-DACT32` there.)
   - No extra memory beyond the sources kept for the programs that may need a rebuild (one copy per distinct source).
+- **2026-12-09, `ARC_KV_V4R=1` (opt-in, KL-checked): the int8 KV cache's V rotated per head and stored in 4 bits**
+  (`zero/kernels/ops_attn.cl` attn_prep / the V readers / attn_gate_quant -DV4R, `zero/engine_setup.h` kv_v4r):
+  - Before: V as int8, 16-key blocks, 520 bytes a position and kv head with K. After: V rotated (a fixed sign per dim,
+    then Walsh-Hadamard, / 16) and stored as 4-bit codes (scale amax / 7 per key, 15 levels), unpacked to int8 where
+    each reader loads it, so the DP4a / DPAS products are unchanged; rotated back once a head before the gate. 392
+    bytes a position and kv head (-25 %). The 27B, the 4B, the 35B-A3B and Qwen4's fast mode; not Qwen4's precise mode
+    (f16 rows) or Gemma. Off by default.
+  - KL on the laptop's 125H, 480 positions of USAGE.md, the same f32 reference and positions with and without
+    (mean / max / same top token without near-ties): 4B 0.00166 / 0.0226 / 99.8 % -> 0.00510 / 0.0917 / 98.7 %;
+    35B-A3B 0.00423 / 0.0708 / 98.3 % -> 0.00880 / 0.1598 / 97.6 %; 27B 0.00065 / 0.0219 / 99.6 % -> 0.00284 / 0.0369
+    / 98.9 %; Qwen4 fast, full attention 0.0289 / 2.24 / 94.4 % -> 0.0302 / 0.587 / 94.0 %, QSA 64 keys 0.0341 / 1.23
+    / 95.2 % -> 0.0341 / 0.524 / 93.7 %. The 35B's 97.6 % (under the 98 % rule) keeps it opt-in.
+  - Speed, the 27B GSQ-RCO IQ3_S at 8K, A B B A (V4R 0 / 1 / 1 / 0): pp8192 126.2 / 129.3 / 131.9 / 128.4 tok/s, tg64
+    after it 4.42 / 4.62 / 4.52 / 4.57 tok/s, the attention's GPU time 398 / 346 / 359 / 395 ms (-11 %).
+  - Memory: the KV cache 25 % smaller with it (the memory plan counts it); none extra.
 - **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
   - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
   - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`
