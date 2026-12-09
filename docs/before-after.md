@@ -89,8 +89,10 @@ That property is what every speed change is held to:
   - The B-series now builds one-pass `gemv_mt_v` at 256 from rows x tokens 20 (5 rows x 4 tokens, the smallest
     form that spilled), at once instead of twice through the rebuild. The fused two-pass form (`-DQ2F`) keeps 128,
     which a B60 measured faster for MTP. `ARC_GEMV_MT_GRF=128` keeps 128 for an A B.
-  - The register file changes no result. The other kinds unchanged (the rule reads 0 there). Speed: the B-series
-    owners to measure (MTP tg, A B B A with `ARC_GEMV_MT_GRF=128`). No extra memory.
+  - Outside `--spill-scan` the rebuild on spill (`ARC_SPILL_REBUILD`, `zero/clrt.h` spill_rebuild, checked at every
+    kernel's creation, cached builds included) already ran these forms at 256 on that card: the change saves the
+    second build of each form and makes the scan clean. No speed change expected.
+  - The register file changes no result. The other kinds unchanged (the rule reads 0 there). No extra memory.
 - **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
   (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):
   - Before: the q-head split needed the GPU count to be a multiple of the kv-heads, so Qwen4 over 3 kept its attention
