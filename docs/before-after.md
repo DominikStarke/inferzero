@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, spills removed from the 8-lane prompt GEMMs (the 140T preset's `gemm_x8`, `gemm` QTYPE 101), bit for
+  bit** (`zero/engine_setup.h` p140_g128 and gemm_kernel's TP 8):
+  - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;
+    now 128 only for H8R (111), 256 for the others. ocloc 26.40 arl-h / dg2-g10, scratch messages at 128 / 256: 111
+    0 / 0; 110 297 / 0; 100-103 133-677 / 0 with and without `-DACT32`, the same or fewer instructions at 256. tof06's
+    140T (#127, driver 26.44, gpu_sweep --grf) printed those forms spilling 1,568-9,984 bytes a thread. They run where
+    `gemm_xw8` does not take a chunk's shape, and in the start-up check; the 140T to measure.
+  - `gemm` QTYPE 101 without `-DACT32` on DP4a at 16 tokens, on the 8-lane kinds (Xe-LPG, the 140T, Alchemist): 8
+    tokens a step instead of 16. ocloc 26.40 mtl-h / arl-h / dg2-g10: 15 scratch messages -> 0, 1,793 / 1,792
+    instructions (the 140T's driver: 288 bytes a thread). The laptop driver's own compiler (32.0.101.9175) does not
+    spill it at 16, so the laptop shows only TP 8's cost: the 125H, the 27B GSQ-RCO IQ3_S pp4096, A B B A (TP 16 / 8
+    / 8 / 16) 138.3 / 130.5 / 134.0 / 134.7 tok/s, -3.1 % against a drift of 2.7 %. Kept for the users' compiler (no
+    spills, 26.40); the owners' runs decide. The 27B's logits the same (786d217ed37d83f9).
+  - No extra memory.
 - **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
   - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
   - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`
