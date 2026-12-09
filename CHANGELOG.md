@@ -42,6 +42,13 @@
 - **`bench\gpu_sweep` `-Grf`: a kernel that spills at 128 is no longer a 128 winner.** One kernel name covers several
   forms, and the per-kernel list could pick 128 for one that spilled there (the 140T's `moe_gateup_q`, 1.8-2 KB a
   thread). Such kernels keep their defaults, and the sweep lists them.
+- **No register spills on any driver: a kernel that spills at 128 registers is rebuilt at 256 (`ARC_SPILL_REBUILD`,
+  on by default).** Whether a kernel spills depends on the driver's compiler, so a form that is clean with one driver
+  can spill with another. The engine now reads the driver's own spill count for every kernel it makes at 128 registers.
+  When it is not 0, the engine builds that kernel again at 256 and uses it, and the log says so in one line. The
+  answers are the same bit for bit. A kernel that still spills, or was built at 256 already, takes a narrower form
+  where one is listed: so far IQ3-class weights' DP4a prompt GEMM, 8 tokens a step instead of 16, which spilled on a
+  140T's Linux driver. `ARC_SPILL_REBUILD=0` turns both off.
 
 - **Qwen4 / Flash Next generation faster again: one launch fewer a layer (`ARC_HC_LFUSE`, on by default).** The
   combine after each layer's FFN block is now done inside the next layer's first mixer. That is the same kernel form
