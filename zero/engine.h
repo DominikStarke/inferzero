@@ -1059,6 +1059,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         fill(L.conv_state, conv_bytes());
         fill(L.S, (size_t)hp.ssm_nv * hp.ssm_d_state * hp.ssm_d_state * 4);
       }
+    if (qsa_tail_buf_) fill(qsa_tail_buf_, qsa_tail_buf_->size);
     clFinish(cl_.queue);
   }
   // runz --spill-scan's depth pass (a pass from a position the cache never reached): every context buffer of the bound
@@ -1090,8 +1091,20 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // stage before the last writes its rows to pp_out_ instead of running the head (forward then returns no logits).
   // The rows past T to Mp are zero, as embed() leaves them: a row's sums never read another row's
   int pp_base_ = 0;  // (forward_layer_major's segment: its first row of the call)
+  int pp_lo() const { return std::max(0, opt.pp_begin); }
+  int pp_hi() const { return opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer); }
   bool pp_first() const { return opt.pp_begin <= 0; }
   bool pp_last() const { return opt.pp_end < 0 || opt.pp_end >= hp.n_layer; }
+  int ple_local() const { return hp.ple_layer >= pp_lo() && hp.ple_layer < pp_hi() ? hp.ple_layer - pp_lo() : -1; }
+  bool has_ple() const { return ple_local() >= 0; }
+  int stage_qsa_count() const {
+    if (!hp.n_qsa) return 0;
+    int n = 0;
+    for (int il = pp_lo(); il < pp_hi(); ++il)
+      if (il < (int)hp.qsa_ratio.size() && hp.qsa_ratio[il] > 0) ++n;
+    if (mtp_block_ && pp_last() && hp.n_layer < (int)hp.qsa_ratio.size() && hp.qsa_ratio[hp.n_layer] > 0) ++n;
+    return n;
+  }
   const float* pp_in_ = nullptr;
   std::vector<float>* pp_out_ = nullptr;
   void pp_load(int t0, int T, int Mp, cl_mem dst) {
@@ -1113,7 +1126,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (!pp_last()) pp_out_->assign((size_t)n * hp.hce(), 0.0f);  // (a stage before the last: its rows, not logits)
     if (pos + n > ctx) throw std::runtime_error("context overflow");
     if (has_mtp) flush_mtp_pending();
-    if (hp.ple_layer >= 0) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
+    if (has_ple()) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
     struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n);
     if (lm_prompts() && n > max_chunk && !hp.n_ple && !hp.inkling && (!hp.ds41 || ds_lm_on())) {
@@ -1146,7 +1159,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       if (by_layer) keep_block();
       ring_guard(T);  // (Gemma: a snapshot's rings' window copied before this chunk overwrites it)
       if (pp_first()) embed(tokens + c0, T, Mp);
-      else pp_load(c0, T, Mp, x_);  // (a layer split's later stage: the stage before's rows)
+      else {
+        pp_load(c0, T, Mp, x_);  // (a layer split's later stage: the stage before's rows)
+        if (has_ple()) ple_embed_tokens(tokens + c0, T);
+      }
       media_pos(tokens + c0, T);
       for (auto& L : layers_) {
         run_layer(L, T, Mp);
@@ -1209,7 +1225,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         pos = pos0 + c * max_chunk;
       }
       if (pp_first()) embed(tokens + (size_t)c * max_chunk, chunk_T(c), chunk_Mp(c));
-      else pp_load(pp_base_ + c * max_chunk, chunk_T(c), chunk_Mp(c), x_views_[c]);  // (a layer split's later stage)
+      else {
+        pp_load(pp_base_ + c * max_chunk, chunk_T(c), chunk_Mp(c), x_views_[c]);  // (a layer split's later stage)
+        if (has_ple()) ple_embed_tokens(tokens + (size_t)c * max_chunk, chunk_T(c));
+      }
     }
     // (set_media's rotary positions: the segment's rows written once, each chunk reads its part; every write syncs)
     struct NoRpos { int& u; cl_mem& p; cl_mem s; ~NoRpos() { u = 0; p = s; } } no_rpos{use_rpos_, rpos_, rpos_};
@@ -1331,7 +1350,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         for (int c = 0; c < hp.hc_n; ++c)
           std::copy(embd + (size_t)t * E, embd + (size_t)(t + 1) * E, x_host_.begin() + (size_t)t * W + (size_t)c * E);
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * W * 4, x_host_.data(), 0, nullptr, nullptr));
-      if (hp.ple_layer >= 0) {
+      if (has_ple()) {
         const std::vector<int> ids(n, hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos);
         ple_embed(ids.data(), n);
       }
@@ -1523,6 +1542,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         CL_CHECK(clEnqueueCopyBuffer(cl_.queue, L.conv_state, s.conv[k], 0, 0, cb, 0, nullptr, nullptr));
         ++k;
       }
+    if (qsa_tail_buf_) {
+      if (!s.qtail) s.qtail = buf(qsa_tail_buf_->size);
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_tail_buf_, s.qtail, 0, 0, qsa_tail_buf_->size, 0, nullptr, nullptr));
+    }
     if (has_mtp) {
       if (!s.h) s.h = buf(mtp_hw() * 4);
       flush_mtp_pending();
@@ -1616,6 +1639,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         CL_CHECK(clEnqueueCopyBuffer(cl_.queue, s.conv[k], L.conv_state, 0, 0, cb, 0, nullptr, nullptr));
         ++k;
       }
+    if (qsa_tail_buf_ && s.qtail)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, s.qtail, qsa_tail_buf_, 0, 0, qsa_tail_buf_->size, 0, nullptr, nullptr));
     if (has_mtp) {
       CL_CHECK(clEnqueueCopyBuffer(cl_.queue, s.h, hlast_, 0, 0, mtp_hw() * 4, 0, nullptr, nullptr));
       pend_toks_.clear();
@@ -1623,7 +1648,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     pos = s.pos;
     // (Flash Next: the token ids before pos from the restored PLE state, as restore_host does; verify() embeds without
     //  forward()'s ple_sync. The read follows the copy above on the same in-order queue)
-    if (hp.ple_layer >= 0) ple_sync();
+    if (has_ple()) ple_sync();
     return true;
   }
 
@@ -2024,16 +2049,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       else
         CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * W * 4, x_host_.data(), 0, nullptr, nullptr));
       if (hp.ds41) ds_prepare(tokens, T);
-      if (hp.ple_layer >= 0) {
-        if (med) {  // (an image's rows: <|image_pad|> in the n-gram hash, as forward_embd)
-          std::vector<int> ids(tokens, tokens + T);
-          for (int t = 0; t < T; ++t)
-            if (med[t]) ids[t] = hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos;
-          ple_embed(ids.data(), T);
-        } else {
-          ple_embed(tokens, T);
-        }
-      }
+      if (has_ple()) ple_embed_tokens(tokens, T, med);
       return;
     }
     std::fill(x_host_.begin(), x_host_.begin() + (size_t)Mp * hp.n_embd, 0.0f);

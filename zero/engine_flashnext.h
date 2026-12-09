@@ -275,8 +275,9 @@
   }
   // the token ids before the current position, from the PLE layer's state (restored with snapshots / sessions)
   void ple_sync() {
+    if (!has_ple()) return;
     int32_t v[2] = {0, 0};
-    CL_CHECK(clEnqueueReadBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
+    CL_CHECK(clEnqueueReadBuffer(cl_.queue, layers_[ple_local()].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
                                  nullptr));
     ple_prev_[0] = v[0] - 1;  // (stored + 1: a reset state of zeros reads as "no token")
     ple_prev_[1] = v[1] - 1;
@@ -285,6 +286,7 @@
   // forward()'s refresh of the token ids before pos: the read only when the host's pair may be stale (ple_known_).
   // ARC_PLE_CHECK=1 (a test): the read every time, compared with the host's pair; a difference ends the run
   void ple_refresh() {
+    if (!has_ple()) return;
     static const bool check = getenv("ARC_PLE_CHECK") && atoi(getenv("ARC_PLE_CHECK")) != 0;
     if (!ple_known_) return ple_sync();
     if (!check) return;
@@ -296,11 +298,25 @@
       std::exit(9);
     }
   }
+  void ple_embed_tokens(const int* tokens, int T, const float* const* med = nullptr) {
+    if (!has_ple()) return;
+    if (!med) med = media_rows(tokens, T);
+    if (med) {  // (an image's rows: <|image_pad|> in the n-gram hash, as forward_embd)
+      std::vector<int> ids(tokens, tokens + T);
+      for (int t = 0; t < T; ++t)
+        if (med[t]) ids[t] = hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos;
+      ple_embed(ids.data(), T);
+    } else {
+      ple_embed(tokens, T);
+    }
+  }
   // n-gram rows of the chunk's tokens (host hash, rows read from the table in the GGUF) into ple_emb_; advances the
   // token history (host and the PLE layer's state). llama.cpp qwen4exp: predecessors that are missing (sequence
   // start) or an EOS cut the window; everything at or before the cut reads as EOS. An image's rows (forward_embd)
   // are <|image_pad|> here, ple.image_token_id, as the model's own input ids have them.
   void ple_embed(const int* tokens, int T) {
+    if (!has_ple()) return;
+    const int pl = ple_local();
     const auto h0 = hclk::now();
     struct Acc { double& t; hclk::time_point a; ~Acc() { t += hms(a); } } acc{hst_ple_ms_, h0};
     if (!batch_.empty()) {  // a batched pass: each sequence's rows after its slot's token ids, into its slot's state
@@ -317,8 +333,8 @@
         h.ple_prev[0] = tk[q.n - 1];
         const int32_t v[2] = {h.ple_prev[0] + 1, h.ple_prev[1] + 1};
         point_to(q.slot);
-        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0,
-                                      nullptr, nullptr));
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[pl].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
+                                      nullptr));
       }
       ple_known_ = false;  // (the slots' pairs went to their records, not to ple_prev_; the next forward reads)
       return;
@@ -333,9 +349,9 @@
     ple_prev_[0] = tokens[T - 1];
     const int32_t v[2] = {ple_prev_[0] + 1, ple_prev_[1] + 1};
     if (T == 1)
-      write_nowait(nw_ple_st_, layers_[hp.ple_layer].conv_state, ple_tok_off(), v, 8);
+      write_nowait(nw_ple_st_, layers_[pl].conv_state, ple_tok_off(), v, 8);
     else
-      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[pl].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
                                     nullptr));
     ple_known_ = true;  // (the pair just queued is the host's: in order before any later read)
   }
@@ -445,18 +461,20 @@
   }
   // before a verification pass: the PLE / QSA state and the token ids before it (see hc_rollback)
   void hc_spec_save(int tok) {
+    if (!has_ple()) return;
     spec_prev_[0] = ple_prev_[0];
     spec_prev_[1] = ple_prev_[1];
     spec_tok_ = tok;
-    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, hc_bak_, ple_hist_off(), 0,
+    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, layers_[ple_local()].conv_state, hc_bak_, ple_hist_off(), 0,
                                  conv_bytes() - ple_hist_off(), 0, nullptr, nullptr));
   }
   // after a verification pass with rejected drafts (pos still after the whole pass): the PLE history, the token ids and
   // every QSA layer's tail as after the pass's first `rows` tokens (the state before the pass, then the same kernels
   // over those rows of the pass)
   void hc_rollback(int rows) {
-    const int p0 = pos - 1 - (int)last_drafts_.size();
-    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hc_bak_, layers_[hp.ple_layer].conv_state, 0, ple_hist_off(),
+    if (!has_ple()) return;
+    const int p0 = pos - 1 - (int)last_drafts_.size(), pl = ple_local();
+    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hc_bak_, layers_[pl].conv_state, 0, ple_hist_off(),
                                  conv_bytes() - ple_hist_off(), 0, nullptr, nullptr));
     {
       cl_kernel k = kernel("ops", "", "ple_hist_update");
@@ -470,7 +488,7 @@
     ple_prev_[0] = tk(rows - 1);
     ple_prev_[1] = rows >= 2 ? tk(rows - 2) : spec_prev_[0];
     const int32_t v[2] = {ple_prev_[0] + 1, ple_prev_[1] + 1};
-    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[hp.ple_layer].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
+    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, layers_[pl].conv_state, CL_TRUE, ple_tok_off(), 8, v, 0, nullptr,
                                   nullptr));
     ple_known_ = true;  // (the pair rolled back is the host's own)
   }

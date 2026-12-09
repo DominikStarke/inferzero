@@ -206,13 +206,20 @@
   // accepted rows' keys when drafts are rejected (Flash Next does it in hc_spec_save / hc_rollback, with its PLE
   // state). qsa_bak_ is a slot role: a slot's pass may be settled after other slots ran
   void qsa_spec_save() {
-    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, layers_[qsa_host()].conv_state, qsa_bak_, qsa_tail_off(0), 0,
-                                 conv_bytes() - qsa_tail_off(0), 0, nullptr, nullptr));
+    const int qh = qsa_host();
+    if (qh >= 0)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, layers_[qh].conv_state, qsa_bak_, qsa_tail_off(0), 0,
+                                   conv_bytes() - qsa_tail_off(0), 0, nullptr, nullptr));
+    else if (qsa_tail_buf_)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_tail_buf_, qsa_bak_, 0, 0, qsa_tail_buf_->size, 0, nullptr, nullptr));
   }
   void qsa_rollback(int rows) {
-    const int p0 = pos - 1 - (int)last_drafts_.size();
-    CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_bak_, layers_[qsa_host()].conv_state, 0, qsa_tail_off(0),
-                                 conv_bytes() - qsa_tail_off(0), 0, nullptr, nullptr));
+    const int p0 = pos - 1 - (int)last_drafts_.size(), qh = qsa_host();
+    if (qh >= 0)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_bak_, layers_[qh].conv_state, 0, qsa_tail_off(0),
+                                   conv_bytes() - qsa_tail_off(0), 0, nullptr, nullptr));
+    else if (qsa_tail_buf_)
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, qsa_bak_, qsa_tail_buf_, 0, 0, qsa_tail_buf_->size, 0, nullptr, nullptr));
     qsa_tails_from_pass(p0, rows);
   }
   // the QSA work of one sequence: indexer rows r0 .. r0 + T - 1 of qsa_ixo_ at positions pos0 .. (its pooled keys and

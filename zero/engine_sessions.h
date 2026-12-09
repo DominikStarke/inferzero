@@ -43,6 +43,7 @@
     bool ok = out(hdr.data(), hdr.size() * 4) && segs_out(segs, out);
     if (ok && host_snapshot && hsnap_.pos >= 0) {
       for (const auto& v : hsnap_.S) ok = ok && out(v.data(), v.size());
+      if (qsa_tail_buf_) ok = ok && out(hsnap_.qtail.data(), hsnap_.qtail.size());
       if (has_mtp) ok = ok && out(hsnap_.h.data(), hsnap_.h.size());
     }
     return ok;
@@ -89,6 +90,10 @@
           hsnap_.S.emplace_back(conv_bytes());
         }
       for (auto& v : hsnap_.S) ok = ok && get(f, v.data(), v.size());
+      if (qsa_tail_buf_) {
+        hsnap_.qtail.resize(qsa_tail_buf_->size);
+        ok = ok && get(f, hsnap_.qtail.data(), hsnap_.qtail.size());
+      }
       if (has_mtp) {
         hsnap_.h.resize((size_t)hp.n_embd * 4);
         ok = ok && get(f, hsnap_.h.data(), hsnap_.h.size());
@@ -105,7 +110,7 @@
     for (Snap& s : snaps_) s.ring_ok = s.ring_want = false;  // (Gemma: a saved conversation holds no ring copies)
     hsnap_.pos = hpos;
     pos = spos;
-    if (hp.ple_layer >= 0) ple_sync();  // (the PLE ids before pos, from the state just loaded: as restore() does)
+    if (has_ple()) ple_sync();  // (the PLE ids before pos, from the state just loaded: as restore() does)
     written_hi_ = swh;
     swa_lo_ = slo;
     pend_toks_.clear();
@@ -178,6 +183,7 @@
   struct Snap {
     int pos = -1;
     std::vector<cl_mem> S, conv;
+    cl_mem qtail = nullptr;  // (standalone QSA tails on a stage without recurrent layers)
     cl_mem h = nullptr;  // MTP: main hidden state of the last position
     std::vector<std::vector<uint8_t>> ring;  // Gemma: the sliding-window rings' n_swa positions before pos (ring_segs)
     bool ring_ok = false;    // (that copy taken)
@@ -191,6 +197,7 @@
   struct HostSnap {
     int pos = -1;
     std::vector<std::vector<uint8_t>> S;  // per recurrent layer: state, conv state
+    std::vector<uint8_t> qtail;
     std::vector<uint8_t> h;
     std::vector<std::vector<uint8_t>> ds;  // DeepSeek-V4.1 (ds_save)
     std::vector<int> dsh;
@@ -236,6 +243,11 @@
           if (k == blk_.size()) blk_.emplace_back(n);
           CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_FALSE, 0, n, blk_[k++].data(), 0, nullptr, nullptr));
         }
+    if (qsa_tail_buf_) {
+      if (k == blk_.size()) blk_.emplace_back(qsa_tail_buf_->size);
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, qsa_tail_buf_, CL_FALSE, 0, qsa_tail_buf_->size, blk_[k++].data(), 0,
+                                   nullptr, nullptr));
+    }
     clFinish(cl_.queue);
   }
   // back to p0, the start of the block being processed, then throw Cancelled
@@ -248,6 +260,7 @@
         write_buf(L.S, blk_[k++]);
         write_buf(L.conv_state, blk_[k++]);
       }
+    if (qsa_tail_buf_) write_buf(qsa_tail_buf_, blk_[k++]);
     prog_base_ = prog_total_ = 0;
     // (DeepSeek-V4.1: the layers that ran overwrote window-ring slots and pending compressor rows the positions before
     //  p0 still need, and the Engram history moved on: back to the start)
@@ -267,12 +280,13 @@
   size_t ple_tok_off() const { return ple_hist_off() + (size_t)ple_hist() * hp.hce() * 4; }
   // (QSA: the raw keys of each QSA layer's tail block, 4 KB apart)
   size_t qsa_tail_off(int i) const { return (ple_tok_off() + 16 + 4095) / 4096 * 4096 + (size_t)i * 4096; }
-  // (the layer whose recurrent state holds the tails: Flash Next's PLE layer; a dense Qwen's first DeltaNet layer)
+  // (local index in layers_ whose recurrent state holds this stage's QSA tails: the PLE layer when in this stage,
+  //  else this stage's first DeltaNet layer; -1 when the stage has no recurrent layer)
   int qsa_host() const {
-    if (hp.ple_layer >= 0) return hp.ple_layer;
-    for (int il = 0; il < hp.n_layer; ++il)
-      if (hp.recurrent(il)) return il;
-    throw std::runtime_error("QSA: no recurrent layer to hold the tail keys");
+    if (has_ple()) return ple_local();
+    for (int il = pp_lo(); il < pp_hi(); ++il)
+      if (hp.recurrent(il)) return il - pp_lo();
+    return -1;
   }
   size_t conv_bytes() const {
     return hp.n_qsa ? qsa_tail_off(hp.n_qsa) : ple_tok_off() + (hp.ple_layer >= 0 ? 16 : 0);
@@ -296,6 +310,7 @@
     if (s.S.empty())
       for (auto& L : layers_)
         if (hp.recurrent(L.il)) { s.S.push_back(buf(state_bytes())); s.conv.push_back(buf(conv_bytes())); }
+    if (qsa_tail_buf_ && !s.qtail) s.qtail = buf(qsa_tail_buf_->size);
     if (has_mtp && !s.h) s.h = buf(mtp_hw() * 4);
     return s;
   }
@@ -364,6 +379,7 @@
         v.push_back({L.S, 0, state_bytes()});
         v.push_back({L.conv_state, 0, conv_bytes()});
       }
+    if (qsa_tail_buf_) v.push_back({qsa_tail_buf_, 0, qsa_tail_buf_->size});
     for (size_t i = 0; i < sp.size(); ++i) {
       if (sp[i] < 0) continue;
       const Snap& sn = snaps_[i];
@@ -371,6 +387,7 @@
         v.push_back({sn.S[k], 0, state_bytes()});
         v.push_back({sn.conv[k], 0, conv_bytes()});
       }
+      if (qsa_tail_buf_ && sn.qtail) v.push_back({sn.qtail, 0, qsa_tail_buf_->size});
       if (has_mtp) v.push_back({sn.h, 0, (size_t)hp.n_embd * 4});
     }
     if (has_mtp) v.push_back({hlast_, 0, mtp_hw() * 4});
@@ -855,7 +872,7 @@
   //  pair back only when false: design-step-waits.md step 2, ARC_PLE_CHECK=1 reads and compares it anyway)
   bool ple_known_ = false;
   // QSA: indexer rows of the pass, normed / rotated queries, block scores of up to 256 rows, the selection masks
-  cl_mem qsa_ixo_ = nullptr, qsa_qx_ = nullptr, qsa_sc_ = nullptr, qsa_mask_ = nullptr;
+  cl_mem qsa_ixo_ = nullptr, qsa_qx_ = nullptr, qsa_sc_ = nullptr, qsa_mask_ = nullptr, qsa_tail_buf_ = nullptr;
   int qsa_n_ = 0;
   // (a verification pass on Flash Next: the PLE / QSA state before it, the pass's PLE conv rows and the token ids
   //  before it, so that verify_done() rebuilds the state after the accepted tokens)
