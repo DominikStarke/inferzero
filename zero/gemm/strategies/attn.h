@@ -26,13 +26,27 @@ const gemm::AttnPlan& attn_plan() const {
     const gemm::AttnEnv env = gemm::attn_env_read();
     std::string notes;
     attn_plan_ = gemm::plan_attention(in, env, &notes);
-    // (said once a process: the engines of a split read the same switches)
-    static std::atomic<bool> said{false};
-    if (!said.exchange(true)) {
+    // (the plan's line said once a process for each q heads per kv head: the engines of a split read the same switches,
+    //  but a shard of ARC_TP_ATT_QSPLIT=1 may plan for fewer q heads than the model, and its notes differ; the first
+    //  line as before, a later ratio's with it)
+    static std::mutex said_mu;
+    static std::vector<int> said_hpg;
+    bool first = false, again = false;
+    {
+      std::lock_guard<std::mutex> said_lock(said_mu);
+      if (std::find(said_hpg.begin(), said_hpg.end(), hpg) == said_hpg.end()) {
+        first = said_hpg.empty(), again = !first;
+        said_hpg.push_back(hpg);
+      }
+    }
+    if (first || again) {
+      const std::string at = again ? " (a shard of " + std::to_string(hpg) + " q heads a kv head)" : "";
       if (!env.plan.empty())
-        zlog::eprintf("inferzero: ARC_ATTN_PLAN=%s%s%s\n", env.plan.c_str(), notes.empty() ? "" : ": ", notes.c_str());
+        zlog::eprintf("inferzero: ARC_ATTN_PLAN=%s%s%s%s\n", env.plan.c_str(), at.c_str(), notes.empty() ? "" : ": ", notes.c_str());
       else if (!notes.empty())
-        zlog::eprintf("inferzero: attention plan: %s\n", notes.c_str());
+        zlog::eprintf("inferzero: attention plan%s: %s\n", at.c_str(), notes.c_str());
+    }
+    if (first) {
       // (the older switches, aliases of ARC_ATTN_PLAN's keys: one line each, they keep working)
       if (env.qwen_ps_set) zlog::eprintf("inferzero: ARC_QWEN_PS is an alias of ARC_ATTN_PLAN's ps keys (ps,pns=,phg=,ptt=,ptpw=,from=)\n");
       if (env.fx_wg_set) zlog::eprintf("inferzero: ARC_ATTN_FX_WG is an alias of ARC_ATTN_PLAN's keys nt=,nh=\n");
