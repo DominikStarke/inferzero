@@ -405,6 +405,9 @@
       if (s == "attn_qkv.weight" || s == "ssm_conv1d.weight" || s == "attn_gate.weight" || s == "ssm_alpha.weight" ||
           s == "ssm_beta.weight" || s == "ssm_out.weight")
         return part(tpg_.nk, 2);
+      // (Qwen4's fused attn_qkv_gate / ssm_beta_alpha, as the file lists them: both halves split by k-head, the
+      //  views gguf.h adds are the names above. runz's report only: the plan's share, rank -1, stays as it was)
+      if (rank >= 0 && (s == "attn_qkv_gate.weight" || s == "ssm_beta_alpha.weight")) return part(tpg_.nk, 2);
     } else if (!tp_att_whole_ && tpg_.nkv > 0) {
       // (tp_att_qsplit_ is MoE only, which plan_weights does not reach: q / output follow the kv-heads)
       if (s == "attn_q.weight" || s == "attn_output.weight" || s == "attn_k.weight" || s == "attn_v.weight") {
@@ -418,6 +421,11 @@
       }
     }
     if (!hp.moe && (s == "ffn_gate.weight" || s == "ffn_up.weight" || s == "ffn_down.weight")) return part(tpg_.ff, 256);
+    // (a rank's routed experts, tpe_'s range: runz's report only. plan_weights sizes a MoE model's experts by its own
+    //  rules, so the plan's share, rank -1, stays 1 for them as before)
+    if (rank >= 0 && hp.moe && (s == "ffn_gate_exps.weight" || s == "ffn_up_exps.weight" || s == "ffn_down_exps.weight" ||
+                                s == "ffn_gate_up_exps.weight"))
+      return part(hp.n_expert, 1);
     return 1.0;
   }
   // the output head's vocabulary rows of this shard

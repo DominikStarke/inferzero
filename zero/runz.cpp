@@ -330,7 +330,7 @@ static void print_split_prof(Engine& e, const char* what, int r) {
   e.prof_clear();
 }
 // `tp_weight_share` maps each block tensor's GGUF size to the exact per-rank shard. Whole tensors are counted for
-// every GPU. Routed MoE experts are reported as their full tensor size, not the subset selected by an individual token.
+// every GPU. A MoE model's routed experts count the GPU's expert range, all of it, not the experts a token selects.
 static void print_tp_block_bytes(TpEngine& tp, int gpus) {
   Engine& e = tp.shard(0);
   struct Totals { std::vector<double> per_gpu, replicated; };
@@ -360,7 +360,7 @@ static void print_tp_block_bytes(TpEngine& tp, int gpus) {
       if (share >= 1.0 - 1e-12) it->second.replicated[r] += (double)t.nbytes;
     }
   }
-  printf("Block weight bytes per token (static GGUF weights; MoE experts count full tensors, not routed tiles):\n");
+  printf("Block weight bytes per token (static GGUF weights; MoE experts: each GPU's whole expert range, not the routed ones):\n");
   for (const auto& [kind, b] : totals) {
     printf("  %-20s %2d blocks: per GPU [", kind.c_str(), counts[kind]);
     for (int r = 0; r < gpus; ++r) printf("%s%d:%.3f", r ? ", " : "", r, b.per_gpu[r] / 1e6);
