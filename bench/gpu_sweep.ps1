@@ -856,8 +856,15 @@ function Grf-Run([string]$m, [string]$sset, [string]$ph) {
   Grf-Log ("{0} | {1} | {2} | {3}" -f $m, $ph, $(if ($sset) { $sset } else { "defaults" }), ((Grf-Args $ph) -join " ")) $o
   $names = @{}
   foreach ($l in $o) { if ($l -match '^grf-names ([A-Za-z0-9_@]+):(.*)$') { $names[$Matches[1]] = @($Matches[2].Trim() -split ' ' | Where-Object { $_ }) } }
+  # (the kernels that printed a spill line, by build name, with their most bytes a thread: zero/clrt.h's warning)
+  $spills = @{}
+  foreach ($l in $o) {
+    if ("$l" -match 'kernel ([A-Za-z0-9_]+) spills (\d+) bytes per thread') {
+      if (-not $spills.ContainsKey($Matches[1]) -or [int]$Matches[2] -gt $spills[$Matches[1]]) { $spills[$Matches[1]] = [int]$Matches[2] }
+    }
+  }
   $rate = if ($ph -eq "gen") { TG $o } else { Best-PP $o }
-  @{ rate = $rate; rows = (Prof-Rows $o); names = $names; nofit = [bool]($o | Where-Object { $_ -match 'inferzero: does not fit' }); fail = (Err-Of $o) }
+  @{ rate = $rate; rows = (Prof-Rows $o); names = $names; spills = $spills; nofit = [bool]($o | Where-Object { $_ -match 'inferzero: does not fit' }); fail = (Err-Of $o) }
 }
 function Grf-Set([string]$base, [string]$g) { (($base, $(if ($g) { "ARC_GRF=$g" } else { "" })) | Where-Object { $_ }) -join " " }
 function Grf-Mean($runs, [string]$k) { $a = @($runs | ForEach-Object { [double]$_.rows[$k] }); if ($a.Count) { ($a | Measure-Object -Average).Average } else { 0 } }
@@ -880,6 +887,7 @@ function Grf-Part([string]$m, [string]$base, [string]$label) {
   $phs = if ($Quick) { @("pp4096", "gen") } else { @("pp4096", "pp16384", "gen") }
   $picks = @{}; $script:grfFn = $false
   foreach ($ph in $phs) {
+    $script:grfExcl = @{}
     $d1 = Grf-Run $m (Grf-Set $base "") $ph
     if ($d1.nofit) { Write-Output ""; Write-Output ("--- {0}: skipped, the context does not fit this GPU (runz --must-fit)" -f $ph); continue }
     # (runz failed with the defaults: its error, and nothing more on this model and mode; the whole output in the file)
@@ -910,9 +918,27 @@ function Grf-Part([string]$m, [string]$base, [string]$label) {
         Write-Output ("{0,-22} {1,10} {2,10} {3,10} {4,5} {5,9}  {6}" -f $k, (F $dk), (F $lk), (F $hk), $(if ($w) { $w } else { "-" }),
           $(if ($w -and $dk -gt 0) { Pct $best $dk } else { "" }), (@($names[$k]) -join " "))
       }
-      if ($w) { foreach ($kn in @($names[$k])) { if ($kn) { if (-not $picks.ContainsKey($kn)) { $picks[$kn] = @{} }; $picks[$kn][$ph] = $w } } }
+      if ($w) {
+        foreach ($kn in @($names[$k])) {
+          if (-not $kn) { continue }
+          # (a kernel that spilled in the all=128 runs is never a 128 winner, whatever its row timed: no spills
+          #  (docs/spills.md), and one name covers several forms, so a row's win can hide a spilling form. 2026-12-09:
+          #  a 140T's list took moe_gateup_q=128, whose forms spilled 1,792 / 2,016 bytes a thread there, #127; a B60's
+          #  and a B580's took gemm=128, its XMX forms spilling 768-4,288). It keeps its default)
+          if ($w -eq "128") {
+            $sb = [Math]::Max([int]$l1.spills[$kn], [int]$l2.spills[$kn])
+            if ($sb -gt 0) { $script:grfExcl["$kn"] = [Math]::Max([int]$script:grfExcl["$kn"], $sb); continue }
+          }
+          if (-not $picks.ContainsKey($kn)) { $picks[$kn] = @{} }; $picks[$kn][$ph] = $w
+        }
+      }
     }
     if ($i -gt 30) { Write-Output ("({0} more kernels)" -f ($i - 30)) }
+    if ($script:grfExcl.Count) {
+      $ex = (@($script:grfExcl.Keys | Sort-Object | ForEach-Object { "$_ ($($script:grfExcl[$_]) bytes)" }) -join ", ")
+      Write-Output ("not 128 winners, they spill at 128 (kept at their defaults): " + $ex)
+      Grf-Log ("{0} | {1}: not 128 winners, they spill at 128: {2}" -f $m, $ph, $ex) @()
+    }
   }
   $script:grfPicks = $picks  # (not returned: a function's printed lines would go into the caller's variable too)
 }

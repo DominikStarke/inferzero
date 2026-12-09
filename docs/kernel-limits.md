@@ -102,6 +102,27 @@ What this shows:
   no spills and the same sums, but the 125H measured it slower: `moe_down` 341 / 332 ms (4 rows, 256) against 382 /
   381 ms (2 rows, 128) over 64 tokens, A B B A, Qwen4 35B precise, 2026-12-09. Don't retry it on Xe-LPG.
 
+### The 16-lane XMX prompt GEMM: which forms fit 128 (2026-12-09)
+
+The cards with 64-byte registers (B-series, Lunar Lake, Panther Lake, the Max) build the XMX prompt GEMM (`gemm.cl
+-DXMX -DTP=8`) at 128 registers by default, for more threads a core. Not every weight layout fits there. ocloc 26.40,
+scratch messages at 128 (none at 256 for any form; `-DX2D` on / off):
+
+| form | bmg-g21 / bmg-g31 / lnl-m | ptl-h | pvc |
+|---|---|---|---|
+| `QTYPE=102` | 83 / 107 | 0 | 96 / 146 |
+| `QTYPE=102 -DACT32` | 144 / 156 | 0 | 156 / 201 |
+| `QTYPE=14` (Q6_K) | 48 / 66 | 0 | 25 / 62 |
+| `QTYPE=100` | 36 / 61 | 0 | 17 / 58 |
+| `-DACT32 -DMOE_TILES QTYPE=14` | 61 | 54 | 101 |
+| `-DACT32 -DMOE_TILES QTYPE=100` | 36 | 65 | 94 |
+
+Fit at 128 on all five: 8, 12, 13, 101, 103, 110, 111, and with `-DACT32` 14 and 100 too; the tiles of 8 and 101. A
+Pro B60's and a B580's drivers (26.40) printed the same forms spilling, 768-4,288 bytes a thread (#121, #123), and their
+27B prompt went faster with the GEMMs at 256: pp4096 2,015 -> 2,064 (+2.4 %) and 1,995 -> 2,032 (+1.9 %), generation
+unchanged. So these forms now build at 256 (`xmx_fits128`, `zero/gemm/layer.h`; a layout not in the table takes 256 too);
+the rest keep 128. `ARC_GEMM_GRF=128` / `ARC_MOE_GRF=128`, or an `ARC_GRF` entry, still decide by hand.
+
 How the tables were made: every `GPU time by kernel` table in the logs attached to issues #121-#131 (212 tables), per
 card, model and phase (generation or prompt), the median over tables of each kernel's share of GPU time, % of
 bandwidth, % of the compute peak (where printed), MB a call and time a launch. Logs from several releases are mixed,

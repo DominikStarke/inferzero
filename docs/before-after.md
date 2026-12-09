@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the register file of the forms that spill at 128: the XMX prompt GEMM's fits-128 table and the
+  8-lane two-row GEMVs, bit for bit** (`zero/gemm/layer.h` xmx_fits128, `zero/engine_setup.h` gemm_kernel,
+  `zero/gemm/strategies/expert.h` moe_gemm_grf and plan_experts, `zero/gemm/strategies/gemv.h`):
+  - Before: on the 64-byte-register kinds every 16-lane XMX GEMM form built at 128. QTYPE 102 (with and without
+    `-DACT32`), 14, 100 and the expert tiles 14 / 100 spilled: ocloc 26.40 17-201 scratch messages; the B60's and the
+    B580's drivers 768-4,288 bytes a thread (#121, #123), the B50's 4,160 (#124). On the 8-lane kinds, the fused
+    two-pass GEMV at 2 rows (Q5_K, Q4_K, gemv_v Q6_K) and Xe-LPG's Q3_K / Q5_K one-token down tile without
+    `-DXCACHE` built at 128 and spilled (mtl-h 2-32, arl-h / dg2-g10 3; the 140T's driver: 64 bytes, #127).
+  - After: those forms at 256, 0 scratch messages on every kind checked (bmg-g21, bmg-g31, lnl-m, ptl-h, pvc; mtl-h,
+    arl-h, dg2-g10); the rest unchanged. Table: [kernel-limits.md](kernel-limits.md).
+  - Measured by owners, the 27B pp4096 with the GEMMs at 256 (`-Grf` sweep, A B B A): B60 2,015 -> 2,064 (+2.4 %),
+    B580 1,995 -> 2,032 (+1.9 %), generation unchanged. The exact build of this branch waits for the B-series owners.
+  - The laptop (Xe-LPG: no XMX, so only the GEMV rule applies; one form changes, `-DQT=14 -DGROWS=2 -DQ2F` at 256),
+    Qwen4 35B-A3B UD-IQ4_XS precise, against main 5843bc9c: logits of the golden prompt + 64 tokens the same in
+    precise and fast mode (38C37B74F1D5CB37 / 4F10634FFDFD1BA5); `gemm_golden.ps1` base 50C7814142361C7A, mtp
+    CA02665EBB044BBF; launch budget 0 over. `--n 128 --prof-gen`, main / branch / branch / main: 15.22 / 15.71 / 15.70
+    / 16.06 tok/s, the GEMV rows within 1 %. This model has no 2-row Q5_K GEMV and keeps its experts behind the
+    cache, so the other two rules don't run here.
+
 - **2026-12-09, `ARC_HC_LFUSE`: the FFN combine inside the next layer's mixer (Qwen4 / Flash Next, one token), bit
   for bit** (`zero/engine.h` run_layer, `zero/engine_flashnext.h` hc_lfuse_ok):
   - Before: a layer ended with `hc_combine_rms`, the FFN block's output added to the streams, a launch of its own
