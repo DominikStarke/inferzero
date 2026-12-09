@@ -380,8 +380,11 @@
       //  checks; zrt::D().global_mem ignored the cap, the audit of 2026-11-23)
       const uint64_t share = device_mem(), slack = (uint64_t)driver_slack();
       uint64_t limit = share > slack ? share - slack : 0;
-      // (ARC_TP_SIM: every shard on GPU 0, each with its part of the memory)
-      if (tp_on() && getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0) limit /= opt.tp_size;
+      // (ARC_TP_SIM: every shard or layer-split stage on GPU 0, each with its part of the memory)
+      if (getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0) {
+        if (tp_on()) limit /= opt.tp_size;
+        else if (opt.pp_size > 1) limit /= opt.pp_size;
+      }
       // (+ kernels and host side, the server's state snapshots, and what the caller keeps for its encoders)
       // (a split model: also the sum buffers its first pass allocates, tp_part_ f32, the f16 rows and the add buffer,
       //  ~max_chunk x n_embd x 10 bytes; a dry load counted them (engine.h), a real one did not, and the cache took
