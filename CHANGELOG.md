@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 / Flash Next generation faster again: one launch fewer a layer (`ARC_HC_LFUSE`, on by default).** The
+  combine after each layer's FFN block is now done inside the next layer's first mixer. That is the same kernel form
+  that already did the attention block's combine inside the FFN mixer. A token takes 814 launches instead of 852. The
+  answers are the same bit for bit. The laptop: 15.3 -> 16.2 tok/s (A B B A, 128 tokens). `ARC_HC_LFUSE=0` turns it
+  off; the owners' runs decide the default per GPU kind.
+
 - **Long prompts resume near where they change, on DeltaNet models (#147).** Qwen4 and the other models with DeltaNet
   layers can resume a cached prompt only where their recurrent states were kept. That was the system prompt's end and
   the turn starts, so a request that shared a long start with the last one past the system prompt processed all of it

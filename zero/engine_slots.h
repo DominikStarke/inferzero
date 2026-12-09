@@ -276,8 +276,8 @@
   // not at the system prompt's end. Each is a host snapshot (the recurrent states, the MTP row: snapshot_host), kept
   // by the bound slot in position order; the server chooses where and how many (tools/server_chat.h). The KV cache
   // rows before a checkpoint stay where they are: it is valid while the tokens before it are the cache's.
-  // Their RAM comes from the load's plan (the Researcher's review of 0ab1063d: unplanned, they grew by up to 1 GiB
-  // beside a RAM tier sized from the same free RAM, enough to page a 16-32 GB machine):
+  // Their RAM comes from the load's plan (unplanned, they grew by up to 1 GiB beside a RAM tier sized from the same
+  // free RAM, enough to page a 16-32 GB machine):
   //  - ckpt_reserve(): this GPU's part of opt.ckpt_gb (a split model: / N), for a model with DeltaNet layers only;
   //    the automatic RAM tier leaves it free and a hand-set one is capped below it (open_experts);
   //  - ckpt_cap(): that, capped at the end of the load to the RAM free then, less the tier's part not filled yet and

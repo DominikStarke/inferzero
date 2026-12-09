@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, `ARC_HC_LFUSE`: the FFN combine inside the next layer's mixer (Qwen4 / Flash Next, one token), bit
+  for bit** (`zero/engine.h` run_layer, `zero/engine_flashnext.h` hc_lfuse_ok):
+  - Before: a layer ended with `hc_combine_rms`, the FFN block's output added to the streams, a launch of its own
+    (40 a token).
+  - After: the next layer's attention mixer does it (`hc_down1` / `hc_up1 -DHC_CMB`, the forms `ARC_HC_CFUSE` uses
+    for the attention combine), except after the last layer and before the PLE layer. Also not in the chunked prompt
+    loop or with DFlash2's capture. Launches a token 852 -> 814 (`test_launch_budget`, row lowered).
+  - Bit for bit: `--dump-logits` of the golden prompt + 64 tokens, `ARC_HC_LFUSE=0` vs 1, the same hash in precise
+    and fast mode. `gemm_golden.ps1`: base 50C7814142361C7A and mtp CA02665EBB044BBF unchanged. Kernel forms with it
+    on: 44 against 45 (no new form; `hc_down1 -DHC_RINV` no longer used). The `-DHC_CMB` forms for every mixer weight
+    type (Q8_0, Q8S, BF16, f32) on mtl-h, arl-h, dg2-g10, bmg-g21 and ptl-h, ocloc 26.40: 0 scratch messages.
+  - The laptop (Xe-LPG), Qwen4 35B-A3B UD-IQ4_XS precise, the golden prompt, `--n 128 --prof-gen`, off / on / on / off:
+
+    | | off | on | on | off |
+    |---|---|---|---|---|
+    | tok/s | 14.82 | 16.07 | 16.24 | 15.87 |
+    | `hc_combine_rms` ms (launches) | 44.3 (5,120) | 2.4 (256) | 2.4 (256) | 44.8 (5,120) |
+    | `hc_down1` ms | 481.5 | 493.6 | 492.9 | 481.1 |
+    | `hc_up1` ms | 712.3 | 704.0 | 702.0 | 717.5 |
+
+    Without the profiler, 64 tokens: precise 15.83 -> 16.79, fast 17.54 -> 18.63 tok/s.
+
 - **2026-12-09, prompt checkpoints for DeltaNet models** (#147; `tools/server_chat.h`, `prepare_prefix`,
   `zero/engine_slots.h` `ckpt_*`, `ARC_PROMPT_CKPT_GB`):
   - Before: a DeltaNet hybrid resumed a cached prompt at the system prompt's end or a turn start only. A request
