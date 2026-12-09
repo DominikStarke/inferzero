@@ -55,6 +55,15 @@ For each step:
 - the launch budget must not go OVER;
 - the before-after row gives the plan's expected ms next to the measured ms.
 
+## Facts for the measurements
+
+- **With `ARC_XCPU` on (the default on B-series cards when a MoE model streams its experts), the logits depend on the
+  expert cache's state.** The CPU computes the experts the GPU's cache misses, in sums of other blocks and order than
+  the GPU's: KL-checked, not bit for bit, by design (`zero/cpu/engine_xcpu.h`). Which experts miss depends on what the
+  cache holds, so the same command can hash differently from run to run. catduckgnaf's Pro B50 (#124, Qwen4): of 7
+  reruns of one setting, the first after other work differed; with `ARC_XCPU=0` all 7 were the same. A bit-for-bit
+  check on such a model runs with `ARC_XCPU=0`; `bench/gpu_sweep` does so for its logits checks since 2026-12-10.
+
 ## Dropped or set aside
 
 - **ARC_HC_UPQ=0 as the B-series default (3a): dropped.** Andr010's A B B A showed it as a wash on the wall clock:

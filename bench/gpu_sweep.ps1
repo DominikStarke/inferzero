@@ -22,7 +22,8 @@
 #   P  the prompt (--bench-pp 4096): the same for the prompt's settings;
 #   then for G / P / M:
 #      H  each setting's best value: its logits against the defaults (a short prompt, --dump-logits, SHA-256):
-#         "same", or "differs: needs a KL check";
+#         "same", or "differs: needs a KL check" (every logits run with ARC_XCPU=0 but ARC_XCPU's own: with the CPU
+#         taking the cache's misses, the logits follow the cache's state);
 #      C  the best combination: only each setting's best value, added one at a time from the largest gain down, each
 #         kept only when the run gets faster still; then the defaults against it at tg128 and each context's prompt;
 #   A  the attention at depth (the Qwen models; -Model, then -MoeModel; Qwen4 / Flash Next in both modes, the precise
@@ -209,6 +210,11 @@ function Invoke-Runz([string]$m, [string]$sset, [string[]]$a) {
     foreach ($kv in ($sset -split ' ' | Where-Object { $_ })) {
       if ($kv -like "--chunk=*") { $extra += @("--chunk", $kv.Substring(8)) } else { $p = $kv -split '=', 2; Set-Item "Env:$($p[0])" $p[1] }
     }
+    # (a logits check with the missed experts on the GPU, unless the setting compared is ARC_XCPU itself: with ARC_XCPU
+    #  on, the CPU computes the experts the GPU's cache misses, in other sums (KL-checked, not bit-identical), so the
+    #  hash follows the cache's state. A Pro B50's Qwen4 (#124): 7 reruns of one setting, the first after other work
+    #  hashed differently; with ARC_XCPU=0 all 7 the same. 2026-12-10)
+    if ($a -contains "--dump-logits" -and $sset -notmatch '(^| )ARC_XCPU=') { Set-Item Env:ARC_XCPU "0" }
     $key = "$m|$sset|$($draft -join ' ')"
     if (-not $script:warmed.ContainsKey($key)) {
       $script:warmed[$key] = $true
