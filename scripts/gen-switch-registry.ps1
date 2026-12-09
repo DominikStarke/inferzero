@@ -186,6 +186,7 @@ $overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (
 
 $overrides["MOE_SMALL_GRF"] = "the default (256) on the 140T and Alchemist since 2026-12-08 (bit for bit; removes the per-tile expert forms' spills with driver 26.40), =128 off; =256 elsewhere to try (the laptop's 125H 4 % slower at 128-token chunks)"
 $overrides["MOE_Q2F_GRF"] = "the default (fit: 128 for the types that spill nothing there) on Xe-LPG and the 140T since 2026-12-09 (bit for bit; the laptop's IQ4_XS gate / up -9 %), =256 off; =fit elsewhere to try (the 140T to confirm in an A B B A)"
+$overrides["MOE_Q2_DOWN"] = "opt-in (KL-checked: 0.0057 / 0.0033 prose / code against moe_rg's 0.0035 / 0.0018; the laptop +1.7 % pp4096 inside its drift): the Xe-LPG / 140T owners to measure, then the default where it wins"
 # (feat/qsa-fx16: precise QSA's prompt attention in f16 on XMX, kernels/attn_fx16.cl; KL-checked, opt-in until measured)
 $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins"
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"

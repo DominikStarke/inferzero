@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, precise mode's MoE down projection through decode + GEMM with the mins, opt-in** (`ARC_MOE_Q2_DOWN=1`;
+  `zero/gemm/strategies/expert.h`, `gemm.cl` MOE_TILES with 102 / 103, `moe_quant -DMSUM`):
+  - Before: Qwen4's Q4_K / Q5_K down projection of a long prompt chunk on `moe_rg`, even with `ARC_MOE_Q2_GEMM`.
+  - After (opt-in): decoded once per group of experts to the W8 layout with mins, then the expert GEMM in two passes
+    (values, residual), each with the min term from per-16 activation sums. About 4 MiB more VRAM (the sums), only
+    with the switch.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS precise, `--bench-pp 4096 --n 0 --prof`, A B B A (runs 1 / 2 of each):
+    262.8 / 260.9 -> 269.3 / 267.3 -> 259.4 / 252.8 -> 242.6 / 246.2 tok/s (A drifted 7 %). By GPU time: `moe_down`
+    2,663 / 2,699 -> 1,937 / 1,994 ms, `decode_w8` 731 / 768 -> 1,192 / 1,224 ms: about -265 ms of ~16 s (+1.7 %).
+  - KL against f32 over 480 positions, moe_rg -> this: prose 0.00350 (max 0.191) -> 0.00569 (max 0.112), the same top
+    token 99.8 -> 98.1 %; code 0.00176 (max 0.063) -> 0.00331 (max 0.050), 100 -> 98.7 %. Within the 0.015 limit, but
+    twice moe_rg's for a gain inside the noise: opt-in until an owner measures more.
+  - Not taken (kept out on purpose): the Q4_K one-token down at 2 rows and 128 registers on Xe-LPG. Bit for bit and no
+    spills, but `moe_down` 341 / 332 -> 382 / 381 ms over 64 tokens, A B B A (docs/kernel-limits.md).
+
 - **2026-12-09, precise mode's one-token expert tile at 128 registers on Xe-LPG and the 140T** (`q2f_t1_fits128`
   and the register-file rule in `zero/gemm/strategies/expert.h` `plan_experts`; `gemm::GpuDefaults::q2f_fit` in
   `zero/gemm/kind_defaults.h`; `ARC_MOE_Q2F_GRF`):
