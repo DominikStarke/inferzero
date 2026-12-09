@@ -6,13 +6,22 @@
 // Today's values everywhere, so the same kernels, options and launches as before. Gemma 4's attention
 // (engine_gemma.h) and Inkling's (ink_attn) do not read it; attn_hs / attn_tpw keep Gemma's own rule.
 
-mutable std::once_flag attn_once_;
+// (built again when the q heads per kv head change: load_hparams' shape check reads it before a split's tp_setup, and
+//  ARC_TP_ATT_QSPLIT=1 gives a shard fewer q heads per kv head than the model's: Qwen4 over 3, 4 of its 8. Planned for
+//  8, attn_fa's 8 q heads a sub-group left that shard's 4 heads with no sub-group at all (4 / 8 = 0 launched), and
+//  the attention output was never written: KL 0.26 against one GPU. One plan an engine otherwise, as before)
+mutable std::mutex attn_mu_;
+mutable std::atomic<int> attn_hpg_{-1};
 mutable gemm::AttnPlan attn_plan_;
 const gemm::AttnPlan& attn_plan() const {
-  std::call_once(attn_once_, [this] {
+  const int hpg = hp.n_head_kv > 0 ? hp.n_head / hp.n_head_kv : 1;
+  if (attn_hpg_.load(std::memory_order_acquire) == hpg) return attn_plan_;
+  std::lock_guard<std::mutex> lock(attn_mu_);
+  if (attn_hpg_.load(std::memory_order_relaxed) == hpg) return attn_plan_;
+  {
     gemm::AttnIn in;
     in.kind = gemm_kind(), in.dpas = cl_.xmx, in.integrated = zrt::integrated();
-    in.hpg = hp.n_head_kv > 0 ? hp.n_head / hp.n_head_kv : 1;
+    in.hpg = hpg;
     in.hd = hp.head_dim, in.fx_hd = hp.qwen3 ? hp.head_dim : 256, in.gemma = hp.gemma;
     const gemm::AttnEnv env = gemm::attn_env_read();
     std::string notes;
@@ -29,7 +38,8 @@ const gemm::AttnPlan& attn_plan() const {
       if (env.fx_wg_set) zlog::eprintf("inferzero: ARC_ATTN_FX_WG is an alias of ARC_ATTN_PLAN's keys nt=,nh=\n");
       if (env.fa_gq_set) zlog::eprintf("inferzero: ARC_ATTN_FA_GQ is an alias of ARC_ATTN_PLAN's key gq=\n");
     }
-  });
+  }
+  attn_hpg_.store(hpg, std::memory_order_release);
   return attn_plan_;
 }
 // attn_q8's work-group: 16 x its sub-groups a token x its tokens (512 by default; attn_tpw, attn_nsp: Gemma's too)

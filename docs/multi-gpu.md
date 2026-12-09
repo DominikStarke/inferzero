@@ -32,7 +32,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_DEVSYNC=1` | off (2026-11-24, hibagus #90) | a generated token's direct sums meet on the GPUs: each GPU writes the sum's number into a slot in every receiver's memory after its copies, and waits on its GPU for every sender's (Intel's memory-semaphore calls; 32-bit numbers, zeroed by all GPUs together before they reach 2^31). Set, generated tokens' sums take the direct path; the start line names the form or why it is not used. 2 x Pro B70 with `ARC_TP_P2P=1`: 27B +10.4 %, 35B-A3B +7.2 %, the logits the same; four Max 1550 stacks over Xe Link slower (not there). Linux drivers 25.18 / 26.40 only so far |
 | `ARC_TP_EVSUM=1` | removed 2026-11-24 (#89) | the same idea on GPU events: it hung or failed on several drivers (two and four Pro B60s on Windows: the driver's abort at the first generated token; 2 x B70 on 26.40: a hang). Set, it says it was removed |
 | `ARC_TP_OVERLAP=1`, `ARC_TP_LM=1` | off | the prompt sums beside the next chunk's work; `LM`: a dense split model with resident weights runs its prompts layer by layer without the overlap (to measure the two apart) |
-| `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU ("Mixture of experts") |
+| `ARC_TP_ATT_QSPLIT=1` | off | a MoE model's attention divided by q-head where it would otherwise stay whole on every GPU, Flash Next and Qwen4 included ("Mixture of experts") |
 | `ARC_TP_ATT_KVSPLIT=1` | off | a MoE model's attention divided by kv-head over the first GPUs when there are more GPUs than kv-heads (the 35B over 3); the others skip it ("Mixture of experts"). The launchers' switch "Attention by kv-head (3+ GPUs)" (`-Opt kv_split`, `--opt kv_split`) |
 | `ARC_TP_WEIGHTS=a,b,...` | even shares | the tensor split's shares by weight, one positive number per GPU in rank order (`1.1,1.1,0.8`): each GPU's DeltaNet heads, FFN columns, experts and vocabulary rows in that proportion, for cards with different memory or speed. A wrong count or value stops the load with an error. `runz --gpus N` prints each GPU's weight bytes per block (2026-12-10, #139 / #137 by catduckgnaf) |
 | `ARC_TP_RG_GU=0` | on | a split MoE model's expert gate / up on `moe_rg`; `0`: per tile |
@@ -432,6 +432,39 @@ file, cache tables).
   first token (cause not known, perhaps kernels compiling): its `tg64` says 13.0 tok/s against 101.6 without it. The
   4,264 tok/s over 4 of an earlier comment (2026-11-02) was a 4K prompt without the switch, so the default did not go
   down: at 16K it gives 3,442-3,535.
+
+  **Uneven too (2026-12-09).** N no longer has to be a multiple of the kv-heads. The GPUs go to the kv-heads as evenly
+  as they divide, the first kv-heads one GPU more, and each kv-head's q-heads over its GPUs as evenly as they divide.
+  Every GPU still holds one kv-head and a whole number of its q-heads, so the kernels see an ordinary model of one
+  kv-head. 2 kv-heads over 3 GPUs: GPUs 0 and 1 hold 4 q-heads of kv-head 0 each, GPU 2 the 8 of kv-head 1. Over 4 the
+  layout is the same as before (the 35B's logits over 4 simulated GPUs byte for byte the same).
+
+  Flash Next and Qwen4 (qwen4exp) may use it too. Their QSA block choice is one per row from the indexer, which every
+  GPU holds whole, and their attention output goes through the same summed `hco_` as over 2 GPUs. It needed one fix:
+  the attention plan (`zero/gemm/strategies/attn.h`) was made once an engine, and `load_hparams` reads it before
+  `tp_setup` divides the heads, so a GPU of 4 q-heads ran Qwen4's precise attention (`attn_fa`) at the plan's 8 q-heads
+  a sub-group: 4 / 8 = 0 sub-groups launched, the output never written (KL 0.26 against one GPU). The plan is now
+  made again when the q-heads per kv-head change.
+
+  3 Pro B50s (Linux, 26.44), against one GPU over 2,000 tokens of the docs (KL mean, prompt / decode path; the same
+  top token outside near-ties, decode path):
+
+  | | default split | `ARC_TP_ATT_QSPLIT=1` (4 / 4 / 8) |
+  |---|---|---|
+  | Qwen4 35B-A3B UD-IQ4_XS | 0.00735 / 0.00343, 99.4 % | 0.00792 / 0.00419, 98.6 % (prompt path 97.9 %) |
+  | 35B-A3B (Ornith 1.5), with `ARC_TP_ATT_KVSPLIT=1` | 0.01380 / 0.01171, 96.8 % | 0.01357 / 0.01161, 96.4 % |
+
+  Speed, A B B A, a fresh `runz --gpus 3` each after an unmeasured warm-up (A the default, B the switch):
+
+  | | prompt tok/s | generation tok/s |
+  |---|---|---|
+  | Qwen4, `--bench-pp 4096 --n 128` | 1,043 -> **1,081** (+3.6 %) | 44.8 -> **46.6** (+4.1 %) |
+  | Qwen4, `--bench-pp 16384 --n 128` | 916 -> **1,020** (+11.3 %) | 43.1 -> 43.0 (flat) |
+  | 35B-A3B, `--bench-pp 4096 --n 128` | 2,305 -> 2,245 (-2.6 %) | 83.0 -> 81.8 (-1.5 %) |
+
+  So on Qwen4 over 3 it gains: its attention would otherwise be whole on every GPU (`ARC_TP_ATT_KVSPLIT` does not take
+  Flash Next or Qwen4). The 35B is better with the kv-head split below, which it already uses on this box. It stays
+  opt-in: the prompt path's same top token is 97.9 %, under the 98 % rule (the default split's is 98.4 %).
 - **Or by kv-head over the first GPUs (`ARC_TP_ATT_KVSPLIT=1`, 2026-12-02, opt-in, PR #112).** For more GPUs than
   kv-heads where the q-head split does not fit, as the 35B over 3: the first GPUs take one kv-head each with its
   q-heads (2 GPUs read half the K / V each where 3 read all of it); the rest keep one kv-head's shape, weights and
@@ -474,7 +507,7 @@ streaming from the SSD. The plan, written before the code:
 | Routed experts (512, 10 per token) | by expert, as the 35B: GPU r holds experts [e0, e1) (128 each over 4), global ids everywhere | the same hooks as the 35B (`tp_moe_mask` / `tp_moe_scatter` / `tp_moe_tiles1` / `tp_moe_combine`); by column would need the 640-wide FFN cut in 256 units, which it is not |
 | Shared expert (FFN 640) | whole on every GPU, added by GPU 0 | 640 is not a multiple of 256; it is ~5 MB a layer |
 | DeltaNet (36 layers, 16 k-heads, 48 v-heads) | by k-head pairs, as the dense models (3 GPUs: 6 / 6 / 4 k-heads) | the largest dense part (~2/3 of the non-expert weights); its sigmoid output gate is per v-head |
-| Attention (12 layers, 2 kv-heads, 24 q-heads) | over 2 GPUs by kv-head (12 q-heads each, half the KV cache); over 3 or 4 whole on every GPU (no sum), as the 35B | the 35B's rule; `ARC_TP_ATT_QSPLIT` stays the 35B's (not tried here) |
+| Attention (12 layers, 2 kv-heads, 24 q-heads) | over 2 GPUs by kv-head (12 q-heads each, half the KV cache); over 3 or 4 whole on every GPU (no sum), as the 35B, or by q-head with `ARC_TP_ATT_QSPLIT=1` (2026-12-09: over 3, 6 / 6 / 12 q-heads; not run on Flash Next itself) | the 35B's rule; the q-head split measured on Qwen4 (same blocks, 16 q-heads) over 3 B50s, see "Mixture of experts" |
 | QSA indexer (keys, pooled-key cache, queries) | whole on every GPU | its block choice is one per row for all heads, from the block input every GPU has |
 | Hyper-connection mixers (`hc_attn_*`, `hc_ffn_*`, `output_hc_*`) | whole on every GPU, on the 4 streams of the residual every GPU holds | they read the whole residual; cutting them would need an all-gather of the 10,240 gates per mixer (97 more sums per token) |
 | PLE (layer 1: the host n-gram rows, key / value, the dilated conv) | whole on every GPU (each shard's thread reads its rows) | small; its state is next to the DeltaNet state of layer 1 |
@@ -484,7 +517,7 @@ streaming from the SSD. The plan, written before the code:
 each with its own weight. Split, each GPU's block output (`ssm_out`, `attn_output`, the MoE combine) is a partial sum;
 it is summed over the GPUs into `hco_` (cleared first: the same sums as the dense models', `tp_reduce_at` with `hco_` as
 the destination) and `hc_combine` then runs as on one GPU. Every GPU gets the same float sum, so the streams stay
-identical. Sums per token: 2 per layer over 2 GPUs (96), 84 over 3 or 4 (the attention whole).
+identical. Sums per token: 2 per layer over 2 GPUs (96), 84 over 3 or 4 (the attention whole; 96 with `ARC_TP_ATT_QSPLIT=1`).
 
 **Expert streaming per shard.** Kept, not refused: each GPU streams and caches only its own experts (the XCache range
 the 35B already has). Over 4 B60s each holds a quarter of the experts, which fits; over 2 the cache holds what fits of

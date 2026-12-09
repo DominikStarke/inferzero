@@ -25,11 +25,12 @@
 // after the routing), its experts stream into its own cache (XCache's range), and the combine writes the shard's
 // part (rank 0 adds the gated shared expert, which every shard computes) for tp_reduce. A model with fewer kv-heads
 // than GPUs (the 35B has 2) keeps its attention whole on every shard (the same output everywhere, no sum), or with
-// ARC_TP_ATT_QSPLIT=1 divides it by q-head where the GPUs split the kv-heads and their q-heads evenly (35B over 4: 4
-// q-heads of one kv-head per shard, tp_att_qsplit_).
+// ARC_TP_ATT_QSPLIT=1 divides it by q-head: each GPU one kv-head and a whole number of its q-heads, the GPUs over the
+// kv-heads as evenly as they divide (35B over 4: 4 q-heads of one kv-head per shard; over 3: 4 / 4 / 8, the last GPU
+// alone on kv-head 1; tp_att_qsplit_).
 //
 // Qwen3.8 Flash Next (qwen4exp): DeltaNet, attention and the experts as above (2 kv-heads: attention divided over 2
-// GPUs, whole over 3-4); the hyper-connection mixers, the QSA indexer, PLE and the shared expert whole on every shard
+// GPUs, whole over 3-4, or by q-head there with ARC_TP_ATT_QSPLIT=1); the hyper-connection mixers, the QSA indexer, PLE and the shared expert whole on every shard
 // (they read the whole residual streams, which every shard holds). A block's output (ssm_out, attn_output, the MoE
 // combine) goes to hco_, not x_: split, its partial sums are summed into hco_ (tp_out_hc / tp_reduce_hc) and
 // hc_combine adds it to the streams as on one GPU. docs/multi-gpu.md, "Flash Next".
@@ -193,18 +194,39 @@
     //  divides it by q-head where that splits evenly, see tp_att_qsplit_)
     tp_att_whole_ = moe && hp.n_head_kv < N;
     {
-      const int nkv = hp.n_head_kv, hpg_g = nkv > 0 ? hp.n_head / nkv : 0, per = nkv > 0 ? N / nkv : 0;
+      const int nkv = hp.n_head_kv, hpg_g = nkv > 0 ? hp.n_head / nkv : 0;
       // (opt-in until B60s measure it: it adds a sum per attention layer, which costs more than it saves at short
       //  contexts, and saves K / V reads and attention work at long ones)
-      // (not Flash Next: its QSA attention by q-head is not checked; not DeepSeek-V4.1: its attention stays whole on
-      //  every GPU, attn_q_a / q_b are not sliced and its output has no sum, so the split refused the load or would
-      //  add partial outputs; audit 2026-11-14)
-      const bool want = getenv("ARC_TP_ATT_QSPLIT") && atoi(getenv("ARC_TP_ATT_QSPLIT")) != 0 && !hp.hc && !hp.ds41;
-      if (tp_att_whole_ && want && nkv > 0 && N % nkv == 0 && hpg_g % per == 0 && (hpg_g / per * hp.head_dim) % 256 == 0) {
+      // (Flash Next / Qwen4 too: its QSA block choice is one per row for all heads, from the indexer every GPU holds
+      //  whole, and its attention output goes through the same summed hco_ as over 2 GPUs (tp_out_hc); not
+      //  DeepSeek-V4.1: its attention stays whole on every GPU, attn_q_a / q_b are not sliced and its output has no
+      //  sum, so the split refused the load or would add partial outputs; audit 2026-11-14)
+      const bool want = getenv("ARC_TP_ATT_QSPLIT") && atoi(getenv("ARC_TP_ATT_QSPLIT")) != 0 && (!hp.hc || fn) && !hp.ds41;
+      // (the GPUs go to the kv-heads as evenly as they divide, the first kv-heads one GPU more, and each kv-head's
+      //  q-heads over its GPUs as evenly as they divide: every GPU holds one kv-head and a whole number of its q-heads,
+      //  so the kernels see an ordinary model of one kv-head. 35B / Qwen4 over 4: 4 q-heads of one kv-head each; over
+      //  3: GPUs 0 and 1 hold 4 q-heads of kv-head 0, GPU 2 the 8 of kv-head 1)
+      auto qsplit_ok = [&]() {
+        if (nkv <= 0 || nkv >= N || hp.n_head % nkv) return false;
+        for (int g = 0; g < nkv; ++g) {
+          const TpRange gp = tp_range(N, 1, nkv, g);
+          const int c = (int)(gp.second - gp.first);
+          if (c < 1 || hpg_g < c) return false;
+          for (int s = 0; s < c; ++s) {
+            const TpRange q = tp_range(hpg_g, 1, c, s);
+            if (((q.second - q.first) * hp.head_dim) % 256) return false;
+          }
+        }
+        return true;
+      };
+      if (tp_att_whole_ && want && qsplit_ok()) {
         tp_att_whole_ = false;
         tp_att_qsplit_ = true;
-        const int g = r / per, sub = r % per, nq = hpg_g / per;
-        tpq_ = {(int64_t)g * hpg_g + (int64_t)sub * nq, (int64_t)g * hpg_g + (int64_t)(sub + 1) * nq};
+        int g = 0;
+        while (tp_range(N, 1, nkv, g).second <= r) ++g;
+        const TpRange gp = tp_range(N, 1, nkv, g), q = tp_range(hpg_g, 1, (int)(gp.second - gp.first), r - (int)gp.first);
+        tpq_ = {(int64_t)g * hpg_g + q.first, (int64_t)g * hpg_g + q.second};
+        tpkv_ = {g, g + 1};
       }
       const bool kvs = getenv("ARC_TP_ATT_KVSPLIT") && atoi(getenv("ARC_TP_ATT_KVSPLIT")) != 0 && !hp.hc && !hp.ds41;
       if (tp_att_whole_ && kvs && nkv > 0 && nkv < N && hp.n_head % nkv == 0 && (hpg_g * hp.head_dim) % 256 == 0) {
@@ -226,7 +248,7 @@
     tpk_ = tp_range(hp.ssm_nk, 2, N, r);
     tpkv_ = tp_att_whole_ ? TpRange{0, hp.n_head_kv}
             : tp_att_kv_ ? TpRange{tp_att_idle_ ? 0 : r, tp_att_idle_ ? 1 : r + 1}
-            : tp_att_qsplit_ ? TpRange{r / (N / hp.n_head_kv), r / (N / hp.n_head_kv) + 1}
+            : tp_att_qsplit_ ? tpkv_  // (set with tpq_ above)
                              : tp_range(hp.n_head_kv, 1, N, r);
     tpf_ = moe ? TpRange{0, 0} : tp_range(hp.n_ff, 256, N, r);
     if (moe) tpe_ = tp_range(hp.n_expert, 1, N, r);
