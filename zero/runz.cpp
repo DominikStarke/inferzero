@@ -422,6 +422,119 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
 }
 
 // --gpus N: the model split over N GPUs (zero/engine_tp.h): the prompt (or --bench-pp N), then greedy generation
+// --spill-scan's report (docs/spills.md), one GPU or a split model: every kernel form recorded, worst first, then the
+// summary line and what the scan could not reach. bench/contrib_kit reads these lines: their form is the same for both
+static void spill_report(double s, int max_chunk, int ctx, const std::vector<int>& Ts, bool dry, bool drafting,
+                         bool batched, int depth, const std::vector<std::string>& not_reached) {
+  std::vector<zrt::SpillScanRow> rows;
+  {
+    std::lock_guard<std::mutex> g(zrt::spill_scan_mu);
+    rows = zrt::spill_scan_rows;
+  }
+  std::stable_sort(rows.begin(), rows.end(), [](const zrt::SpillScanRow& a, const zrt::SpillScanRow& b) {
+    return a.spill != b.spill ? a.spill > b.spill : a.name < b.name;
+  });
+  int nspill = 0;
+  // (a row a write: to a pipe or a file stdout goes in blocks that can end inside a row, and the kit reads stdout and
+  //  stderr merged (gpu_guard, 2>&1), so a message between the two halves cut the row and lost its form)
+  fflush(stdout);
+  for (const zrt::SpillScanRow& r : rows) {
+    nspill += r.spill > 0;
+    printf("spill-scan: %s | spill %u | private %u | %s | %s\n", r.name.c_str(), r.spill, r.priv,
+           r.phase ? "forward" : "load", r.opts.c_str());
+    fflush(stdout);
+  }
+  printf("spill-scan: %zu kernel forms (chunk %d; passes of", rows.size(), max_chunk);
+  for (int T : Ts)
+    if (T <= max_chunk && T + 2 <= ctx) printf(" %d", T);
+  printf(" rows%s%s%s%s, %.1f s): %d of them spill\n", dry ? ", not run (--spill-dry)" : "", drafting ? ", drafting" : "",
+         batched ? ", 2 slots batched" : "", depth > 0 ? (", from position " + std::to_string(depth)).c_str() : "", s,
+         nspill);
+  for (const std::string& n : not_reached) printf("spill-scan: not reached: %s\n", n.c_str());
+}
+
+// --spill-scan on a tensor split (--gpus N): the one-GPU scan's passes through the TpEngine, so every shard builds the
+// forms it takes (each shard's share of the rows, the kv-head split's attention) and the sums' kernels (tp.cl). The
+// forms are recorded by name and build options, so the shards' identical ones are one row. Not here: --spill-dry (the
+// sums run between the shards' kernels; a dry pass would read sums no kernel wrote) and drafting (no drafter on a split
+// model yet). #131 item 5
+static int run_tp_spill_scan(const std::string& model, const EngineOptions& eo, int gpus, int spill_depth,
+                             bool scan_slots, bool spill_dry, std::vector<std::string> not_reached) {
+  TpEngine tp(model, eo, gpus);
+  Engine& e0 = tp.shard(0);
+  printf("loaded: %d GPUs, %d layers, n_embd %d, vocab %d | GPU buffers %.2f GiB per GPU | W8 %s | chunk %d | ctx %d | load %.0f ms (GPU 0)\n",
+         gpus, e0.hp.n_layer, e0.hp.n_embd, tp.vocab(), e0.gpu_bytes / 1073741824.0,
+         e0.w8_resident ? "resident" : "just-in-time", e0.max_chunk, e0.ctx, e0.load_ms);
+  zrt::spill_scan_phase = 1;
+  if (spill_dry) printf("spill-scan: passes run (--spill-dry: not on a split model, its sums run between the kernels)\n");
+  const int vmax = std::min(e0.hp.n_vocab, 50000);
+  auto ids = [&](int T) {
+    std::vector<int> t(T);
+    for (int i = 0; i < T; ++i) t[i] = 1000 % vmax + (i * 7919) % std::max(1, vmax - 1000 % vmax);
+    return t;
+  };
+  std::vector<int> Ts = {1, 2, 4, 8, 9, 16, 512, e0.max_chunk};
+  std::sort(Ts.begin(), Ts.end());
+  Ts.erase(std::unique(Ts.begin(), Ts.end()), Ts.end());
+  const auto t0 = std::chrono::steady_clock::now();
+  int last = 0;
+  for (int T : Ts) {
+    if (T > e0.max_chunk || T + 2 > e0.ctx) {
+      not_reached.push_back("a pass of " + std::to_string(T) + " rows (chunk " + std::to_string(e0.max_chunk) +
+                            ", ctx " + std::to_string(e0.ctx) + ")");
+      continue;
+    }
+    const std::vector<int> t = ids(T);
+    tp.reset();
+    tp.forward(t.data(), T);
+    last = T;
+  }
+  const int tok = 1000 % vmax;
+  if (last > 1) tp.forward(&tok, 1);  // (one token after the longest pass: generation's attention over that context)
+  tp.reset();
+  not_reached.push_back("drafting (no drafter on a split model yet)");
+  bool batched = false;
+  if (scan_slots) try {  // (two slots in one batched pass: the server's batched forms)
+    if (tp.batch_ok() && tp.slot_count() >= 2) {
+      const std::vector<int> t = ids(16);
+      for (int s = 0; s < 2; ++s) {
+        tp.bind(s);
+        tp.reset();
+        tp.forward(t.data(), 16);
+      }
+      tp.forward_batch({0, 1}, {tok, tok});
+      batched = true;
+    } else {
+      not_reached.push_back("batched slots (no batched pass for this model or these options)");
+    }
+    tp.bind(0);
+  } catch (const std::exception& e) {
+    not_reached.push_back(std::string("batched slots (") + e.what() + ")");
+    tp.bind(0);
+  }
+  int depth = 0;
+  if (spill_depth > 0 && spill_depth + e0.max_chunk + 2 <= e0.ctx) {
+    try {  // (the chunk and a token from position spill_depth: every shard's caches zeroed first, so values are finite)
+      const std::vector<int> t = ids(e0.max_chunk);
+      tp.at_position(spill_depth);
+      tp.forward(t.data(), e0.max_chunk);
+      const std::vector<float>& lg = tp.forward(&tok, 1);
+      size_t bad = 0;
+      for (float v : lg) bad += !std::isfinite(v);
+      if (bad) printf("spill-scan: depth pass: non-finite values (%zu of the last token's %zu logits)\n", bad, lg.size());
+      depth = spill_depth;
+    } catch (const std::exception& e) {
+      not_reached.push_back("position " + std::to_string(spill_depth) + " (" + e.what() + ")");
+    }
+    tp.reset();
+  } else if (spill_depth > 0) {
+    not_reached.push_back("position " + std::to_string(spill_depth) + " (ctx " + std::to_string(e0.ctx) + ")");
+  }
+  const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  spill_report(s, e0.max_chunk, e0.ctx, Ts, false, false, batched, depth, not_reached);
+  return 0;
+}
+
 static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, const std::vector<int>& toks, int n_gen,
                   int bench_pp, const std::string& dump_logits, bool show, const std::string& kl_ref, int bench_batch,
                   bool prof = false, bool prof_gen = false) {
@@ -769,7 +882,8 @@ static int run_main(int argc, char** argv) {
             "                        leaves out the depth pass and the second slot where they do not fit (said);\n"
             "                        --spill-no-batch leaves the second slot out; --spill-dry: the passes' kernels made\n"
             "                        (their forms recorded) but not run, seconds instead of a minute on a big model;\n"
-            "                        not with a MoE model, whose routing the host reads (said, the passes run)\n"
+            "                        not with a MoE model, whose routing the host reads (said, the passes run).\n"
+            "                        With --gpus N (the tensor split): every shard's forms and the sums' (tp.cl)\n"
             "  --slots-check        two conversations (the prompt's halves) alone, then held at once in slots 0 and 1\n"
             "                        with their steps interleaved and batched: every logit must be bit for bit the same\n"
             "  --sample-check       the logits compacted on the GPU (docs/design-step-waits.md step 5) against the full\n"
@@ -963,7 +1077,25 @@ static int run_main(int argc, char** argv) {
   std::vector<std::string> scan_dropped;  // (--spill-scan: what the memory plan left out, said as "not reached")
   bool scan_slots = false;
   if (spill_scan) {
-    if (gpus > 1) { zlog::eprintf("--spill-scan: one GPU for now (a split model's own kernels, tp.cl, not scanned yet)\n"); return 1; }
+    // (a tensor split: run_tp_spill_scan, below. No dry probe there: each shard holds a share of the weights and of
+    //  the context, so the one-GPU plan's sizes do not apply; a load that does not fit says so, and the kit's retry
+    //  without the second slot (--spill-no-batch) is the same as on one GPU)
+    if (gpus > 1 && split_mode == "layer") {
+      zlog::eprintf("--spill-scan: the tensor split only for now (--split layer's stages not scanned yet)\n");
+      return 1;
+    }
+    if (gpus > 1) {
+      if (!spill_batch) scan_dropped.push_back("batched slots (--spill-no-batch)");
+      scan_slots = spill_batch;
+      eo.slots = std::max(eo.slots, scan_slots ? 2 : 1);
+      zrt::spill_scan_on = true;
+    }
+  }
+  if (spill_scan && gpus > 1) {
+    warn_gpu_neighbours();
+    return run_tp_spill_scan(model, eo, gpus, spill_depth, scan_slots, spill_dry, scan_dropped);
+  }
+  if (spill_scan) {
     // (the memory plan first, a dry load as --ctx auto's: a 16 GB card with the 27B or Inkling may not hold the depth
     //  pass's context and a second slot, and a scan that fails to load loses that card's whole scan (the Researcher's
     //  review). So the depth pass, then the second slot, then both are left out until it fits, each said as "not
@@ -1228,32 +1360,9 @@ static int run_main(int argc, char** argv) {
       not_reached.push_back("position " + std::to_string(spill_depth) + " (ctx " + std::to_string(eng.ctx) + ")");
     }
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::vector<zrt::SpillScanRow> rows;
-    {
-      std::lock_guard<std::mutex> g(zrt::spill_scan_mu);
-      rows = zrt::spill_scan_rows;
-    }
-    std::stable_sort(rows.begin(), rows.end(), [](const zrt::SpillScanRow& a, const zrt::SpillScanRow& b) {
-      return a.spill != b.spill ? a.spill > b.spill : a.name < b.name;
-    });
-    int nspill = 0;
-    // (a row a write: to a pipe or a file stdout goes in blocks that can end inside a row, and the kit reads stdout and
-    //  stderr merged (gpu_guard, 2>&1), so a message between the two halves cut the row and lost its form)
-    fflush(stdout);
-    for (const zrt::SpillScanRow& r : rows) {
-      nspill += r.spill > 0;
-      printf("spill-scan: %s | spill %u | private %u | %s | %s\n", r.name.c_str(), r.spill, r.priv,
-             r.phase ? "forward" : "load", r.opts.c_str());
-      fflush(stdout);
-    }
-    printf("spill-scan: %zu kernel forms (chunk %d; passes of", rows.size(), eng.max_chunk);
-    for (int T : Ts)
-      if (T <= eng.max_chunk && T + 2 <= eng.ctx) printf(" %d", T);
     zrt::launch_dry = false;
-    printf(" rows%s%s%s%s, %.1f s): %d of them spill\n", dry ? ", not run (--spill-dry)" : "", eng.has_mtp ? ", drafting" : "",
-           scan_slots && eng.batch_ok() ? ", 2 slots batched" : "", spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx
-               ? (", from position " + std::to_string(spill_depth)).c_str() : "", s, nspill);
-    for (const std::string& n : not_reached) printf("spill-scan: not reached: %s\n", n.c_str());
+    spill_report(s, eng.max_chunk, eng.ctx, Ts, dry, eng.has_mtp, scan_slots && eng.batch_ok(),
+                 spill_depth > 0 && spill_depth + eng.max_chunk + 2 <= eng.ctx ? spill_depth : 0, not_reached);
     return 0;
   }
   // --ring-snap-test (Gemma): the prompt to a, a snapshot, 6,000 more tokens (the sliding-window rings move on, so

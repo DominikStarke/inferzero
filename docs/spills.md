@@ -163,6 +163,13 @@ kernel form the process creates, with the driver's own spill and private bytes, 
   which the kit keeps under the set. Checked with the XMX paths emulated on the laptop (`ARC_XMX_TRY=2 ARC_GEMM_XW_TRY=1
   ARC_X16_TRY=1 ARC_ATTN_XEMU=1 ARC_GDN_XEMU=1`, and the 140T preset `ARC_XMX_TRY=2 ARC_140T=1`): the 4B's and the
   27B's forms (89 / 79 and 110 / 141) and their checks' lines the same dry and real;
+- a tensor split, `runz MODEL --gpus N --spill-scan` (2026-12-09, #131 item 5): the same passes through the split
+  model, so every shard builds the forms it takes (its share of the rows, the kv-head split's attention) and the sums'
+  kernels (`tp.cl`). A form is recorded by its name and build options, so the shards' identical forms are one row.
+  The depth pass zeroes every shard's context first. Not with `--spill-dry` (the sums run between the shards'
+  kernels, said) and no drafting (no drafter on a split model yet, named as not reached). No dry memory plan either:
+  each shard holds a share of the weights and the context, so a load that does not fit says so, and
+  `--spill-no-batch` leaves the second slot out as on one GPU. `--split layer` is not scanned yet;
 - the laptop's own forms are a budget, `tests/spill_budget.txt` with `tests/test_spill_budget.ps1` (in `run_tests`): a
   new spilling form, or one that spills more, fails; one that spills less or no more is lowered or removed in the same
   commit. Its rows are this table's laptop rows;
