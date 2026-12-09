@@ -199,6 +199,7 @@
   };
   HostSnap hsnap_;
   std::vector<HostSnap> ckpts_;  // (prompt checkpoints, ckpt_take: the bound slot's, by position)
+  uint64_t ckpt_cap_ = 0;        // (their RAM on this GPU, all slots: plan_ckpt_cap at the load's end)
   // ---- conversation slots (see bind): the state buffers' fields, each slot's device addresses for them, the views
   // inside them, the addresses the buffer objects were created with, the host state of the slots not bound
   struct SlotHost {

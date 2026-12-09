@@ -57,6 +57,8 @@
     // (--expert-ram-gb when given, else ARC_XRAM_GB, else automatic: the option wins since 2026-11-22, as --npu and
     //  --precise do over their variables; the variable overrode it before, the repair list A3)
     const double ram_gb = opt.expert_ram_gb >= 0 ? opt.expert_ram_gb : getenv("ARC_XRAM_GB") ? atof(getenv("ARC_XRAM_GB")) : -1.0;
+    // (the prompt checkpoints' host RAM, opt.ckpt_gb: this GPU's part, left free by the tier below)
+    const uint64_t ckpt_rsv = ckpt_reserve();
     uint64_t ram = 0;
     std::string ram_note;
     bool tp_sized = false;  // (a split model's automatic size, from its parts below: Windows' cap already applied)
@@ -74,8 +76,9 @@
       //  automatic size keeps its own margins. A split model: that over its GPUs. A layer split's stage share is the
       //  engine's own (expert_ram_auto), sized from its budget)
       if (!opt.expert_ram_auto) {
-        const uint64_t avail = plat::ram_available(), floor = 2ull << 30;
         const int N = tp_on() ? std::max(1, opt.tp_size) : 1;
+        // (less the prompt checkpoints' RAM, every GPU's part: opt.ckpt_gb)
+        const uint64_t avail = plat::ram_available(), floor = (2ull << 30) + ckpt_rsv * (uint64_t)N;
         const uint64_t cap = (avail > floor ? avail - floor : 0) / N;
         if (avail > 0 && ram > cap) {
           if (!tp_on() || opt.tp_rank == 0)
@@ -144,8 +147,11 @@
       const uint64_t r_big = avail > keep ? avail - keep : 0, r_half = avail > low ? std::min(avail / 2, avail - low) : 0;
       ram = std::max(r_big, r_half) / std::max(1, opt.tp_size);
     }
+    // (an automatic size leaves the prompt checkpoints' RAM free (a hand-set one: its cap above), so the tier and they
+    //  together stay within the room the size was taken from; the Researcher's review of 0ab1063d)
+    if ((ram_gb < 0 || opt.expert_ram_auto) && ckpt_rsv > 0) ram = ram > ckpt_rsv ? ram - ckpt_rsv : 0;
     ram = std::min(ram, xc_->st.file_bytes);
-    tier_auto_ = ram_gb < 0 || opt.expert_ram_auto;  // (fit_tier_to_complement shrinks only the engine's own size)
+    tier_auto_ =ram_gb < 0 || opt.expert_ram_auto;  // (fit_tier_to_complement shrinks only the engine's own size)
     // (Windows, a discrete card: pinned host memory it copies from counts against what Windows lets the GPU map of
     //  RAM (WDDM's non-local budget, ~half the RAM), on top of what the engine maps already; a tier past it fails the
     //  copies' residency. LukaszBrzyszkiewicz's B70 (#82, 96 GB RAM, Flash Next): a 52.1 GiB tier against a 47.9 GiB

@@ -276,6 +276,36 @@
   // not at the system prompt's end. Each is a host snapshot (the recurrent states, the MTP row: snapshot_host), kept
   // by the bound slot in position order; the server chooses where and how many (tools/server_chat.h). The KV cache
   // rows before a checkpoint stay where they are: it is valid while the tokens before it are the cache's.
+  // Their RAM comes from the load's plan (the Researcher's review of 0ab1063d: unplanned, they grew by up to 1 GiB
+  // beside a RAM tier sized from the same free RAM, enough to page a 16-32 GB machine):
+  //  - ckpt_reserve(): this GPU's part of opt.ckpt_gb (a split model: / N), for a model with DeltaNet layers only;
+  //    the automatic RAM tier leaves it free and a hand-set one is capped below it (open_experts);
+  //  - ckpt_cap(): that, capped at the end of the load to the RAM free then, less the tier's part not filled yet and
+  //    2 GiB for the system (as a hand-set tier's cap), with a line; the server keeps a slot's checkpoints under it /
+  //    the slots.
+  uint64_t ckpt_reserve() const {
+    if (opt.ckpt_gb <= 0 || hp.ssm_d_state <= 0) return 0;
+    const int N = tp_on() ? std::max(1, opt.tp_size) : 1;
+    return (uint64_t)(opt.ckpt_gb * 1073741824.0 / N);
+  }
+  uint64_t ckpt_cap() const { return ckpt_cap_; }
+  void plan_ckpt_cap() {
+    ckpt_cap_ = 0;
+    const uint64_t r = ckpt_reserve();
+    if (r == 0) return;
+    const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
+    const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
+    const uint64_t tier_left = (cap > used ? cap - used : 0) * N, avail = plat::ram_available();
+    const uint64_t keep = (2ull << 30) + tier_left;
+    ckpt_cap_ = std::min(r, avail > keep ? (avail - keep) / N : 0);
+    if (!tp_on() || opt.tp_rank == 0) {
+      char t[96] = "";
+      if (tier_left) snprintf(t, sizeof t, " and %.1f for the RAM tier's part not filled yet", tier_left / 1073741824.0);
+      zlog::eprintf("inferzero: prompt checkpoints: up to %.2f GiB of host RAM (ARC_PROMPT_CKPT_GB %.2f; the RAM free "
+                    "now, %.1f GiB, less 2 for the system%s)\n",
+                    ckpt_cap_ * N / 1073741824.0, opt.ckpt_gb, avail / 1073741824.0, t);
+    }
+  }
   // (the mirrored call runs on every shard; snapshot_host inside it is nested, so each shard fills its own)
   void ckpt_take() {
     TP_MIRROR(ckpt_take(), TpMirror::kNone, 0);

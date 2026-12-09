@@ -10,7 +10,9 @@
   at the last one before it diverges. Qwen4 35B on the laptop, a 10K-token system prompt and a user message growing by
   ~900 tokens a request: the sixth request answered after 9.0 s instead of 31.8 s. The answers are the same token for
   token, log-probs included. Up to `ARC_PROMPT_CKPT_GB` of RAM (default 1, all slots together; 0 turns them off);
-  73 MiB a checkpoint for the 35B. The request's log line says how many it holds.
+  73 MiB a checkpoint for the 35B. The RAM is planned at load: an automatic RAM tier for the experts is that much
+  smaller, and the budget is capped to the RAM left after the load, as its load line says ("prompt checkpoints: up to
+  X GiB of host RAM"). The request's log line says how many it holds.
 
 - **MoE models from the SSD: long prompts keep the RAM tier's experts (#123).** With the GPU's expert cache and the
   RAM tier together short of every expert, a full tier evicted the expert demoted longest ago for each new one. A

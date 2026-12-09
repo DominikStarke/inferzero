@@ -101,6 +101,12 @@ That property is what every speed change is held to:
     with checkpoints and without. The same with 2 slots and 0.15 GiB (one 73 MiB checkpoint a slot, the deepest).
     Taking them: no cost seen (request 1, 60.9 against 61.3 s). Host RAM: 73 MiB a checkpoint for the 35B. A 1 GiB
     budget holds 14, which covers ~28K tokens at 2,048 apart. Longer prompts thin them evenly.
+  - Memory: the budget is planned at load, for a model with DeltaNet layers only. An automatically sized RAM tier is
+    1 GiB smaller, so the tier and the checkpoints together take the room the tier had before. A hand-set tier is
+    capped at the free RAM less 2 GiB and the budget. At the end of the load the budget is capped to the RAM free
+    then, less 2 GiB for the system and the tier's part not filled yet, and a line says the result ("prompt
+    checkpoints: up to 1.00 GiB of host RAM (... the RAM free now, 4.0 GiB, less 2 for the system)" on the laptop).
+    No GPU memory. `ARC_PROMPT_CKPT_GB=0` gives the tier its old size.
 
 - **2026-12-09, CPU experts for K-quants** (#146; `zero/cpu/cpu_experts.h` `dot_kq`, `zero/cpu/engine_xcpu.h`
   `xcpu_q2`):

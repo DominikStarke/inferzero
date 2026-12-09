@@ -566,14 +566,14 @@
     // The boundaries are the chunks' own (sys_cut + k * step, step a multiple of max_chunk): the prompt is processed
     // in the same pieces as without them. Not with media (the token path only) or just-in-time weights (each piece
     // would read every matrix again)
-    if (ok && !client_gone() && !rings_ && spans.empty() && eng_.w8_resident && ckpt_budget() > 0) {
+    if (ok && !client_gone() && !rings_ && spans.empty() && eng_.w8_resident && eng_.ckpt_cap() > 0) {
       size_t lim = P.size();
       if (turn_cut > done && turn_cut < gen_cut) lim = turn_cut;
       else if (gen_cut > done && gen_cut < P.size()) lim = gen_cut;
       const size_t mc = (size_t)std::max(1, eng_.max_chunk);
       const size_t step = (std::max<size_t>(mc, 2048) + mc - 1) / mc * mc;
       const size_t base = std::min(sys_cut, done);
-      const size_t budget = ckpt_budget() / std::max<size_t>(1, slots_.size());
+      const size_t budget = eng_.ckpt_cap() / std::max<size_t>(1, slots_.size());
       for (size_t c = base + step; ok && c < lim && !client_gone(); c += step) {
         if (c <= done) continue;
         ok = feed(c);

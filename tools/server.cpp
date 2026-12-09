@@ -268,6 +268,16 @@ static void set_modalities(Json& j, bool vision, bool audio) {
   j.set("type", vision ? "vlm" : "llm");
 }
 
+// the prompt checkpoints' host RAM asked, GiB, all slots and GPUs together (ARC_PROMPT_CKPT_GB, default 1, 0: none):
+// the engine plans it at load and caps it to the RAM left (Engine::ckpt_cap, zero/engine_slots.h; server_chat.h)
+static double prompt_ckpt_gb() {
+  static const double g = [] {
+    const char* e = getenv("ARC_PROMPT_CKPT_GB");
+    return e ? std::clamp(atof(e), 0.0, 1024.0) : 1.0;
+  }();
+  return g;
+}
+
 class Server {
  public:
   ~Server() {  // background writes (saved conversations, system prompt) finish first
@@ -932,15 +942,6 @@ class Server {
   }
 
   static constexpr int kSnaps = 3;  // recurrent-state snapshot slots (see prepare_prefix)
-  // the prompt checkpoints' host RAM, all slots together (server_chat.h; ARC_PROMPT_CKPT_GB, default 1, 0: none)
-  static size_t ckpt_budget() {
-    static const size_t b = [] {
-      const char* e = getenv("ARC_PROMPT_CKPT_GB");
-      const double g = e ? std::clamp(atof(e), 0.0, 1024.0) : 1.0;
-      return (size_t)(g * 1073741824.0);
-    }();
-    return b;
-  }
   // Brings the engine to the state after `P[0..start)` reusing cached work; returns start.
   size_t prepare_prefix(const std::vector<int>& P) {
     if (P.empty()) return 0;  // (chat() refuses empty prompts; P.size() - 1 below would wrap)
