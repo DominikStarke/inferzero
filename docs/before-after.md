@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, Qwen4's precise mode batches its slots** (`zero/engine_slots.h` batch_ok; #151):
+  - Before: `batch_ok` required int8 attention, and Qwen4's default precise mode turns it off (f32 scores), so its
+    slots ran one at a time, on one GPU and on every split. zchef2k's 2 x A770 (`serverz --split layer`, no `--mtp`):
+    precise 44.6 / 42.5 / 44.9 tok/s together at 1 / 2 / 4 slots, while the fast mode went 55.5 / 68.1 / 72.3.
+    The batched pass already ran precise mode's float attention per sequence (since the precise repair of
+    2026-11-13); only the gate was closed.
+  - After: `batch_ok` also passes for an HC model in precise mode. A model with an MTP head loaded still doesn't batch
+    (an HC model's batched verification: not done).
+  - Laptop (Core Ultra 5 125H), Qwen4-35B-A3B UD-IQ4_XS, `runz --bench-batch 4 --ctx 8192`, tok/s of all slots
+    together at 1 / 2 / 3 / 4 slots (before: each slot alone, 1.0x):
+
+    | Case | 1 | 2 | 3 | 4 | 4 slots |
+    |---|---|---|---|---|---|
+    | precise, ~400-token prompt | 17.4 | 21.3 | 27.7 | 31.1 | 1.78x |
+    | precise, `ARC_QSA_TOPK=64` (sparse rows) | 17.4 | 21.4 | 27.4 | 31.4 | 1.80x |
+    | precise, ~3K tokens a slot (past 2,048 keys) | 16.5 | 19.8 | 24.9 | 28.6 | 1.73x |
+    | fast (unchanged), ~400 tokens / ~3K | 19.0 / 18.6 | 28.2 / 26.9 | 36.7 / 35.0 | 41.2 / 39.4 | 2.15x / 2.11x |
+
+  - Accuracy: **bit for bit**. In all five cases the batched steps' logits (4 slots x 8 steps) equal each slot's
+    alone. One slot is unchanged (the gate only applies with 2 or more slots).
+  - Memory: none extra (the batch rows' buffers were already made for the slots).
+
 - **2026-12-10, a split model's direct GPU-to-GPU sums: opt-in on Alchemist, and only at least as fast as host memory
   elsewhere** (`zero/mgpu/engine_tp.h` choose_sums, `zero/clrt.h` kind_for; #156):
   - Before: zchef2k's 2 x A770 (Linux xe, compute runtime 26.05), `serverz --gpus 2 --split tensor`. The links timed
