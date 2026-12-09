@@ -8,8 +8,8 @@ one command. Built and tuned on a Core Ultra 5 125H with 32 GB of RAM: no discre
 
 **[Download](https://github.com/rizagp/inferzero/releases/latest)** · [Features](docs/features.md) · [Usage guide](USAGE.md) · [Install and build](docs/install.md) · [Measured results](docs/before-after.md) · [Changelog](CHANGELOG.md) · **[Contribute](CONTRIBUTING.md)** · **[Support this project](#support-the-project)**
 
-> **Support this project so the code can run on real hardware, to make development faster and more accurate:**
-> [sponsor on GitHub](https://github.com/sponsors/rizagp) ([why](https://rizagp.github.io/inferzero/help.html#sponsor)).
+> **🎯 Sponsor goal: a discrete Arc test bench (B580), so every change for Arc cards is measured on real hardware
+> before it reaches you.** [❤ Sponsor on GitHub](https://github.com/sponsors/rizagp) · [the goals](#support-the-project)
 
 ## Why it is worth a look
 
@@ -240,10 +240,25 @@ its failsafes: [docs/multi-gpu.md](docs/multi-gpu.md). The plan: QUEUE.md, F31.
 
 **Support this project so the code can run on real hardware, to make development faster and more accurate.**
 inferzero is built by one person on one laptop; today the speed work on discrete cards (B60, B70, A770) and the
-iGPUs with XMX (B390, 140V, 140T) is measured only by the users who own them, so every change waits for someone's run. Sponsorship buys test hardware, so
-each change can be measured and checked before it reaches you:
-[sponsor it on GitHub](https://github.com/sponsors/rizagp). Other ways to help: the website's
-[Help out page](https://rizagp.github.io/inferzero/help.html#sponsor).
+iGPUs with XMX (B390, 140V, 140T) is measured only by the users who own them, so every change waits for someone's
+run. Sponsorship buys test hardware, so each change can be measured and checked before it reaches you.
+
+> ### 🎯 Goal 1: a discrete Arc test bench ($250 a month)
+>
+> **A B580 and a USB4 enclosure.** The B580 is the Pro B60's chip (BMG-G21): tuned on it, the B60 and B580 get the
+> change the same day, instead of after days of owners' test runs. Three months at the goal pays for it; the receipt
+> is posted in the repository's discussions.
+>
+> **Next, goal 2: both Arc generations.** An A770 (Alchemist) next to the B580 (Battlemage), so both generations and
+> the two-GPU split are tested directly.
+>
+> **[❤ Sponsor on GitHub](https://github.com/sponsors/rizagp)**
+
+**Can you lend a card?** If you work at Intel or an Arc card maker and can lend a Pro B60 or B70, the bench would
+cover the cards most inferzero users run: please [open an issue](https://github.com/rizagp/inferzero/issues/new) or
+get in touch through the sponsor page.
+
+Other ways to help: the website's [Help out page](https://rizagp.github.io/inferzero/help.html#sponsor).
 
 ## License
 
