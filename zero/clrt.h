@@ -429,6 +429,18 @@ inline int batch_default_kind(uint32_t id, bool integrated, bool sg8) {
   if (k == gemm::Kind::XeLPGPlus) return 64;
   return sg8 && !integrated ? 64 : 0;  // (Alchemist, and a discrete GPU with 8-lane sub-groups not known by its ID)
 }
+// A GPU's kind from its handle, for choices a split model makes over all its GPUs (TpEngine::choose_sums). Its ID
+// decides Ponte Vecchio (kind_of's own range); a discrete ID not known falls back on the sub-group sizes, as there.
+inline gemm::Kind kind_for(ze_device_handle_t dev) {
+  ze_device_properties_t p{};
+  p.stype = ZE_STYPE_DEVICE_PROPERTIES;
+  ze_device_compute_properties_t cp{};
+  cp.stype = ZE_STYPE_DEVICE_COMPUTE_PROPERTIES;
+  if (zeDeviceGetProperties(dev, &p) != 0 || zeDeviceGetComputeProperties(dev, &cp) != 0) return gemm::Kind::Xe2HPG;
+  bool sg8 = false;
+  for (uint32_t i = 0; i < cp.numSubGroupSizes && i < ZE_SUBGROUPSIZE_COUNT; ++i) sg8 = sg8 || cp.subGroupSizes[i] == 8;
+  return gemm::kind_of(p.deviceId, (p.flags & 1u) != 0, false, sg8);  // (flags bit 0: integrated)
+}
 inline int batch_default_for(ze_device_handle_t dev) {
   ze_device_properties_t p{};
   p.stype = ZE_STYPE_DEVICE_PROPERTIES;

@@ -3,7 +3,8 @@
 //
 // The output projections' partial sums meet in host memory: GPUs that cannot reach each other's memory all reach
 // pinned host memory of the one context. Which way is chosen from the driver, not the OS (choose_sums: peer access
-// reported and the direct copy timed at least 0.8x the host's; ARC_TP_P2P overrides); in practice Windows takes host
+// reported and the direct copy timed at least as fast as the host's, 0.98x on B-series; never on Alchemist unless
+// ARC_TP_P2P=1, #156; ARC_TP_P2P overrides); in practice Windows takes host
 // memory (its B60s report no peer access, docs/multi-gpu.md) and Linux can take P2P. Each shard copies its
 // part there, waits for its GPU, meets the others at a barrier, then adds every shard's part to its residual stream
 // in rank order (the same float sum on every GPU, so their x_ stay identical). Parts alternate between two halves of
@@ -1304,7 +1305,7 @@ class TpEngine {
   }
   // How the sums cross between GPUs on this machine, from its links timed once here (16 MB copies, one GPU at a time):
   // through pinned host memory, which every GPU reaches, or straight into the other GPUs' memory (TpComm::p2p) when
-  // the driver reports peer access between every pair and the slowest direct copy is at least 0.8x the slowest
+  // the driver reports peer access between every pair and the slowest direct copy is at least as fast as the slowest
   // direction of the host links. Both, and the choice, go to the log. (Why direct wins at equal links: through host
   // memory a GPU's kernels read the other GPUs' parts across PCIe while they compute; direct, they read their own
   // memory. Two Pro B60s at 14.1 GB/s direct and 14.2 through host, issue #17: the 27B's 4K prompt 1,384-1,442 ->
@@ -1323,12 +1324,28 @@ class TpEngine {
     const int want = prompt_only ? 1 : e && *e ? atoi(e) : -1;
     std::vector<int> all;
     for (int r = 0; r < n; ++r) all.push_back(r);
+    // (the GPUs' kinds: Alchemist takes the direct path only when asked; the tolerance below and the prompt-only split
+    //  apply only where an owner measured them)
+    bool alch = false, all_b = n > 0, any_hpc = false;
+    for (int r = 0; r < n; ++r) {
+      const gemm::Kind k = zrt::kind_for(zrt::devs[r]->dev);
+      alch = alch || k == gemm::Kind::XeHPG;
+      all_b = all_b && k == gemm::Kind::Xe2HPG;
+      any_hpc = any_hpc || k == gemm::Kind::XeHPC;
+    }
+    // (Alchemist, 2026-12-10: two A770s on Linux (xe, compute runtime 26.05) reset the whole host, no kernel log, in
+    //  the kernel warm-up the first time the split took the direct path, chosen by the 0.8x rule at 9.3 GB/s direct
+    //  against 10.9 through host memory; with ARC_TP_P2P=0 stable on 26.05 and 26.09; llama.cpp's Vulkan row split
+    //  reset that host too, #156. So there neither the direct path nor its timing copies unless ARC_TP_P2P=1 / =prompt)
+    const bool alch_off = alch && want != 1 && !sim;
     bool peer = sim || zeDeviceCanAccessPeer != nullptr;
     for (int i = 0; i < n && peer && !sim; ++i)
       for (int j = 0; j < n && peer; ++j) {
         uint8_t v = 0;
         if (i != j && (zeDeviceCanAccessPeer(zrt::devs[i]->dev, zrt::devs[j]->dev, &v) != ZE_RESULT_SUCCESS || !v)) peer = false;
       }
+    const bool peer_reported = peer;
+    if (alch_off) peer = false;  // (no direct copy at all, the timing's included)
     // the links, timed (not under ARC_TP_SIM: one GPU's copies to itself say nothing)
     const size_t tb = std::min((size_t)16 << 20, (size_t)2 * n * comm_.slot_floats * 4);
     std::vector<char*> tmp(n, nullptr);
@@ -1395,13 +1412,18 @@ class TpEngine {
       }
       zlog::eprintf("%s\n", line.c_str());
     }
-    bool use = want == 1 ? peer : want == 0 ? false : (peer && timed && direct >= 0.8 * host);
+    // (by the links: direct only when it times at least as fast as host memory (#156, 2026-12-10; before, 0.8x). The
+    //  one tolerance, 0.98 on B-series pairs, is an owner's run: two Pro B60s at 14.1 GB/s direct against 14.2, issue
+    //  #17, the 27B's 4K prompt 1,384-1,442 -> 1,578-1,630 tok/s, generation 36.1 -> 37.8)
+    const double tol = all_b ? 0.98 : 1.0;
+    bool use = want == 1 ? peer : want == 0 ? false : (peer && timed && direct >= tol * host);
     // (by the links, 2026-11-19: direct between 0.5 and 0.8 of host memory takes the prompt's sums direct and leaves
     //  generated tokens' in host memory, ARC_TP_P2P=prompt's split. hibagus's 4 Max 1550 stacks, 31 GB/s direct
     //  against 46 (0.67), 27B, 5 rounds: 512-token prompt 2,204-2,239 (host) -> 2,676-2,697 tok/s, generation 47.0-47.2
-    //  -> 46.8-47.3 (=1 had 44.8-45.1); the logits the same either way. Below 0.5 of host memory: host memory, as before)
+    //  -> 46.8-47.3 (=1 had 44.8-45.1); the logits the same either way. Below 0.5 of host memory: host memory, as before.
+    //  Since 2026-12-10 (#156) on Max stacks only, where it was measured)
     bool prompt_auto = false;
-    if (want < 0 && !use && peer && timed && direct >= 0.5 * host) use = prompt_auto = true;
+    if (want < 0 && !use && peer && timed && any_hpc && direct >= 0.5 * host) use = prompt_auto = true;
     // (ARC_TP_DEVSYNC=1 needs the direct path for generated tokens: with the link check alone, a host path measured
     //  faster sent them through host memory and DEVSYNC did nothing; hibagus's 27B on 2 B70s was on in 2 of 3 runs
     //  (#90). A generated token's sums are small and latency-bound, so set, they go direct where the GPUs can reach
@@ -1417,6 +1439,9 @@ class TpEngine {
     std::string why;
     char b[160];
     if (want == 0) why = "ARC_TP_P2P=0";
+    else if (alch_off)
+      why = peer_reported ? "Alchemist: direct sums only with ARC_TP_P2P=1, after a host reset on two A770s (#156)"
+                          : "the driver reports no peer access between them";
     else if (refused) why = "peer access reported, but a direct copy was refused";
     else if (!peer) why = zeDeviceCanAccessPeer ? "the driver reports no peer access between them" : "this Level Zero has no peer query";
     else if (want == 1) why = sim ? "ARC_TP_P2P=1, ARC_TP_SIM" : "ARC_TP_P2P=1";
