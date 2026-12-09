@@ -144,7 +144,11 @@ kernel form the process creates, with the driver's own spill and private bytes, 
   lists, ~185 runs: for fitting kernels, not a merge gate). Which options apply is the launcher's rule
   (`scripts/launcher-switches.ps1`, `Get-SwReason`): the model's words that runz prints ("model words: dense mtp h8",
   as `serverz --list-models` gives them), the PC's kind, one GPU, an option's `needs:` / `not:` by the defaults. Each
-  set left out is named with its reason (the 125H's 4B: 8 sets, 13 left out);
+  set left out is named with its reason (the 125H's 4B: 8 sets, 13 left out). A model with MTP ("mtp" in its words)
+  also gets `defaults --mtp`: the scan with the MTP head loaded, so the drafter's passes and the 3 / 5 / 6 / 7-row
+  verification GEMVs are scanned (the other sets never load the head; #127, #131 item 6). It runs its passes, not
+  dry, without the depth pass. A B50's 27B (2026-12-09): 182 -> 285 forms, 11 -> 28 spilling, the 17 new ones all
+  `gemv_mt` / `gemv_mt_v` at TB 3, 5, 6 and 7 (up to 2,304 bytes);
 - `--spill-dry` (2026-12-03): after the load, which runs as always (its self-checks need their results), the passes'
   kernels are made but not run. A form is recorded when its kernel is made, with the build's spill bytes, so the forms
   are the same; the passes take a fraction of a second instead of up to a minute on a big model (the 27B's chunk of
