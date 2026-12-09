@@ -34,6 +34,16 @@
   bool hc_cfuse_ok(int T) const {
     return hc_cfuse_on() && T == 1 && hc_shape_ok() && hp.hce() <= 10240 && hc_lr_pad() <= 1024;
   }
+  // ARC_HC_LFUSE (2026-12-09, default on, =0 off): a layer's FFN combine left to the next layer's attention mixer
+  // (run_layer): hc_pend_ld_ its row stride (-1: none), hc_pend_il_ its layer. hc_lfuse_seq_ is false in the chunked
+  // prompt loop, where other chunks' layers run between a layer and the next one of the same rows
+  int hc_pend_ld_ = -1, hc_pend_il_ = -1;
+  bool hc_lfuse_seq_ = true;
+  bool hc_lfuse_ok(const Layer& L, int T) const {
+    static const bool on = !getenv("ARC_HC_LFUSE") || atoi(getenv("ARC_HC_LFUSE")) != 0;
+    return on && hc_lfuse_seq_ && hc_cfuse_ok(T) && &L != &layers_.back() && L.il + 1 != hp.ple_layer &&
+           (&L + 1)->il == L.il + 1;
+  }
   std::string hc_shape_defs(int N) const {
     if (!hc_flat_on()) return std::string();
     return " -DHC_SHAPE -DHC_SE=" + std::to_string(hp.n_embd) + " -DHC_SHC=" + std::to_string(hp.hc_n) +

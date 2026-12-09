@@ -148,10 +148,10 @@
       ram = std::max(r_big, r_half) / std::max(1, opt.tp_size);
     }
     // (an automatic size leaves the prompt checkpoints' RAM free (a hand-set one: its cap above), so the tier and they
-    //  together stay within the room the size was taken from; the Researcher's review of 0ab1063d)
+    //  together stay within the room the size was taken from)
     if ((ram_gb < 0 || opt.expert_ram_auto) && ckpt_rsv > 0) ram = ram > ckpt_rsv ? ram - ckpt_rsv : 0;
     ram = std::min(ram, xc_->st.file_bytes);
-    tier_auto_ =ram_gb < 0 || opt.expert_ram_auto;  // (fit_tier_to_complement shrinks only the engine's own size)
+    tier_auto_ = ram_gb < 0 || opt.expert_ram_auto;  // (fit_tier_to_complement shrinks only the engine's own size)
     // (Windows, a discrete card: pinned host memory it copies from counts against what Windows lets the GPU map of
     //  RAM (WDDM's non-local budget, ~half the RAM), on top of what the engine maps already; a tier past it fails the
     //  copies' residency. LukaszBrzyszkiewicz's B70 (#82, 96 GB RAM, Flash Next): a 52.1 GiB tier against a 47.9 GiB

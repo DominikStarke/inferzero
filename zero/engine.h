@@ -1222,6 +1222,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     // (a split model with ARC_TP_OVERLAP: its sums on a thread of their own; nothing otherwise, zero/mgpu/engine_tp.h)
     TpoPass tpo_pass{*this, nch};
+    // (ARC_HC_LFUSE: no combine left to the next layer here, where the other chunks' rows run between)
+    struct NoLfuse { bool& s; int& p; ~NoLfuse() { s = true; p = -1; } } no_lfuse{hc_lfuse_seq_, hc_pend_ld_};
+    hc_lfuse_seq_ = nch <= 1;
     for (size_t li = 0; li < layers_.size(); ++li) {
       Layer& L = layers_[li];
       for (int c = 0; c < nch; ++c) {
@@ -2095,8 +2098,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       // (ARC_HC_RINV: each combine tagged 2 il + block; a mixer takes the streams' 1 / rms from the combine just before
       //  it, the tag it names: the previous layer's FFN combine, none before the first layer or the PLE layer's block)
       if (L.il == hp.ple_layer) ple_block(L, T, Mp);
+      // (ARC_HC_LFUSE: the previous layer's FFN combine, left to this mixer (below); a pending one for another layer
+      //  belongs to rows a cancel discarded: dropped)
+      const int cmb0 = hc_pend_ld_ >= 0 && hc_pend_il_ + 1 == L.il ? hc_pend_ld_ : -1;
+      hc_pend_ld_ = -1;
       hc_mix(L.hc_norm[0], L.hc_down[0], L.hc_up[0], T, Mp, act32_for(false), 0,
-             L.il == hp.ple_layer ? -1 : 2 * L.il - 1);
+             L.il == hp.ple_layer ? -1 : 2 * L.il - 1, cmb0);
       if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
       else layer_attn(L, T, Mp);
       // (ARC_HC_CFUSE: one row's combine done inside the FFN mixer right after it, hc_mix's cmb_ld; not with the debug
@@ -2116,6 +2123,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         fclose(f);
       }
       layer_moe(L, T, Mp);
+      // (ARC_HC_LFUSE, 2026-12-09: one row's FFN combine done inside the next layer's attention mixer, as ARC_HC_CFUSE
+      //  does the attention combine inside the FFN mixer: one launch fewer a layer, bit for bit. Only where the next
+      //  run_layer is the next layer on the same row: not the last layer (the head, a layer split's stage end and the
+      //  MTP head read the streams), not before the PLE layer (its block reads them first), not with the debug rows
+      //  or DFlash2's capture, not in the chunked prompt loop (forward_chunks: another chunk's layer comes between))
+      if (hc_lfuse_ok(L, T) && !dbg_rows && !dfl_) {
+        hc_pend_ld_ = L.hc_down[1].N;
+        hc_pend_il_ = L.il;
+        return;
+      }
       hc_combine(L.hc_down[1].N, T, 2 * L.il + 1);
       if (dbg_rows) dbg_row(T - 1);
       if (dfl_) dfl_capture(L, T, Mp);
