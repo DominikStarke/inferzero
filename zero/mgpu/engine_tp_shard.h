@@ -378,10 +378,10 @@
   // whole on every shard). For plan_weights (engine_setup.h): it summed the whole model's matrices, so a split 27B
   // (~11 GB raw + ~26 GB W8) never kept its decoded weights, though a shard of 2 needs ~5.7 + ~13 GB (2026-11-13,
   // docs/xe2-tuning.md section 13.1).
-  // Rank 0's share, the largest of every kind (tp_range gives the first ranks the extra unit), on every shard: the
-  // shards must all decide alike, or the split's layout check (engine_tp.h) fails it over to one GPU (27B over 3:
-  // k-heads 6 / 6 / 4, kv-heads 2 / 1 / 1; review of 2026-11-13).
-  double tp_weight_share(const std::string& name) const {
+  // With rank -1 (the plan's): the largest share of every kind over the ranks, on every shard: the shards must all
+  // decide alike, or the split's layout check (engine_tp.h) fails it over to one GPU (27B over 3: k-heads 6 / 6 / 4,
+  // kv-heads 2 / 1 / 1; review of 2026-11-13). With a rank: that rank's own share (runz's per-block report).
+  double tp_weight_share(const std::string& name, int rank = -1) const {
     if (!tp_on() || name.rfind("blk.", 0) != 0) return 1.0;
     const size_t dot = name.find('.', 4);
     const int il = atoi(name.c_str() + 4);
@@ -390,9 +390,13 @@
     const int N = opt.tp_size;
     auto part = [&](int64_t total, int64_t unit) {
       if (total <= 0) return 1.0;
-      int64_t largest = 0;
-      for (int rank = 0; rank < N; ++rank) {
+      if (rank >= 0) {  // (one rank's own share: runz's per-block report)
         const TpRange range = tp_range(total, unit, N, rank);
+        return (double)(range.second - range.first) / (double)total;
+      }
+      int64_t largest = 0;
+      for (int r = 0; r < N; ++r) {
+        const TpRange range = tp_range(total, unit, N, r);
         largest = std::max(largest, range.second - range.first);
       }
       return (double)largest / (double)total;
