@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the B-series' verification GEMV `gemv_mt` at 256 registers from rows x tokens 15 on, bit for bit**
+  (`zero/gemm/kind_defaults.h` gemv_mt_grf256_from, `strategies/gemv.h` plan_gemv_mt):
+  - catduckgnaf's Pro B50 (#154, the kit's MTP set, the 27B IQ3_S, .09) printed `gemv_mt -DQT=10 -DGROWS=5` at TB
+    7 / 6 / 5 / 3 spilling 2,304 / 1,984 / 1,664 / 960 bytes a thread at 128, QT=12 at TB 7 / 6 / 5 1,600 / 1,280 / 960.
+    .09's rebuild on spill then built each of them twice.
+  - Ocloc 26.40 bmg-g21, scratch messages at 128 / 256: QT=10 5 rows TB 3 / 5 / 6 / 7 25 / 95 / 116 / 141 -> 0, QT=12
+    TB 5 / 6 / 7 53 / 76 / 95 -> 0. Over QT 10 / 12 / 13 / 14 / 20, rows 1-5 and 2-8 tokens at 128: none below rows x
+    tokens 15; from 15 on all but four forms spill (QT=10 4 x 6 13, 5 x 3 25; QT=13 5 x 3 5; QT=12 4 x 8 12). So the
+    B-series builds gemv_mt at 256 from 15 on; `ARC_GEMV_MT_GRF=128` keeps 128 for an A B.
+  - `gemv_mt_v` (QT 16-22, TB 5-7: 128-896 bytes on that B50) gives 0 at 128 with ocloc 26.40: left to the rebuild
+    where a driver spills.
+  - The register file changes no result. Speed: the B-series owners to measure (MTP tg, A B B A with
+    `ARC_GEMV_MT_GRF=128`). The other kinds unchanged. No extra memory.
 - **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
   bit** (`zero/engine_setup.h` p140_g128):
   - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;
