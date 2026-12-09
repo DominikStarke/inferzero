@@ -7,6 +7,13 @@
   and +11 % at 16K, generation +4.1 %. Opt-in, because the prompt path's same top token against one GPU is 97.9 %.
   Also fixed with it: a split GPU now builds its own attention plan when it holds fewer q-heads per kv-head than the
   model (before, such a GPU skipped its attention). Without the switch nothing changes. (#157, catduckgnaf)
+
+- **A split model that gives up on a GPU now ends `runz` (#131).** After "GPU N does not answer: given up on",
+  runz printed the error, but on Linux it could keep running at full CPU without exiting: one B50,
+  `ARC_TP_OVERLAP=1` under `ARC_TP_SIM=1 --gpus 3`, killed by hand after 11 minutes. runz now ends right after the
+  error with exit code 5, without the clean-up that can wait on the threads left behind. If anything still blocks,
+  the process ends 20 s after the give-up. serverz is unchanged: the request gets the error, and the model is
+  marked broken until it's loaded again.
 - **Qwen4 in its default precise mode now batches several conversations (#151).** With 2 or more slots, `serverz`
   ran them one at a time, so total speed stayed flat (two A770s: 44.6 / 42.5 / 44.9 tok/s at 1 / 2 / 4 slots). Now
   the slots share each step, as the fast mode's already did. On the laptop, 4 slots give 1.73-1.80x the total speed
