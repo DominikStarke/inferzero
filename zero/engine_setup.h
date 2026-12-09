@@ -786,6 +786,10 @@
             " against the CPU): answers will be wrong. Install Intel's current Arc / Core Ultra graphics driver.";
     }();
   }
+  // (the check's MoE tile cases (100 / 101 / 8 "moe"), only for a model with experts: a dense model never launches
+  //  those kernels, yet built them at start-up, QTYPE 8's tile among them, which spills on a B580 (cbetti's log,
+  //  2026-12-09). engine.h keys the cached result by it, so a MoE model after a dense one in a server checks them)
+  bool xmx_check_moe() const { return hp.moe || hp.n_expert > 0; }
   bool xmx_check(int mode = 0) {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     // (M: 4 tiles of tm tokens, so every work-group shape below covers at least one; 64 with the default tm 16)
@@ -879,7 +883,7 @@
       try {
       for (int q : {100, 101})  // (the tile kernel has no layouts with mins)
         for (int acc : {0, 2}) {
-          if ((cl_.sg8 && !moe_x8_env()) || mode != 0) continue;  // (DP4a on 8-lane GPUs: moe_gemm_kernel)
+          if ((cl_.sg8 && !moe_x8_env()) || mode != 0 || !xmx_check_moe()) continue;  // (DP4a on 8-lane GPUs: moe_gemm_kernel)
           auto make = [&](int x) { return moe_gemm_kernel(q, x); };
           check(std::to_string(q) + "/moe" + (acc ? "/swiglu" : ""), make, [&](cl_kernel k) {
             int MM = M, NN = N, KK = K, ldc = N, ac = acc, e0 = 0, e1 = 2, um = acc ? 1 : 0, us = acc ? 0 : 1;
@@ -903,7 +907,7 @@
       //  Q5_0, IQ4_NL, and NVFP4 with ARC_NVFP4_FOLD=1), checked as 100 / 101 are. A difference or a build failure keeps
       //  DP4a for those tiles alone (moe_q8_xmx_ok_) and XMX for the rest. 2026-12-02, the Researcher: it ran on XMX
       //  unchecked. 8 lanes: the native types never reach XMX (engine_moe.h), nothing to compare)
-      if (!cl_.sg8 && mode == 0) {
+      if (!cl_.sg8 && mode == 0 && xmx_check_moe()) {
         const std::string bad_before_q8 = bad;
         try {
           for (int acc : {0, 2}) {

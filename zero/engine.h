@@ -823,7 +823,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         std::lock_guard<std::mutex> g(xmx_mu);
         // (keyed by the 140T preset too, 2026-12-02, table B finding 1: xmx_check skips its speed check when p140_ is on,
         //  so on a 140T the first model of a server decided XMX for every later model, with or without the speed check)
-        XmxKnown& kn = xmx_by_dev[cl_.device_id + (p140_ ? "|p140" : "")];
+        // (and by whether the MoE tiles were checked, xmx_check_moe: a dense model's result does not vouch for them)
+        XmxKnown& kn = xmx_by_dev[cl_.device_id + (p140_ ? "|p140" : "") + (xmx_check_moe() ? "|moe" : "")];
         if (kn.xmx < 0) {
           int& xmx_known = kn.xmx;
           int& x2d_known = kn.x2d;
