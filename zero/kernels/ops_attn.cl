@@ -2,6 +2,49 @@
 // it, whose definitions it uses. Qwen3.5 / 3.6 / 3.8 attention in int8: prep (RoPE, int8 q / K / V), the prompt kernels (attn_fa, attn_q8,
 // attn_ps) and the decode / verification ones (attn_split, attn_decode, attn_dsplit, attn_combine), MTP helpers.
 
+#ifdef V4R
+// ARC_KV_V4R (opt-in; the engine builds attn_prep, the V readers and the gate with -DV4R, zero/engine_setup.h
+// kv_v4r): V is rotated per head before it is stored in 4 bits (tile.h.cl V4R_UNPACK), R = H D / 16 over the 256
+// dims (D a fixed +-1 per dim, H the unnormalized Walsh-Hadamard matrix, orthonormal after the / 16). The rotation
+// spreads a row's few large dims over all of them, so one scale a row loses less in 4 bits. P . V then runs on rotated
+// values, linear in V, so the output o = R (P . V); attn_gate_quant / attn_gate_h8r apply R^-1 = D H / 16 once per
+// head before the gate. Both work on 16 values per lane, lane holding dims 16 lane + i: the 4 bits of i in
+// registers, the 4 bits of the lane by shuffles (rot.cl's scheme, its own copy here since rot.cl is built only for H8).
+// Qwen's int8 attention only: one scale a row (SB 1) and 256-dim heads (checked again after HD's default below).
+#if SB != 1
+#error "V4R: one scale block a row (SB 1) only"
+#endif
+
+// the fixed signs: bit i of v4r_dneg[lane] set = dim 16 lane + i takes -1 (the top bit of an integer hash of the dim,
+// x = d * 0x9E3779B1, x ^= x >> 15, x *= 0x85EBCA77; 112 of the 256 dims). A table, one load a lane, rather than the
+// hash per value: the hash's 16 products a lane in attn_prep spilled on the 8-lane kinds (ocloc 26.40, mtl-h)
+__constant ushort v4r_dneg[16] = {0xA324, 0xFE9B, 0xD91A, 0x004E, 0xC090, 0x20F2, 0x7F83, 0x1528,
+                                  0x385F, 0x3620, 0xAB93, 0xCF38, 0x9544, 0x6208, 0x6255, 0x8DE8};
+// value i of a lane whose mask is neg (v4r_dneg[lane]) with its dim's sign; i a constant after unrolling
+inline float v4r_sign(float v, uint neg, int i) { return as_float(as_uint(v) ^ ((neg << (31 - i)) & 0x80000000u)); }
+// the unnormalized Walsh-Hadamard transform of a head's 256 values over the sub-group (H symmetric: also its inverse
+// up to the factor 256). Two loops of constant bounds each, so v[] stays in registers
+inline void v4r_wht(float* v) {
+#pragma unroll
+  for (uint h = 1; h < 16; h <<= 1)
+#pragma unroll
+    for (uint j = 0; j < 16; ++j)
+      if ((j & h) == 0) {
+        const float a = v[j], c = v[j + h];
+        v[j] = a + c;
+        v[j + h] = a - c;
+      }
+  const uint l = get_sub_group_local_id();
+#pragma unroll
+  for (uint h = 1; h < 16; h <<= 1)
+#pragma unroll
+    for (uint j = 0; j < 16; ++j) {
+      const float o = intel_sub_group_shuffle_xor(v[j], h);
+      v[j] = (l & h) ? (o - v[j]) : (v[j] + o);  // (the lane without bit h keeps a + b, the one with it a - b)
+    }
+}
+#endif
+
 // Full-attention prep: per-head RMSNorm of q and k, NeoX RoPE on the first n_rot dims, q scaled by kq_scale.
 // qkv row: [q|gate interleaved per head (nh*512) | k (nkv*256) | v (nkv*256)], row stride ldq.
 // Writes q to qout [M][nh][256] and k, v (f16) to the cache [nkv][ctx][256] at pos0 + m. Also writes int8 copies of
@@ -94,6 +137,51 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   const int kk = pos % 16;
 #pragma unroll
   for (int c = 0; c < 4; ++c) kq[(blk * 64 + 4 * lane + c) * 16 + kk] = pk[c];
+#ifdef V4R
+  // (-DV4R: V rotated, R = H D / 16, then 4 bits a value: q = round(v / s) in -7..7 with s = the row's largest |v| / 7,
+  //  stored as n = q + 8 in the key's nibble of its dim's uint2 (tile.h.cl V4R_UNPACK). The tokens of a 16-key block
+  //  share those words and are written by other sub-groups, maybe at the same time: each clears its nibble and sets it
+  //  with atomics on the 32-bit word)
+  float vv[16], vmax = 0.0f;
+  {
+    const uint neg = v4r_dneg[lane];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) vv[i] = v4r_sign(vs[i], neg, i);
+  }
+  v4r_wht(vv);
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    vv[i] *= 0.0625f;
+    vmax = fmax(vmax, fabs(vv[i]));
+  }
+#pragma unroll
+  for (int o = 1; o < 16; o <<= 1) vmax = fmax(vmax, intel_sub_group_shuffle_xor(vmax, o));
+  const float inv7 = vmax > 0.0f ? 7.0f / vmax : 0.0f;
+  // (dim d's uint2 at word 2 (blk * 256 + d): key kk in byte kk % 8, word (kk % 8) / 4 of the two, its high nibble for
+  //  kk >= 8)
+  // (the 16 codes packed into two words first, so the float values are dead before the atomics; then one atomic pair a
+  //  dim in a loop that is not unrolled. Unrolled, ocloc 26.40 spilled attn_prep on arl-h and dg2-g10, 2 scratch
+  //  messages each)
+  uint nlo = 0, nhi = 0;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    const uint n = (uint)(clamp(convert_int_rte(vv[i] * inv7), -7, 7) + 8);
+    if (i < 8) nlo |= n << (4 * i);
+    else nhi |= n << (4 * (i - 8));
+  }
+  volatile __global uint* vw = (volatile __global uint*)vq + (blk * 256 + 16 * lane) * 2 + ((kk & 7) >> 2);
+  const uint vsh = 8 * (kk & 3) + 4 * (kk >> 3);
+#pragma unroll 1
+  for (int i = 0; i < 16; ++i) {
+    const uint n = ((i < 8 ? nlo : nhi) >> (4 * (i & 7))) & 0xFu;
+    atomic_and(vw + 2 * i, ~(0xFu << vsh));
+    atomic_or(vw + 2 * i, n << vsh);
+  }
+  if (lane == 0) {  // (one scale block a row: the guard below keeps V4R to SB 1)
+    ksc[blk * 16 + kk] = amax / 127.0f;
+    vsc[blk * 16 + kk] = vmax / 7.0f;
+  }
+#else
   float vv[16], vmax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) vv[i] = vs[i];
@@ -108,6 +196,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
     ksc[(blk * SB + lane / (16 / SB)) * 16 + kk] = amax / 127.0f;
     vsc[(blk * SB + lane / (16 / SB)) * 16 + kk] = vmax / 127.0f;
   }
+#endif  // V4R
 }
 
 // Flash-style causal attention. One sub-group per (group of GQ q heads sharing a kv head, token m).
@@ -278,6 +367,19 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
 #endif
 
 // y = attn_out * sigmoid(gate), gate from the q|gate interleaved projection; quantized (K = nh*256).
+// GATE_ATT: a sub-group's 16 attention values a lane (one head; lane = dims d + i, d = 16 lane) from the float16 aa.
+// With -DV4R the output is rotated as V was stored (attn_prep): R^-1 = D H / 16 brings it back, once a head and row,
+// before the gate (every route's o_ ends here: attn_q8 / ps / fx, the decode kernels through attn_combine, QSA)
+#ifdef V4R
+#define GATE_ATT(av, aa, d)                                                             \
+  float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf}; \
+  v4r_wht(av);                                                                          \
+  const uint neg_ = v4r_dneg[(d) / 16];                                                 \
+  _Pragma("unroll") for (int i_ = 0; i_ < 16; ++i_) av[i_] = v4r_sign(av[i_] * 0.0625f, neg_, i_);
+#else
+#define GATE_ATT(av, aa, d)                                                             \
+  const float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf};
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_gate_quant(__global const float* att, __global const float* qkv, int ldq, int K, int M,
                               int M_valid, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
@@ -293,7 +395,7 @@ __kernel void attn_gate_quant(__global const float* att, __global const float* q
     if (valid) {  // (the row flag tested once, vector loads; the same arithmetic)
       const float16 ga = vload16(0, qkv + (size_t)m * ldq + h * 512 + 256 + d), aa = vload16(0, att + (size_t)m * K + base);
       const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7, ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};
-      const float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf};
+      GATE_ATT(av, aa, d)
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
     } else {
@@ -321,7 +423,7 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
     if (valid) {  // (attn_gate_quant's arithmetic, unchanged)
       const float16 ga = vload16(0, qkv + (size_t)m * ldq + h * 512 + 256 + d), aa = vload16(0, att + (size_t)m * K + base);
       const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7, ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};
-      const float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf};
+      GATE_ATT(av, aa, d)
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
     } else {
@@ -371,6 +473,34 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 #define KC (HD / 64)     // q words per lane
 #define DPL (HD / 16)    // output dims per lane
 #define BLK_U (4 * HD)   // uints per 16-key block of K (and of V)
+#ifdef V4R
+#if HD != 256
+#error "V4R: 256-dim heads only"
+#endif
+// (-DV4R: V's block in the cache is BLK_U / 2 packed words (8 bytes a dim, tile.h.cl V4R_UNPACK). The SLM tiles keep
+//  the int8 layout: a work-item fetches V4R_NLV(lsz) packed words of a block, packed word p = dim p / 2's word p % 2
+//  (x or y), and puts its two unpacked words at their int8 places, words p % 2 and p % 2 + 2 of dim p / 2's uint4, so
+//  everything that reads the tile (PV_TILE, attn_x.cl's PV_TILE_X, attn_ps) is unchanged)
+#define V4R_VW (BLK_U / 2)
+#define V4R_NLV(lsz_) ((V4R_VW + (lsz_) - 1) / (lsz_))
+#define V4R_VIN(lsz_, p_) (V4R_VW % (lsz_) == 0 || (p_) < V4R_VW)  // (a work-group past half a block: the rest idle)
+// V words j < V4R_NLV(lsz) of this work-item from vg_ (its block's first word + lid) into rk_[k0_ + j]
+#define V4R_FETCH(rk_, k0_, vg_, lsz_)                                                  \
+  _Pragma("unroll") for (int j_ = 0; j_ < V4R_NLV(lsz_); ++j_)                          \
+    (rk_)[(k0_) + j_] = V4R_VIN(lsz_, lid + j_ * (lsz_)) ? (vg_)[j_ * (lsz_)] : 0u;
+// and from rk_ into the tile tb_'s V half, unpacked
+#define V4R_PUT(tb_, rk_, k0_, lsz_)                                                    \
+  _Pragma("unroll") for (int j_ = 0; j_ < V4R_NLV(lsz_); ++j_) {                        \
+    const int p_ = lid + j_ * (lsz_);                                                   \
+    if (V4R_VIN(lsz_, p_)) {                                                            \
+      const uint w_ = (rk_)[(k0_) + j_];                                                \
+      (tb_)[BLK_U + 4 * (p_ >> 1) + (p_ & 1)] = V4R_L(w_);                              \
+      (tb_)[BLK_U + 4 * (p_ >> 1) + (p_ & 1) + 2] = V4R_H(w_);                          \
+    }                                                                                   \
+  }
+#endif
+// (a V block's dim from global memory as the int8 uint4: attn_decode's PV_TILE redefines it for -DV4R's packed one)
+#define PV_LOAD(vt, ix) (vt)[ix]
 
 // (P's packing, its quantization, the online softmax's step and exp2: the shared tile functions, kernels/gemm/tile.h.cl,
 //  the ops part in front of this one)
@@ -499,7 +629,7 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
   }
 #define PV_DIM(vt, i)                                                                   \
   {                                                                                     \
-    const uint4 v = vt[16 * (i) + lane];                                                \
+    const uint4 v = PV_LOAD(vt, 16 * (i) + lane);                                       \
     int a[HS];                                                                          \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT(pw[r].x, v.x);      \
     _Pragma("unroll") for (int r = 0; r < HS; ++r) a[r] = TILE_PDOT_ACC(pw[r].y, v.y, a[r]); \
@@ -596,22 +726,45 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
   // (the K / V words and the scales from this kv head's first block, this item's word and this lane's key: a tile's
   //  reads then add a 32-bit offset, bc * BLK_U or bc * SB * 16, to a pointer set once; the same addresses)
   __global const uint* kqg = kq + blk0 * BLK_U + lid;
+#ifdef V4R  // (V's blocks half as long: their own stride)
+  __global const uint* vqg = (__global const uint*)vq + blk0 * V4R_VW + lid;
+#define Q8_NR (NL / 2 + V4R_NLV(16 * NSP * TPW))
+#else
   __global const uint* vqg = (__global const uint*)vq + blk0 * BLK_U + lid;
+#define Q8_NR NL
+#endif
   ksc += blk0 * SB * 16 + lane;
   vsc += blk0 * SB * 16 + lane;
-  uint rk[NL];
+  uint rk[Q8_NR];
   // (bc = b % nbc, carried by the loop: two integer divisions a tile less, ~70 instructions on Xe-LPG; the same blocks)
   int bc = b_first % nbc;
   {
     const int nb = bc * BLK_U;
+#ifdef V4R
+#pragma unroll
+    for (int j = 0; j < NL / 2; ++j) rk[j] = kqg[nb + j * lsz];
+    V4R_FETCH(rk, NL / 2, vqg + bc * V4R_VW, 16 * NSP * TPW)
+#else
 #pragma unroll
     for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kqg[nb + j * lsz] : vqg[nb + (j - NL / 2) * lsz];
+#endif
   }
   for (int b = b_first; b <= b_last; ++b, bc = bc + 1 == nbc ? 0 : bc + 1) {
     const int t0 = b * 16;
     __local uint* tb = tile[b % TILE_BUFS];
     if (TILE_BUFS == 1 && b > b_first) barrier(CLK_LOCAL_MEM_FENCE);  // everyone is done with the previous tile
-#ifdef Q8_K4_ON  // (K's half stored [word / 4][key][word % 4]: the QK loop reads its key's 4 words as one uint4)
+#ifdef V4R
+#pragma unroll
+    for (int j = 0; j < NL / 2; ++j) {
+      const int ix = lid + j * lsz;
+#ifdef Q8_K4_ON
+      tb[(((ix >> 4) >> 2) * 16 + (ix & 15)) * 4 + ((ix >> 4) & 3)] = rk[j];
+#else
+      tb[ix] = rk[j];
+#endif
+    }
+    V4R_PUT(tb, rk, NL / 2, 16 * NSP * TPW)
+#elif defined(Q8_K4_ON)  // (K's half stored [word / 4][key][word % 4]: the QK loop reads its key's 4 words as one uint4)
 #pragma unroll
     for (int j = 0; j < NL; ++j) {
       const int ix = lid + j * lsz;
@@ -626,8 +779,14 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
     if (b < b_last) {
       const int bs = bc + 1 == nbc ? 0 : bc + 1;
       const int nb = bs * BLK_U;
+#ifdef V4R
+#pragma unroll
+      for (int j = 0; j < NL / 2; ++j) rk[j] = kqg[nb + j * lsz];
+      V4R_FETCH(rk, NL / 2, vqg + bs * V4R_VW, 16 * NSP * TPW)
+#else
 #pragma unroll
       for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kqg[nb + j * lsz] : vqg[nb + (j - NL / 2) * lsz];
+#endif
     }
     if (!active || t0 > hi || t0 + 15 < lo) continue;
     __local const uint* Kt = tb;
@@ -677,6 +836,7 @@ __kernel void attn_q8(__global const char* qi, __global const float* qsc, __glob
     for (int r = 0; r < HS; ++r) o[r][0] += pk[r] * as_float(Vt[lane].x) * 1e-30f;
 #endif
   }
+#undef Q8_NR
   if (active) {
 #pragma unroll
     for (int r = 0; r < HS; ++r) {
@@ -760,23 +920,46 @@ __kernel void attn_ps(__global const char* qi, __global const float* qsc, __glob
   const int first = pos0 + mb, last = pos0 + min(M_valid - 1, mb + TPW - 1);
   const int b_first = win > 0 ? max(0, first - win + 1) / 16 : 0, b_last = last / 16;
   __global const uint* vqu = (__global const uint*)vq;
+#ifdef V4R  // (V's blocks packed, half as long: tile fetches as attn_q8's)
+  uint rk[PNL / 2 + V4R_NLV(PLSZ)];
+  {
+    const size_t bb = blk0 + b_first % nbc, nb = bb * BLK_U;
+#pragma unroll
+    for (int j = 0; j < PNL / 2; ++j) rk[j] = kq[nb + lid + j * PLSZ];
+    V4R_FETCH(rk, PNL / 2, vqu + bb * V4R_VW + lid, PLSZ)
+  }
+#else
   uint rk[PNL];
   {
     const size_t nb = (blk0 + b_first % nbc) * BLK_U;
 #pragma unroll
     for (int j = 0; j < PNL; ++j) rk[j] = j < PNL / 2 ? kq[nb + lid + j * PLSZ] : vqu[nb + lid + (j - PNL / 2) * PLSZ];
   }
+#endif
   __local const uint4* Vt = (__local const uint4*)(tile + BLK_U);
   for (int b = b_first; b <= b_last; ++b) {
     const int t0 = b * 16;
     if (b > b_first) barrier(CLK_LOCAL_MEM_FENCE);  // everyone is done with the previous tile and partial scores
+#ifdef V4R
+#pragma unroll
+    for (int j = 0; j < PNL / 2; ++j) tile[lid + j * PLSZ] = rk[j];
+    V4R_PUT(tile, rk, PNL / 2, PLSZ)
+#else
 #pragma unroll
     for (int j = 0; j < PNL; ++j) tile[lid + j * PLSZ] = rk[j];
+#endif
     barrier(CLK_LOCAL_MEM_FENCE);
     if (b < b_last) {
+#ifdef V4R
+      const size_t bb = blk0 + (b + 1) % nbc, nb = bb * BLK_U;
+#pragma unroll
+      for (int j = 0; j < PNL / 2; ++j) rk[j] = kq[nb + lid + j * PLSZ];
+      V4R_FETCH(rk, PNL / 2, vqu + bb * V4R_VW + lid, PLSZ)
+#else
       const size_t nb = (blk0 + (b + 1) % nbc) * BLK_U;
 #pragma unroll
       for (int j = 0; j < PNL; ++j) rk[j] = j < PNL / 2 ? kq[nb + lid + j * PLSZ] : vqu[nb + lid + (j - PNL / 2) * PLSZ];
+#endif
     }
     // the same for every dim group of a row group: they write and read the partial scores together
     const bool work = any_hi >= t0 && any_lo <= t0 + 15;
@@ -937,24 +1120,46 @@ __kernel void attn_split(__global const char* qi, __global const float* qsc, __g
   const int lo_all = max(s0, win > 0 ? pos0 - win + 1 : 0), hi_all = min(s1, pos0 + M_valid - 1);
   const int b_first = max(lo_all, 0) / 16, b_last = hi_all / 16;
   __global const uint* vqu = (__global const uint*)vq;
+#ifdef V4R  // (V's blocks packed, half as long: tile fetches as attn_q8's)
+  uint rk[NL / 2 + V4R_NLV(16 * NSP * TPW)];
+  if (b_first <= b_last) {
+    const size_t bb = blk0 + b_first % nbc, nb = bb * BLK_U;
+#pragma unroll
+    for (int j = 0; j < NL / 2; ++j) rk[j] = kq[nb + lid + j * lsz];
+    V4R_FETCH(rk, NL / 2, vqu + bb * V4R_VW + lid, 16 * NSP * TPW)
+  }
+#else
   uint rk[NL];
   if (b_first <= b_last) {
     const size_t nb = (blk0 + b_first % nbc) * BLK_U;
 #pragma unroll
     for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kq[nb + lid + j * lsz] : vqu[nb + lid + (j - NL / 2) * lsz];
   }
+#endif
   for (int b = b_first; b <= b_last; ++b) {
     const int t0 = b * 16;
     __local uint* tb = tile[b % TILE_BUFS];
     if (TILE_BUFS == 1 && b > b_first) barrier(CLK_LOCAL_MEM_FENCE);  // everyone is done with the previous tile
+#ifdef V4R
+#pragma unroll
+    for (int j = 0; j < NL / 2; ++j) tb[lid + j * lsz] = rk[j];
+    V4R_PUT(tb, rk, NL / 2, 16 * NSP * TPW)
+#else
 #pragma unroll
     for (int j = 0; j < NL; ++j) tb[lid + j * lsz] = rk[j];
+#endif
     barrier(CLK_LOCAL_MEM_FENCE);
     if (b < b_last) {
       const int bs = (b + 1) % nbc;
       const size_t nb = (blk0 + bs) * BLK_U;
+#ifdef V4R
+#pragma unroll
+      for (int j = 0; j < NL / 2; ++j) rk[j] = kq[nb + lid + j * lsz];
+      V4R_FETCH(rk, NL / 2, vqu + (blk0 + bs) * V4R_VW + lid, 16 * NSP * TPW)
+#else
 #pragma unroll
       for (int j = 0; j < NL; ++j) rk[j] = j < NL / 2 ? kq[nb + lid + j * lsz] : vqu[nb + lid + (j - NL / 2) * lsz];
+#endif
     }
     if (!active || t0 > hi || t0 + 15 < lo) continue;
     __local const uint* Kt = tb;
@@ -1066,8 +1271,17 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
       const float sv = valid ? sacc[r] : -INFINITY;
       SOFTMAX_TILE(r, sv, valid)
     }
+#ifdef V4R  // (the packed block, a uint2 a dim, unpacked where PV_TILE loads it)
+#undef PV_LOAD
+#define PV_LOAD(vt, ix) V4R_UNPACK((vt)[ix])
+    __global const uint2* vt = (__global const uint2*)vq + b * HD;
+    PV_TILE(vt, sob, valid)
+#undef PV_LOAD
+#define PV_LOAD(vt, ix) (vt)[ix]
+#else
     __global const uint4* vt = vq + b * HD;
     PV_TILE(vt, sob, valid)
+#endif
   }
 #pragma unroll
   for (int r = 0; r < HS; ++r) {
@@ -1176,7 +1390,13 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
     }
     // P * V for this sub-group's dims (P re-quantized per 64-dim block with SB > 1, as PV_PACK); keys outside every
     // row's range have pk = 0
+#ifdef V4R  // (the packed block, a uint2 a dim, unpacked as it is loaded)
+    __global const uint2* vt = (__global const uint2*)vq + b * HD;
+#define DS_VLD(ix) V4R_UNPACK(vt[ix])
+#else
     __global const uint4* vt = vq + b * HD;
+#define DS_VLD(ix) vt[ix]
+#endif
 #define DS_VSC(c) vsc[sob + (SB == 1 ? 0 : (c) * 16)]
 #define DS_REPACK (SB > 1)
     uint4 pw[RH];
@@ -1210,7 +1430,7 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
       }
 #pragma unroll
       for (int ii = 0; ii < 4; ++ii) {
-        const uint4 v = vt[64 * c + 16 * ii + lane];
+        const uint4 v = DS_VLD(64 * c + 16 * ii + lane);
 #pragma unroll
         for (int x = 0; x < RH; ++x) o[x][4 * cc + ii] = fma((float)tile_pv4(pw[x], v), pq[x], o[x][4 * cc + ii]);
       }
@@ -1218,6 +1438,7 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
   }
 #undef DS_VSC
 #undef DS_REPACK
+#undef DS_VLD
 #pragma unroll
   for (int x = 0; x < RH; ++x) {
     const int m = x / HG, r = x % HG;

@@ -24,6 +24,7 @@
   size_t kv_pos_bytes() const {
     if (!opt.attn_int8) return 4 * (size_t)hp.head_dim;  // (--attn-f32: f16 K and V rows, load_attn's kc / vc)
     if (hp.qwen3) return (size_t)(kc_bytes() + 2) * hp.head_dim;  // (Qwen3 dense: f16 (or f32) K and f16 V rows only)
+    if (kv_v4r()) return (size_t)hp.head_dim + hp.head_dim / 2 + 8;  // (ARC_KV_V4R: V in 4 bits, load_attn)
     return 2 * (size_t)hp.head_dim + 8;
   }
   size_t mtp_kv_bytes(int c) const {

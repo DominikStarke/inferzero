@@ -75,7 +75,7 @@ cl_kernel attn_ps_kernel(int hd) {
   cl_kernel k = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) + " -DHPG=" + std::to_string(hpg) +
                                   " -DHS=" + std::to_string(attn_hs()) + " -DTPW=" + std::to_string(ap.ps_tpw) +
                                   " -DPNS=" + std::to_string(ap.ps_pns) + " -DPHG=" + std::to_string(ap.ps_phg) +
-                                  " -DPTT=" + std::to_string(ap.ps_ptt) + sb_opt(hd), "attn_ps");
+                                  " -DPTT=" + std::to_string(ap.ps_ptt) + sb_opt(hd) + v4r_opt(), "attn_ps");
   uint32_t lim = 0;
   if (kernel_group_fits(k, (uint32_t)lsz, &lim)) return k;
   attn_wg_drop("the ps keys", "attn_ps", lsz, lim);

@@ -252,6 +252,7 @@ ARC_KL_SAVE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / p
 ARC_KL_SHOW	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_KL_TIE	logs, profiles and the KL tools	no	test	stays hidden: test / log / profile
 ARC_KLIST	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
+ARC_KV_V4R	attention	yes	none	opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners
 ARC_LAUNCH_STATS	logs, profiles and the KL tools	no	kind,test	stays hidden: test / log / profile
 ARC_LOG_DIR	logs, profiles and the KL tools	no	userdoc	stays: a user option
 ARC_LOG_LEVEL	logs, profiles and the KL tools	no	userdoc	stays: a user option

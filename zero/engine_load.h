@@ -70,8 +70,16 @@
     }
     k_conv_upd_ = p("conv_state_update");
     k_gnorm_ = hp.hc ? kernel("ops", "-DGATE_SIGMOID", "gated_norm_quant") : kernel("ops", h8f_defs_, "gated_norm_quant");
-    k_attn_prep_ = kernel("ops", sb_opt(256), "attn_prep");
-    k_attn_gate_ = kernel("ops", h8f_defs_, "attn_gate_quant");
+    // (ARC_KV_V4R: V stored rotated in 4 bits by attn_prep, rotated back by the gate; every V reader built with it too:
+    //  att below, attn_ps_kernel, attn_decode_rows, qsa_attention, attnfx_defs, the H8 gate in layer_attn)
+    if (kv_v4r()) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_INF("inferzero: ARC_KV_V4R: the KV cache's V rotated per head and stored in 4 bits (%zu bytes a position "
+                "and kv head instead of %zu)\n", kv_pos_bytes(), 2 * (size_t)hp.head_dim + 8);
+    }
+    k_attn_prep_ = kernel("ops", sb_opt(256) + v4r_opt(), "attn_prep");
+    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt(), "attn_gate_quant");
     k_gdn_gates_ = p("gdn_gates");
     const std::string big = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq());
     k_attn_ = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + fa_vb_def() + fa_u1_def() + attn_fa_defs(), "attn_fa");
@@ -91,7 +99,7 @@
     auto att = [&](int tpw) {
       return "-cl-intel-256-GRF-per-thread -DHPG=" + std::to_string(hp.n_head / hp.n_head_kv) + " -DHS=" +
              std::to_string(attn_hs()) + " -DTPW=" + std::to_string(tpw) + sb_opt(256) +
-             (hp.qwen3 ? " -DHD=" + std::to_string(hp.head_dim) : std::string());
+             (hp.qwen3 ? " -DHD=" + std::to_string(hp.head_dim) : std::string()) + v4r_opt();
     };
     // (a hand-set tpw past the driver's limit for the built kernel goes back to the default here: zero/gemm/strategies/attn.h)
     k_attn_q8_ = attn_q8_kernel(att);
