@@ -632,14 +632,14 @@
     h8_input_check(act0, name);
     XwUnwgl un(this, xw_wgl_a(Mp, w.K) > 1 && wb <= 1 ? Mp : 0, w.K);
     if (xw_wgl_a(Mp, w.K) > 1 && wb > 1) pack |= 4;
-    // (the 140T preset: 32 tokens, 2 column groups, 128 registers on XMX)
+    // (the 140T preset: 32 tokens, 2 column groups, 128 registers on XMX for H8R, p140_g128)
     const bool pt = p140_take(w, Mp) && !h8_env();
     // (xw_: wider XMX tiles, the same results, by default in the 140T preset and with h8_auto_ (discrete cards), elsewhere ARC_GEMM_XW=1; zero/xe2/engine_xw.h. On 8-lane GPUs the 140T preset's
     //  chunks (pt) too: gemm_xw8 instead of gemm_x8. A shape it does not take: below)
     if (xw_ && (cl_.sg8 || !pt) && xw_matmul(name, wq, hh, Mp, w.N, w.K, C, ldc, c_off, a, pack)) return;
     if (pack) throw std::logic_error(std::string("gemm ") + name + ": packed operands for a shape gemm_xw8 did not take");
     const int cg = pt ? 2 : h8_cg_for(w.N);
-    cl_kernel k = pt ? gemm_kernel(h8_qtype(), false, 1, 2, 32, 1) : gemm_kernel(h8_qtype(), false, -1, cg);
+    cl_kernel k = pt ? gemm_kernel(h8_qtype(), false, 1, 2, 32, p140_g128(h8_qtype())) : gemm_kernel(h8_qtype(), false, -1, cg);
     int M = Mp, N = w.N, K = w.K;
     static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 4;
     static const int wgy_max = getenv("ARC_GEMM_WGY") ? atoi(getenv("ARC_GEMM_WGY")) : 8;

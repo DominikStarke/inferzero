@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
+  bit** (`zero/engine_setup.h` p140_g128):
+  - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;
+    now 128 only for H8R (111), 256 for the others. ocloc 26.40 arl-h / dg2-g10, scratch messages at 128 / 256: 111
+    0 / 0; 110 297 / 0; 100-103 133-677 / 0 with and without `-DACT32`, the same or fewer instructions at 256. tof06's
+    140T (#127, driver 26.44, gpu_sweep --grf) printed those forms spilling 1,568-9,984 bytes a thread. They run where
+    `gemm_xw8` does not take a chunk's shape, and in the start-up check; the 140T to measure.
+  - And `gemm` QTYPE 101 (IQ3-class W8) without `-DACT32`, on DP4a at 16 tokens, on the 8-lane kinds: `-DTP=8` (8
+    tokens a step instead of 16). ocloc 26.40 mtl-h / arl-h / dg2-g10 at 256: 15 scratch messages -> 0, 1,793 / 1,792
+    instructions (tof06's 140T, driver 26.44: 288 bytes a thread). Bit for bit: each token's sums keep their order.
+    The laptop's 125H (its driver spills neither), the 27B GSQ-RCO IQ3_S `--act256` pp4096, A B B A (TP 16 / 8 / 8 / 16):
+    111.5 / 137.6 / 127.0 / 109.4 tok/s, gate + up + down 23.7 / 17.8 / 19.8 / 23.9 s.
+  - No extra memory.
 - **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
   - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
   - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`

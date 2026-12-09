@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
+  H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.
+- **Faster prompts for IQ3-class weights on Xe-LPG, the 140T and Alchemist without `--act` int8 rows.** Their DP4a GEMM
+  now works on 8 tokens a step instead of 16: no spill with the newer compilers, and on the laptop the 27B (`--act256`)
+  prompt went from ~110 to ~130 tok/s. Bit for bit.
 - **Arc 140T / 130T (Arrow Lake H): generation ~48 % faster.** The engine now hands the GPU its kernels in recorded
   lists of up to 64 by default (`ARC_BATCH=64`), as on Alchemist cards. Kernels sent one at a time left this iGPU
   idle 13-15 ms of each ~70 ms token. An owner's 140T on Linux with Qwen4 35B-A3B: generation 14.1 -> 21.2 tok/s, a

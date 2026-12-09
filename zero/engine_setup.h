@@ -572,6 +572,12 @@
     static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
     return t == 2 ? " -DTP=8" : t == 3 ? " -DTP=8 -DDBG_NOBCAST" : " -DXMX -DTP=8";
   }
+  // The 140T preset's XMX form (gemm_x8.cl, 32 tokens, 2 column groups): its register file per layout, 1 = 128, 0 =
+  // 256. 128 only for H8R (111), the layout its 2026-11-08 sweep measured at 128 (docs/xe2-tuning.md: the other
+  // layouts spilled there at 32 tokens). ocloc 26.40 arl-h / dg2-g10, 2026-12-09, scratch messages at 128 / 256: 111
+  // 0 / 0; 110 297 / 0; 100-103 133-677 / 0, with or without -DACT32, the same or fewer instructions at 256 (a 140T's
+  // driver 26.44 printed the same forms spilling 1,568-9,984 bytes a thread: tof06, #127). Bit for bit either way
+  static int p140_g128(int qtype) { return qtype == 111 ? 1 : 0; }
   // (xe2_gemm_grf / moe_grf / cg: zero/xe2/engine_xe2.h, the defaults on GPUs without XMX)
   // tm: tokens per sub-group (0: gemm_tm()); g128: 1 the default register file, 0 256 registers, -1 xe2_gemm_grf()
   // (the 140T preset, zero/xe2/engine_xe2.h p140_, picks both per GEMM)
@@ -602,8 +608,17 @@
     //  103, 102 -DACT32 and 103 -DACT32 spilled with it, ocloc 26.40 bmg-g21 / bmg-g31 / lnl-m 29-73 scratch messages
     //  (MaineTim's B60, #121: 1,024 / 1,920 / 2,176 bytes a thread), and 0 without it; 2026-12-08)
     const bool tp_keep = (qtype == 102 || qtype == 103) && gemm_defaults().w8min_tp_keep && !grf.empty();
+    // (101 without -DACT32 on DP4a at 16 tokens, on the GPUs with 32-byte registers (8-lane sub-groups: Xe-LPG, the 140T,
+    //  Alchemist): 8 tokens a step instead of gemm.cl's 16. At TP 16 it spills 15 scratch messages at 256 registers,
+    //  ocloc 26.40 mtl-h / arl-h / dg2-g10 (a 140T's driver 26.44: 288 bytes a thread, tof06, #127), at TP 8 none, with
+    //  the same instructions (1,793 / 1,792). Each token's sums keep their terms and order: bit for bit. The laptop's
+    //  driver (32.0.101.9175) does not spill it at 16, and TP 8 is faster there too: the 27B --act256 (101 without
+    //  -DACT32) pp4096 A B B A (TP 16 / 8 / 8 / 16) 111.5 / 137.6 / 127.0 / 109.4 tok/s, gate + up + down 23.7 / 17.8 /
+    //  19.8 / 23.9 s. 2026-12-09)
+    const bool tp8 = cl_.sg8 && qtype == 101 && !act32 && tmv == 16 && !(xmx < 0 ? xmx_ : xmx != 0);
     return kernel("gemm", grf + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
+                              (tp8 ? " -DTP=8" : "") +
                               (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +
                               ((xmx < 0 ? xmx_ : xmx != 0) ? xmx_defs() + xe2_x2d() + xe2_wpf() : std::string()),
                   "gemm");
@@ -945,8 +960,8 @@
                                   : ("DIFFER from DP4a (" + bad.substr(bad_before_xw8.size()) + " ): not used (please report)").c_str());
         bad = bad_before_xw8;  // (the dense kernels keep XMX)
       }
-      // (the Arc 140T preset, zero/xe2/engine_xe2.h p140_: its own kernels, XMX at 32 tokens, 2 column groups and 128
-      //  registers, against the DP4a default (16 tokens, 256 registers) bit for bit: the W8 layouts with and without
+      // (the Arc 140T preset, zero/xe2/engine_xe2.h p140_: its own kernels, XMX at 32 tokens, 2 column groups and its
+      //  register file (p140_g128), against the DP4a default (16 tokens, 256 registers) bit for bit: the W8 layouts with and without
       //  per-32 activation scales and H8R, stored, in two split-K pieces and with the fused SwiGLU)
       if (mode == 1 && p140_ && bad.empty()) {
         const int wgy = 2;
@@ -957,7 +972,7 @@
               std::vector<float> out[2];
               for (int x = 0; x < 2; ++x) {
                 const int tmx = x ? 32 : 16, cgx = x ? 2 : 1;
-                cl_kernel k = x ? gemm_kernel(q, a32 != 0, 1, 2, 32, 1) : gemm_kernel(q, a32 != 0, 0, 1, 16, 0);
+                cl_kernel k = x ? gemm_kernel(q, a32 != 0, 1, 2, 32, p140_g128(q)) : gemm_kernel(q, a32 != 0, 0, 1, 16, 0);
                 CL_CHECK(clEnqueueWriteBuffer(cl_.queue, bc, CL_TRUE, 0, c0.size() * 4, c0.data(), 0, nullptr, nullptr));
                 size_t gws[2] = {(size_t)N * (M / tmx / wgy), (size_t)wgy}, lws[2] = {16 * (size_t)cgx, (size_t)wgy};
                 for (int sp = 0; sp < pieces; ++sp) {
