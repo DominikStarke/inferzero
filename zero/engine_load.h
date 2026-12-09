@@ -75,8 +75,8 @@
     if (kv_v4r()) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))
-        LOG_INF("inferzero: ARC_KV_V4R: the KV cache's V rotated per head and stored in 4 bits (%zu bytes a position "
-                "and kv head instead of %zu)\n", kv_pos_bytes(), 2 * (size_t)hp.head_dim + 8);
+        zlog::eprintf("inferzero: ARC_KV_V4R: the KV cache's V rotated per head and stored in 4 bits (%zu bytes a position "
+                      "and kv head instead of %zu)\n", kv_pos_bytes(), 2 * (size_t)hp.head_dim + 8);
     }
     k_attn_prep_ = kernel("ops", sb_opt(256) + v4r_opt(), "attn_prep");
     k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt(), "attn_gate_quant");

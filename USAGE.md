@@ -804,6 +804,11 @@ kept weights go (system RAM on an integrated GPU), also when none are kept.
 fixed context). `--chunk 1024` frees 1.1 GiB on the 27B for more context (118,784 at 18.3 GiB; prompts of ~11K
 tokens ~4 % slower, from ~34K on no difference).
 
+`ARC_KV_V4R=1` (opt-in, since 2026-12-09) stores the KV cache's values in 4 bits after a rotation, so the cache is 25 %
+smaller and more context fits: the Qwen 3.5 / 3.6 / 3.8 models and Qwen4's fast mode. It costs some accuracy (KL
+against f32 on the 35B-A3B 0.004 -> 0.009; the same top token 98.3 -> 97.6 %), so it is off by default. Saved
+sessions remember it and refuse to load with the other setting.
+
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left
 for Windows: if the laptop becomes slow or stops responding while a model runs, lower the GPU memory setting.
 
