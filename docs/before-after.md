@@ -102,6 +102,19 @@ That property is what every speed change is held to:
     alone. One slot is unchanged (the gate only applies with 2 or more slots).
   - Memory: none extra (the batch rows' buffers were already made for the slots).
 
+- **2026-12-10, the tensor split's per-GPU fit check** (`zero/mgpu/engine_tp.h` fit_warnings, `zero/runz.cpp` run_tp,
+  `tools/server_load.h`; #131):
+  - Before: manoreken2's 4 x B60 on a 1 TB Windows box. Every `--ctx` given on the tensor split was taken without a
+    word. The fit check (`fits_share`) ran on one GPU and per layer-split stage only, and the split's fall-back to one
+    GPU needs a failed allocation, which WDDM doesn't give (it pages to RAM). Their 262K runs did fit (16.66 GiB a
+    GPU); the "RAM the GPU maps" there was the expert RAM tier, and the 76 s first token is a first-step cost.
+  - After: each shard is checked on its own GPU as one GPU is: a line per GPU that doesn't fit, with the `--ctx` that
+    would. `runz --must-fit` exits with code 6; serverz warns when `--ctx` is given. Under `ARC_TP_SIM` a shard
+    counts 1 / N of the one GPU, as `--ctx auto` does there.
+  - Checked on the laptop, the 4B, `ARC_TP_SIM=1 --gpus 2 --ctx 4096`: no line. With `ARC_GPU_MEM_GB=3`, a line per GPU
+    ("2.06 GiB of its 1.50 GiB share less 0.2 for the driver"), and with `--must-fit` exit 6. The one-GPU line is unchanged.
+  - Speed, accuracy and memory: unchanged (a check at load).
+
 - **2026-12-10, a split model's direct GPU-to-GPU sums: opt-in on Alchemist, and only at least as fast as host memory
   elsewhere** (`zero/mgpu/engine_tp.h` choose_sums, `zero/clrt.h` kind_for; #156):
   - Before: zchef2k's 2 x A770 (Linux xe, compute runtime 26.05), `serverz --gpus 2 --split tensor`. The links timed

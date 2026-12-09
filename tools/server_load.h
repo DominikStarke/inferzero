@@ -419,6 +419,10 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
                       : "no context fits this stage: --tensor-split for fewer of its layers, or --ctx auto");
     }
   }
+  // (a tensor split with --ctx given: each GPU's part, TpEngine::fit_warnings. It said nothing before: four B60s on a
+  //  1 TB box ran every --ctx given, the parts past a card paged to RAM, #131, 2026-12-10)
+  if (!so.ctx_auto && L->tp)
+    for (const std::string& w : L->tp->fit_warnings()) LOG_WRN("%s\n", w.c_str());
   try {  // (the log's model and memory lines, docs/logging.md; /metrics' model_info: never a reason the load fails)
     const auto& h = eng.hp;
     // (general.file_type as llama.cpp names it: the main quant; a mixed file such as UD-Q4_K_XL says its base)

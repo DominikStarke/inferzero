@@ -937,6 +937,37 @@ class TpEngine {
   TpEngine& operator=(const TpEngine&) = delete;
   int gpus() const { return n_; }
   Engine& shard(int r) { return *shards_[r]; }
+  // A shard whose GPU cannot hold its part (Engine::fits_share, as one GPU's and a layer split's stage are checked):
+  // one line each, empty when every shard fits. The split falls back to one GPU only when an allocation fails, and on
+  // Windows one past the card's memory succeeds (WDDM pages it to RAM): manoreken2's four B60s on a 1 TB box took
+  // every --ctx given without a word (#131, 2026-12-10). Under ARC_TP_SIM every shard is on the one GPU: each is
+  // checked against 1 / N of its share and of the driver's part, as --ctx auto counts there (engine.h), with no context
+  // suggested (max_fitting_ctx counts a whole GPU).
+  std::vector<std::string> fit_warnings() {
+    std::vector<std::string> out;
+    const bool sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0;
+    struct Back {  // (device_mem reads the thread's GPU: restored even if a string throws)
+      zrt::Dev* s;
+      ~Back() { zrt::cur = s; }
+    } back{zrt::cur};
+    const double GiB = 1073741824.0;
+    for (int r = 0; r < n_; ++r) {
+      zrt::cur = zrt::devs[r];
+      const Engine& e = *shards_[r];
+      const double share = (double)e.device_mem() / (sim ? n_ : 1), slack = Engine::driver_slack() / (sim ? n_ : 1);
+      if (sim ? (double)e.gpu_bytes <= share - (e.host_weight_bytes() > 0 ? 0.0 : slack) : e.fits_share()) continue;
+      const int fit = sim ? 0 : e.max_fitting_ctx();
+      const std::string hint = sim ? "ARC_TP_SIM: every part on one GPU"
+                               : fit > 0 ? "this GPU fits --ctx " + std::to_string(fit) + "; --ctx auto takes the smallest over the GPUs"
+                                         : "no context fits this GPU: more GPUs, or a smaller model";
+      char b[512];
+      snprintf(b, sizeof b, "does not fit on GPU %d (its part of the tensor split): %.2f GiB of its %.2f GiB share less %.1f "
+                            "for the driver for a context of %d; expect paging there and far lower speeds (%s)",
+               r, e.gpu_bytes / GiB, share / GiB, slack / GiB, e.ctx, hint.c_str());
+      out.push_back(b);
+    }
+    return out;
+  }
   TpComm& comm() { return comm_; }
   int vocab() const { return (int)logits_.size(); }
   // Feeds tokens on every shard; the full vocabulary's logits of the last one (each shard's rows in rank order).
