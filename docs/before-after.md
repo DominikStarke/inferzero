@@ -94,9 +94,13 @@ That property is what every speed change is held to:
     | 6 | 276 -> 91 | 361 -> 161 |
     | 8 | 797 -> 386 | 870 -> 500 |
 
-    At 128 registers GQ 4 still spills with it (277 / 309), so above 4 q heads Alchemist spills either way.
-  - After: `u1` on Alchemist from 3 q heads; the default (2) is unchanged, so this applies only to `gq` set by hand
-    or by the sweep. Speed: not measured (no Alchemist here); the spill-free form is the one to time.
+    At 128 registers GQ 4 still spills with it (277 / 309). Above 4 q heads Alchemist spills either way.
+  - After:
+    - `u1` on Alchemist from 3 q heads;
+    - `gq` at most 4 there: a larger value, by hand or from the sweep, is lowered to 4 with a note.
+
+    The default (2) is unchanged, so this applies only to `gq` set by hand or by the sweep. Speed: not measured (no
+    Alchemist here); the spill-free forms are the ones to time.
   - Accuracy: **bit for bit** (`FA_U1` only changes the loop's unrolling). `tests/test_attn_plan` covers the new rule.
   - Also checked: `moe_rg` Q4_K / Q5_K (QT 12 / 13) with and without `XCACHE` and `RG_IMUL` has 0 scratch on dg2-g10
     and bmg-g21 with 26.40. zchef2k's 896 / 288 bytes come from the 26.05 compiler: nothing changed.

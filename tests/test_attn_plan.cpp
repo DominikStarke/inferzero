@@ -437,6 +437,18 @@ int main() {
               std::string("attn_fa's u1, ") + hw.what + (lin ? " Linux" : " Windows") + ", " + std::to_string(hpg) +
                   " q heads a kv head: gq " + std::to_string(d.fa_gq) + " u1 " + std::to_string(d.fa_u1));
       }
+  // attn_fa's q heads a sub-group at most 4 on Alchemist, whatever is asked (2026-12-10: above 4 it spills even with
+  // u1); other kinds take gq=8
+  for (const Hw& hw : hws) {
+    gemm::AttnIn in;
+    in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = true, in.integrated = hw.igpu;
+    in.hpg = 8, in.hd = 256, in.fx_hd = 256, in.os_linux = true;
+    Sw g8;
+    g8.plan = "gq=8";
+    const int got = gemm::plan_attention(in, env_of(g8)).fa_gq;
+    check(got == (in.kind == gemm::Kind::XeHPG ? 4 : 8), std::string("attn_fa's gq=8 by hand, ") + hw.what + ": gq " +
+                                                            std::to_string(got));
+  }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");
   return fails ? 1 : 0;

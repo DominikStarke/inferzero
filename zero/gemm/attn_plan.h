@@ -338,6 +338,12 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
       if (gq.v > 0) cap = gq.v;
       else note("gq=" + std::to_string(gq.v) + " left out: at least 1");
     }
+    // (Alchemist: at most 4, the most that doesn't spill even with u1 below: ocloc 26.40 dg2-g10, GQ 6 / 8 91-500
+    //  scratch messages, 2026-12-10, #125)
+    if (in.kind == Kind::XeHPG && cap > 4) {
+      note("gq=" + std::to_string(cap) + " lowered to 4 on Alchemist: above 4 q heads a sub-group attn_fa spills");
+      cap = 4;
+    }
     p.fa_gq = attn_gq_div(hpg, cap);
   }
   // (its value rows as block reads: the kind's default, or vb=0 / 1)
