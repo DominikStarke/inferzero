@@ -963,6 +963,15 @@ class TpEngine {
     run_all([&](int r) { shards_[r]->reset(); });
     std::fill(comm_.half.begin(), comm_.half.end(), 0);
   }
+  // runz --spill-scan's depth pass: every shard reset, its context buffers zeroed (Engine::zero_context) and its
+  // position set to p, so the next pass runs the forms past p's depth with finite values (#131 item 5)
+  void at_position(int p) {
+    reset();
+    run_all([&](int r) {
+      shards_[r]->zero_context();
+      shards_[r]->pos = p;
+    });
+  }
   // serverz --gpus: shard 0 becomes the server's engine, its state-changing calls mirrored on the other shards
   // (zero/mgpu/tp_mirror.h); call before the first request
   void serve() {
