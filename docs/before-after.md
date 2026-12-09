@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
+  (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):
+  - Before: the q-head split needed the GPU count to be a multiple of the kv-heads, so Qwen4 over 3 kept its attention
+    whole on every GPU. The attention plan was built before the split divided the heads.
+  - After: q-heads 4 / 4 / 8 over 3; the plan rebuilt when a GPU's q-heads per kv-head change.
+  - Speed (3 x Pro B50, Linux, Qwen4 UD-IQ4_XS, A B B A, drift under 0.25 %): pp4096 1,043 -> 1,081 (+3.6 %), tg128
+    44.8 -> 46.6 (+4.1 %), pp16384 916 -> 1,020 (+11.3 %). Ornith 35B-A3B -2.6 % / -1.5 % (it keeps `ARC_TP_ATT_KVSPLIT`).
+  - Accuracy: KL against one GPU 0.00792 / 0.00419 (prompt / decode), default split 0.00735 / 0.00343; same top token
+    98.6 % decode, 97.9 % prompt: opt-in. Without the switch, logits byte-identical to main (their runs; here: see the
+    merge check). Server logprobs = `runz` logits within 1e-13.
+  - Memory: none added.
+
 - **2026-12-10, Qwen4's precise mode batches its slots** (`zero/engine_slots.h` batch_ok; #151):
   - Before: `batch_ok` required int8 attention, and Qwen4's default precise mode turns it off (f32 scores), so its
     slots ran one at a time, on one GPU and on every split. zchef2k's 2 x A770 (`serverz --split layer`, no `--mtp`):

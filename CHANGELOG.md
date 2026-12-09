@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 over 3 GPUs: the attention can be split by q-head (`ARC_TP_ATT_QSPLIT=1`, opt-in).** With 2 kv-heads its
+  attention stayed whole on every one of 3 GPUs; now the q-heads go 4 / 4 / 8. Three Pro B50s: prompt +3.6 % at 4K
+  and +11 % at 16K, generation +4.1 %. Opt-in, because the prompt path's same top token against one GPU is 97.9 %.
+  Also fixed with it: a split GPU now builds its own attention plan when it holds fewer q-heads per kv-head than the
+  model (before, such a GPU skipped its attention). Without the switch nothing changes. (#157, catduckgnaf)
 - **Qwen4 in its default precise mode now batches several conversations (#151).** With 2 or more slots, `serverz`
   ran them one at a time, so total speed stayed flat (two A770s: 44.6 / 42.5 / 44.9 tok/s at 1 / 2 / 4 slots). Now
   the slots share each step, as the fast mode's already did. On the laptop, 4 slots give 1.73-1.80x the total speed

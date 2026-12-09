@@ -433,38 +433,23 @@ file, cache tables).
   4,264 tok/s over 4 of an earlier comment (2026-11-02) was a 4K prompt without the switch, so the default did not go
   down: at 16K it gives 3,442-3,535.
 
-  **Uneven too (2026-12-09).** N no longer has to be a multiple of the kv-heads. The GPUs go to the kv-heads as evenly
-  as they divide, the first kv-heads one GPU more, and each kv-head's q-heads over its GPUs as evenly as they divide.
-  Every GPU still holds one kv-head and a whole number of its q-heads, so the kernels see an ordinary model of one
-  kv-head. 2 kv-heads over 3 GPUs: GPUs 0 and 1 hold 4 q-heads of kv-head 0 each, GPU 2 the 8 of kv-head 1. Over 4 the
-  layout is the same as before (the 35B's logits over 4 simulated GPUs byte for byte the same).
+  **Over GPU counts that aren't a multiple of the kv-heads (2026-12-10, #157 by catduckgnaf).** The GPUs are shared
+  out over the kv-heads as evenly as they go, then each kv-head's q-heads over its GPUs. Each GPU still holds one
+  kv-head and a whole number of its q-heads, so the kernels are unchanged. Qwen4 (2 kv-heads, 16 q-heads) over 3:
+  4 / 4 / 8 q-heads, so the last GPU does twice the attention work. Over 4 the layout is as before (the 35B's logits
+  over 4 simulated GPUs the same byte for byte). Flash Next and Qwen4 may use it: QSA's block choice comes from the
+  indexer, which every GPU holds whole.
 
-  Flash Next and Qwen4 (qwen4exp) may use it too. Their QSA block choice is one per row from the indexer, which every
-  GPU holds whole, and their attention output goes through the same summed `hco_` as over 2 GPUs. It needed one fix:
-  the attention plan (`zero/gemm/strategies/attn.h`) was made once an engine, and `load_hparams` reads it before
-  `tp_setup` divides the heads, so a GPU of 4 q-heads ran Qwen4's precise attention (`attn_fa`) at the plan's 8 q-heads
-  a sub-group: 4 / 8 = 0 sub-groups launched, the output never written (KL 0.26 against one GPU). The plan is now
-  made again when the q-heads per kv-head change.
+  The attention plan is now built again for each GPU when its q-heads per kv-head differ from the model's. It was
+  built once, before the split divided the heads, so a GPU with 4 q-heads ran Qwen4's precise attention at the
+  plan's 8 q-heads a sub-group, launched no sub-groups and never wrote its output (KL 0.26 against one GPU).
 
-  3 Pro B50s (Linux, 26.44), against one GPU over 2,000 tokens of the docs (KL mean, prompt / decode path; the same
-  top token outside near-ties, decode path):
-
-  | | default split | `ARC_TP_ATT_QSPLIT=1` (4 / 4 / 8) |
-  |---|---|---|
-  | Qwen4 35B-A3B UD-IQ4_XS | 0.00735 / 0.00343, 99.4 % | 0.00792 / 0.00419, 98.6 % (prompt path 97.9 %) |
-  | 35B-A3B (Ornith 1.5), with `ARC_TP_ATT_KVSPLIT=1` | 0.01380 / 0.01171, 96.8 % | 0.01357 / 0.01161, 96.4 % |
-
-  Speed, A B B A, a fresh `runz --gpus 3` each after an unmeasured warm-up (A the default, B the switch):
-
-  | | prompt tok/s | generation tok/s |
-  |---|---|---|
-  | Qwen4, `--bench-pp 4096 --n 128` | 1,043 -> **1,081** (+3.6 %) | 44.8 -> **46.6** (+4.1 %) |
-  | Qwen4, `--bench-pp 16384 --n 128` | 916 -> **1,020** (+11.3 %) | 43.1 -> 43.0 (flat) |
-  | 35B-A3B, `--bench-pp 4096 --n 128` | 2,305 -> 2,245 (-2.6 %) | 83.0 -> 81.8 (-1.5 %) |
-
-  So on Qwen4 over 3 it gains: its attention would otherwise be whole on every GPU (`ARC_TP_ATT_KVSPLIT` does not take
-  Flash Next or Qwen4). The 35B is better with the kv-head split below, which it already uses on this box. It stays
-  opt-in: the prompt path's same top token is 97.9 %, under the 98 % rule (the default split's is 98.4 %).
+  Three Pro B50s (Linux), Qwen4 UD-IQ4_XS over 3, A B B A, fresh processes:
+  - 4K prompt 1,043 -> 1,081 tok/s (+3.6 %), generation 44.8 -> 46.6 (+4.1 %); 16K prompt +11.3 %;
+  - KL against one GPU 0.00792 / 0.00419 (prompt / decode path), the default split's 0.00735 / 0.00343; same top
+    token 98.6 % on the decode path, 97.9 % on the prompt path (default 98.4 %), so it stays opt-in;
+  - the server's logprobs equal `runz`'s logits (within 1e-13) with and without it;
+  - a 35B-A3B (Ornith) over 3 is 2.6 % slower with it than with `ARC_TP_ATT_KVSPLIT=1`, so it isn't for that model.
 - **Or by kv-head over the first GPUs (`ARC_TP_ATT_KVSPLIT=1`, 2026-12-02, opt-in, PR #112).** For more GPUs than
   kv-heads where the q-head split does not fit, as the 35B over 3: the first GPUs take one kv-head each with its
   q-heads (2 GPUs read half the K / V each where 3 read all of it); the rest keep one kv-head's shape, weights and
