@@ -2,6 +2,10 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series cards: drafting's verification step without spills.** The GEMV that checks MTP drafts spilled 960-2,304
+  bytes a thread on a Pro B50 when it handled 15 or more rows x tokens at once. It is now built with 256 registers
+  there, at once instead of once at 128 and again after the spill. Bit for bit.
+
 - **Arc 140T / 130T: prompt GEMMs without spills.** The 140T preset's XMX GEMM now uses 256 registers except for its
   H8R layout, where 128 fits; the other layouts spilled 1,568-9,984 bytes a thread with 128. Bit for bit.
 - **Faster prompts for IQ3-class weights on Xe-LPG, the 140T and Alchemist without `--act` int8 rows.** Their DP4a GEMM

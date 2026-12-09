@@ -231,6 +231,13 @@ struct GpuDefaults {
   // the per-tile expert kernels' prompt tiles (moe_gateup_q / moe_down_q, TM 4-16) at 128 registers for the types
   // checked there: Lunar Lake (expert.h plan_experts tile_fit has the scan and a1ex4's numbers). Bit for bit
   bool moe_tiles128 = false;
+  // the 2-8 row GEMV gemv_mt (not gemv_mt_v) at 256 registers from rows x tokens of this many on (0: never): the
+  // B-series, 15 (2026-12-09). catduckgnaf's B50 (#154, the kit's MTP set, 27B IQ3_S): gemv_mt -DQT=10 -DGROWS=5 at
+  // TB 3-7 spilled 960-2,304 bytes a thread at 128, QT=12 960-1,600, and .09's rebuild then built each twice. Ocloc
+  // 26.40 bmg-g21: 0 scratch messages at 256 for every one; at 128 none below rows x tokens 15, and from 15 on all but
+  // four forms spill (QT 10 / 12 / 13 / 14 / 20, rows 1-5, tokens 2-8). gemv_mt_v: 0 at 128 there (left to the
+  // rebuild where a driver spills)
+  int gemv_mt_grf256_from = 0;
 };
 inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   const KindEntry& e = kind_entry(k);
@@ -256,6 +263,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  IQ4_XS gate / up 4,913 -> 1,808 ms plus 676 ms of decode_w8, KL against f32 as moe_rg's; the other kinds
   //  unmeasured)
   d.moe_q2_gemm = k == Kind::XeLPG || k == Kind::XeLPGPlus;
+  d.gemv_mt_grf256_from = k == Kind::Xe2HPG ? 15 : 0;
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;

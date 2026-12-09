@@ -102,6 +102,9 @@ lines, 50 kernel and GPU pairs. What it shows:
   (#127):** 0 scratch messages with ocloc 26.40 on mtl-h / arl-h / dg2-g10, at 2 and 4 rows. A compiler difference; left
   at 128. Spills that one driver gives and another does not are the next item: a kernel the driver says spills at 128
   is rebuilt at 256.
+- **The B-series' `gemv_mt` (MTP verification, 2-8 rows), 960-2,304 bytes a thread at 128 on a Pro B50 (#154).
+  Fixed 2026-12-09:** ocloc 26.40 bmg-g21 spills from rows x tokens 15 on and gives 0 at 256, so the B-series builds
+  it at 256 there (before-after). `gemv_mt_v`'s 128-896 bytes on that card: 0 at 128 with 26.40, left to the rebuild.
 
 ## The rule
 
