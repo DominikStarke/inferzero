@@ -368,8 +368,17 @@ inline int batch_max();
 // (Linux too since 2026-11-21: an A750 with the i915 driver, the 4B's generation 46.0 -> 66.6 tok/s, with MTP 68.4 ->
 //  88.5 with GU / DB as well (hakangit, issue #72); an A770 with the xe driver neither gains nor loses (128: -0.5 %
 //  against a 1.7 % drift; skipzx-lab, #45). The same commands in the same order: the same results)
+// (the Arc 140T / 130T (Arrow Lake H, Xe-LPG+) too since 2026-12-09: pengsolaris's 140T on Linux (xe, 26.05), Qwen4
+//  UD-Q4_K_XL, --bench-pp 512 --n 64 --prof-gen, A B B A: tg64 14.13 / 21.17 / 21.18 / 14.67 tok/s, the GPU idle 13-15
+//  ms of a 68-71 ms token at 0 and never at 64; pp512 409.0 -> 438 (#127). Measured on Linux only; Windows takes it
+//  as Alchemist does. Not Meteor Lake's Xe-LPG: the laptop's 125H (Windows), the same A B B A, tg64 17.18 -> 16.23
+//  tok/s, its GPU idle under 0.1 ms a token unbatched)
+inline int batch_default_kind(uint32_t id, bool integrated, bool sg8) {
+  const gemm::Kind k = gemm::kind_of(id, integrated, false, sg8);
+  if (k == gemm::Kind::XeLPGPlus) return 64;
+  return sg8 && !integrated ? 64 : 0;  // (Alchemist, and a discrete GPU with 8-lane sub-groups not known by its ID)
+}
 inline int batch_default_for(ze_device_handle_t dev) {
-  {
   ze_device_properties_t p{};
   p.stype = ZE_STYPE_DEVICE_PROPERTIES;
   ze_device_compute_properties_t cp{};
@@ -378,8 +387,7 @@ inline int batch_default_for(ze_device_handle_t dev) {
   bool sg8 = false;
   for (uint32_t i = 0; i < cp.numSubGroupSizes && i < ZE_SUBGROUPSIZE_COUNT; ++i) sg8 = sg8 || cp.subGroupSizes[i] == 8;
   if (getenv("ARC_NO_SG8") && atoi(getenv("ARC_NO_SG8")) != 0) sg8 = false;
-  return sg8 && !(p.flags & 1u) ? 64 : 0;  // (flags bit 0: integrated)
-  }
+  return batch_default_kind(p.deviceId, (p.flags & 1u) != 0, sg8);  // (flags bit 0: integrated)
 }
 struct BatchFns {
   struct ListDesc { ze_structure_type_t stype; const void* pNext; uint32_t ordinal, flags; };
@@ -1980,7 +1988,7 @@ struct ClRt {
       //  batch_default_for, on Windows and Linux. Until 2026-11-21 (release .21.06) this line was Windows-only, so
       //  .21.05's Linux default reached only a split model's other GPUs: one A750 stayed unbatched, hakangit, #72)
       // (only from GPU 0's own engine: a layer split's stage on another kind reads its own sg8 here)
-      if (zrt::dev0.batch_def < 0 && zrt::D().dev == zrt::dev0.dev) zrt::dev0.batch_def = sg8 && have0 && !(p0.flags & 1u) ? 64 : 0;
+      if (zrt::dev0.batch_def < 0 && zrt::D().dev == zrt::dev0.dev) zrt::dev0.batch_def = have0 ? zrt::batch_default_kind(p0.deviceId, (p0.flags & 1u) != 0, sg8) : 0;
     }
     {  // CL_DEVICE_EXTENSIONS: DPAS from OpenCL C (Engine::xmx_check decides whether it is used); ARC_NO_XMX=1: off
       std::string ext(16384, '\0');
