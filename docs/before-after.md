@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, Xe-LPG (the 125H): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
+  (`zero/gemm/kind_defaults.h` `kAttnXeLPG`):
+  - The laptop, Qwen4 35B-A3B UD-IQ4_XS precise, `ARC_XCPU=0`, tg128 after the prompt, A B B A (A: fz 16, B:
+    `ARC_ATTN_PLAN=fz=1`; tok/s, attention ms over 128 tokens):
+
+    | Prompt | A | B | B | A | B vs A | attention |
+    |---|---|---|---|---|---|---|
+    | 512 (`gpu_sweep -AttnDec -Quick`) | 17.20 | 17.60 | 17.99 | 17.88 | +1.5 % (drift 4.0 %) | -15.2 % |
+    | 4,096 (the same sweep) | 16.20 | 17.07 | 17.08 | 16.76 | +3.6 % (drift 3.5 %) | -28.5 % |
+    | 32,768 (`runz --bench-pp 32768 --n 128 --prof-gen`) | 14.92 | 15.30 | 15.35 | 14.96 | +2.7 % (drift 0.3 %) | -28.1 % |
+
+    Against the sweep's other rows' A (~17.9 after 512, ~16.75 after 4K): ~0 after 512, +1.9 % after 4K.
+  - The same output bit for bit (`--dump-logits` after 512 / 4,096 prompt tokens + 16, fz 1 against 16).
+  - Not the Arc 140T: its kind (Xe-LPG+, `kAttnXeLPGPlus`) keeps 16 until its owner measures `fz=1`. Every other kind
+    unchanged.
+
 - **2026-12-11, attn_fa's decode: plan keys `fz`, `fcomb`, `fgate` (opt-in, every default unchanged)**
   (`zero/gemm/attn_plan.h`, `zero/gemm/kind_defaults.h`, `zero/engine_qwen.h` `qsa_float_attention`,
   `zero/kernels/ops_attn.cl` `attn_fa`; `bench/gpu_sweep` `-AttnDec` / `--attn-dec`):

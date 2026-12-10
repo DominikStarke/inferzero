@@ -2,6 +2,12 @@
 
 ## 2026-12-11 (unreleased)
 
+- **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates up to ~3 % faster after long prompts.**
+  The precise mode's attention for one token runs one sub-group a work-group (`fz=1` above) instead of 16: on the
+  laptop's 125H, Qwen4 35B-A3B 14.94 -> 15.33 tok/s after a 32K prompt (the attention 28 % shorter), ~2 % after 4K,
+  no change after 512. The same output bit for bit. `ARC_ATTN_PLAN=fz=16` gives the old form. The Arc 140T and other
+  GPUs: unchanged.
+
 - **Contributors: three opt-in settings for Qwen4 / Flash Next generation's attention, and `gpu_sweep -AttnDec` to
   measure them.** `ARC_ATTN_PLAN=fz=N` (1 / 2 / 4 / 8 / 16) sets how many sub-groups share a work-group,
   `fcomb=1` combines the attention's split parts inside the attention kernel (one launch less a layer), and `fgate=1`
