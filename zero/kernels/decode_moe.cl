@@ -771,7 +771,7 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 // whole superblock into registers first: that copy (36 / 68 words per lane) made moe_rg spill 2.6 KB per thread on
 // Gemma 4's Q4_0 experts. The same bytes and the same weights: bit-identical. -DRG_COPY: the copy, for A/B)
 // (IQ4_XS in the 32 / 64-slot tiles too: its superblock copy (34 words a lane) beside 32 / 64 slots' sums spilled)
-#if (QT == AR4_128 || QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
+#if (QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
 #define RG_VB 1
 #endif
 #ifdef XCACHE

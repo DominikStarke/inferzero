@@ -632,7 +632,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   if (!eo.mtp) layout += "-std";
   if (eo.mtp && !eo.dflash.empty() && !eo.mtp_block) layout += "-nomtp";
   if (L->eng->hp.gemma) layout += "-q2";  // (Gemma 4: two-pass states; the one-pass ones of before 2026-10-22 stay unused)
-  // (the engine's own attention mode, not eo's: precise Flash Next and every AR4 model turn int8 attention off in the
+  // (the engine's own attention mode, not eo's: precise Flash Next turns int8 attention off in the
   //  engine, whose states then cannot be saved; with eo's the caches opened, saved nothing, and deleted the files the
   //  same model had saved in its fast mode as unreadable. Audit 2026-11-14)
   const bool saveable = eo.attn_int8 && L->eng->opt.attn_int8;
