@@ -9,6 +9,12 @@
   (`%USERPROFILE%\.inferzero\zero\models\Qwen3.8-Flash-Next-AutoRound-INT4`) can be deleted; `setup -Models flash-ar4`
   says the same. Every other model runs as before.
 
+- **A split model whose first part was renamed no longer loads without its other parts (#121).** Renamed so it no
+  longer ended in `-00001-of-0000N`, the first file of a split GGUF loaded alone: Qwen4's GSQ file lost its n-gram table
+  in part 2, and nothing said so. Loading now stops with a message that names the parts and asks to keep their names
+  as downloaded, in one folder; a missing or unreadable later part is named the same way. The server's model list
+  shows such a file as unsupported with that note. A later part opened on its own and packages load as before.
+
 - **The server: `--copy-draft` works without `--mtp` (#127).** Started with `--copy-draft` alone, the server crashed
   at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
   loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts

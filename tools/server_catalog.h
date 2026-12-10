@@ -425,6 +425,14 @@ static std::vector<ModelInfo> scan_models() {
         std::lock_guard<std::mutex> lk(told_mu);
         if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
       }
+      // (part 1 of a split model renamed, or a part missing: GgufFile::open_parts names the parts; issue #121)
+      if (std::string(e.what()).find(" of a model split into ") != std::string::npos ||
+          std::string(e.what()).rfind("gguf: part ", 0) == 0) {
+        m.note = "a split model whose parts cannot all be found: keep the parts' names as downloaded "
+                 "(-00001-of-0000N ... -0000N-of-0000N), in one folder";
+        std::lock_guard<std::mutex> lk(told_mu);
+        if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
+      }
     }
     bool mmproj = false, drafter = false, audio = false;
     const std::vector<std::filesystem::path> own_mm = model_mmprojs(c.path);  // (the projectors that are this model's)

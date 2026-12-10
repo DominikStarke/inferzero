@@ -272,13 +272,34 @@ class GgufFile {
     // (no real model has more than a few dozen parts; the part number is written with 5 digits)
     if (n > 1024) throw std::runtime_error("gguf: " + path + ": split.count " + std::to_string(n) + " is not a real model's (at most 1,024 parts)");
     const size_t at = path.rfind("-00001-of-");
-    if (at == std::string::npos) return;  // (a later part opened on its own: only its own tensors)
+    char cnt[8];
+    snprintf(cnt, sizeof cnt, "%05d", (int)n);
+    if (at == std::string::npos) {
+      // (a later part opened on its own: only its own tensors. Part 1 renamed (split.no 0, no -00001-of- in its name)
+      //  was loaded without its other parts: a Qwen4 GSQ file lost its n-gram table, issue #121; now refused with the
+      //  names its parts must keep)
+      if (get_int("split.no", 0) != 0) return;
+      const size_t s = path.find_last_of("\\/"), b = s == std::string::npos ? 0 : s + 1;
+      size_t e = path.rfind(".gguf");
+      if (e == std::string::npos || e < b) e = path.size();
+      const std::string stem = path.substr(b, e - b);
+      throw std::runtime_error("gguf: " + path + " is part 1 of a model split into " + std::to_string(n) +
+                               " files, but its name does not end in -00001-of-" + cnt + ".gguf, so its other parts "
+                               "cannot be found. Keep the parts' names as they were downloaded, in one folder: e.g. " +
+                               stem + "-00001-of-" + cnt + ".gguf ... " + stem + "-" + cnt + "-of-" + cnt + ".gguf");
+    }
     for (int64_t k = 2; k <= n; ++k) {
       char num[8];
       snprintf(num, sizeof num, "%05d", (int)k);
       std::string pp = path;
       pp.replace(at + 1, 5, num);
-      parts_.push_back(std::make_unique<GgufFile>(pp));
+      try {
+        parts_.push_back(std::make_unique<GgufFile>(pp));
+      } catch (const std::exception& ex) {  // (a part missing or renamed: which one, and the names to keep)
+        throw std::runtime_error("gguf: part " + std::to_string(k) + " of " + std::to_string(n) + " of " + path +
+                                 " cannot be read: " + ex.what() + ". The parts must sit in one folder with their names " +
+                                 "as downloaded (-00001-of-" + cnt + " ... -" + cnt + "-of-" + cnt + ")");
+      }
       for (const GgufTensor& t : parts_.back()->tensors) {
         if (tensor_index.count(t.name)) continue;
         tensor_index[t.name] = tensors.size();
