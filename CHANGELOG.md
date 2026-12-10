@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Arc 140T / 130T: Qwen4 with `--mtp` no longer hangs the GPU in `hc_gemm_f32` (#127).** In Qwen4's UD files the
+  MTP block's mixer matrices are Q5_K, which loaded as f32 rows, the form that hung this GPU before. On these
+  GPUs they now load as Q8_0, and the load's log says how many. Generated text is the same; only the drafts' own
+  numbers move (acceptance within noise on the laptop).
+
 - **Qwen4 over 3 GPUs: the attention can be split by q-head (`ARC_TP_ATT_QSPLIT=1`, opt-in).** With 2 kv-heads its
   attention stayed whole on every one of 3 GPUs; now the q-heads go 4 / 4 / 8. Three Pro B50s: prompt +3.6 % at 4K
   and +11 % at 16K, generation +4.1 %. Opt-in, because the prompt path's same top token against one GPU is 97.9 %.
