@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-07 (unreleased)
+## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
 - **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
   than plain decoding: on an Arc 140T, Flash Next `--fast` on Chinese prompts with thinking ran 15.2-16.8 tok/s with
