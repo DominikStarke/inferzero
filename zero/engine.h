@@ -208,6 +208,9 @@ class Engine {
 
  public:
   int mtp_global_argmax(float local_max, int local_id, bool reduced);
+  bool mtp_split_on_ = false;  // (a split: GPU 0 holds the MTP layer, set on every shard after the load)
+  void mtp_row_exchange(bool publish);  // (zero/mgpu/engine_tp.h: GPU 0's MTP row to every shard)
+  bool mtp_stop_agree(float local_max, double local_den);  // (the same stop / continue on every shard)
   Hparams hp;
   EngineOptions opt;
   int ctx = 0, max_chunk = 0, pos = 0;

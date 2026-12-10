@@ -544,8 +544,7 @@
   // rows from `hsrc` (main-model hidden states after the output norm, one position earlier), then eh_proj, one
   // gated-attention layer and the FFN (own KV cache). With `logits`, the shared head on the last row -> logits_.
   void mtp_rows(const int* toks, cl_mem hsrc, int n, int p0, bool logits, cl_mem hout = nullptr) {
-    struct MtpLocal { bool& flag; bool saved; ~MtpLocal() { flag = saved; } } mtp_local{mtp_tp_local_, mtp_tp_local_};
-    mtp_tp_local_ = tp_on() || mtp_tp_local_;
+    MtpDims mtp_dims(*this);  // (a split: GPU 0's whole-shape layer; see engine_tp_shard.h)
     if (hp.hc) return mtp_rows_hc(toks, hsrc, n, p0, logits, hout);
     const int E = hp.n_embd;
     const int Mp = n >= 128 ? std::min((n + 127) / 128 * 128, max_chunk) : (n + 15) / 16 * 16;
@@ -723,6 +722,7 @@
   }
   // (from load_head: the head's raw rows on the host, the type they were uploaded in)
   void load_draft_head(uint32_t type, const uint8_t* data, size_t nbytes, int full_vocab = 0) {
+    if (tp_on()) return;  // (a split drafts from each shard's slice of the main head, mtp_draft_split)
     int want = mtp_vocab_env();
     const int V = full_vocab > 0 ? full_vocab : lm_head_.N;
     if (tp_on() && !want) {
@@ -818,6 +818,70 @@
   }
   bool copy_used_ = false;
   bool last_draft_copy() const { return copy_used_; }  // the drafts of the last mtp_draft were copied (R1)
+  // Split draft step (--gpus N --mtp). GPU 0 alone holds the MTP layer: it runs it over the pending rows and `tok`, and
+  // publishes the layer's last output row (n_embd floats, before the head's norm) in TpComm::mtp_row. Every shard then
+  // runs the head's norm and its own vocabulary slice over that row, and mtp_global_argmax picks one token, the same
+  // on every shard. The next draft repeats with that token. A second draft is made only above opt.mtp_min_p: each shard
+  // publishes its slice's max and sum of exponentials, GPU 0 combines them (the global softmax of the chosen token) and
+  // publishes stop or continue, so no shard decides alone.
+  std::vector<float> mtp_row_scratch_;
+  std::vector<int> mtp_draft_split(int tok, int max_drafts) {
+    const int r = opt.tp_rank, E = hp.n_embd;
+    const size_t E4 = (size_t)E * 4;
+    std::vector<int> toks;
+    int np = 0;
+    if (r == 0) {  // (the pending accepted drafts' rows and tok's, as the one-GPU path)
+      toks = pend_toks_;
+      np = (int)toks.size();
+      if (np) CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hpend_, hfin_, 0, 0, np * E4, 0, nullptr, nullptr));
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hlast_, hfin_, 0, np * E4, E4, 0, nullptr, nullptr));
+      toks.push_back(tok);
+      pend_toks_.clear();
+    }
+    max_drafts = std::clamp(max_drafts, 1, std::clamp(opt.mtp_drafts, 1, kMaxDrafts));
+    if (pos + 1 + max_drafts > ctx) max_drafts = std::max(1, ctx - pos - 1);
+    std::vector<int> drafts;
+    const size_t nl = (size_t)n_logits();
+    mtp_logits_host_.resize(nl);
+    mtp_row_scratch_.resize((size_t)E);
+    for (int k = 0;; ++k) {
+      if (r == 0) {
+        if (k == 0) mtp_rows(toks.data(), hfin_, np + 1, pos - np, true, mtp_h_);
+        else mtp_rows(&drafts.back(), mtp_h_, 1, pos + 1 + (k - 1), true, mtp_h_);
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, mtp_x_, CL_TRUE, (size_t)(k == 0 ? np : 0) * E4, E4, mtp_row_scratch_.data(), 0, nullptr, nullptr));
+      }
+      mtp_row_exchange(r == 0);  // (GPU 0's row to every shard, a barrier each side)
+      if (r != 0) {
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, E4, mtp_row_scratch_.data(), 0, nullptr, nullptr));
+        head_rows(0, 1, shnorm_, nullptr);
+      }
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, nl * 4, mtp_logits_host_.data(), 0, nullptr, nullptr));
+      const auto first = mtp_logits_host_.begin(), last = first + nl;
+      auto mx = first;
+      for (auto it = first + 1; it != last; ++it)
+        if (*it > *mx) mx = it;  // (the first of equal values: the lowest id in this slice)
+      const int d = mtp_global_argmax(*mx, (int)(mx - first), false);
+      drafts.push_back(d);
+      if ((int)drafts.size() >= max_drafts) break;
+      if (mtp_stop_agree(*mx, softmax_den(&*first, nl, *mx))) break;  // (not confident: one draft only)
+    }
+    collect_profile();
+#ifndef NDEBUG
+    {
+      static int mtp_debug_trace_steps = 0;
+      if (mtp_debug_trace_steps < 300) {
+        std::string ids;
+        for (int id : drafts) {
+          if (!ids.empty()) ids += ',';
+          ids += std::to_string(id);
+        }
+        zlog::eprintf("MTP_DRAFT_IDS rank=%d step=%d ids=%s\n", opt.tp_rank, mtp_debug_trace_steps, ids.c_str());
+      }
+      ++mtp_debug_trace_steps;
+    }
+#endif
+    return drafts;
+  }
   // `tok` is the next token (sampled, not yet processed; it goes to position pos). Returns up to `max_drafts` greedy
   // drafts of the MTP block for the tokens after it: the second one is chained on the block's own output and only
   // made when the first has probability >= opt.mtp_min_p.
@@ -849,6 +913,10 @@
       max_drafts = std::clamp(max_drafts, 1, std::clamp(opt.mtp_drafts, 1, this->max_drafts()));
       if (pos + 1 + max_drafts > ctx) max_drafts = std::max(1, ctx - pos - 1);
       return gemma_draft(tok, max_drafts);
+    }
+    if (tp_on() && tp_) {  // (a split: the MTP layer is on GPU 0 or MTP is off; copy drafting above is the same on every shard)
+      if (!mtp_split_on_) return {};
+      return mtp_draft_split(tok, max_drafts);
     }
     const size_t E4 = mtp_hw() * 4;  // (h rows: Flash Next hc * E)
     std::vector<int> toks = pend_toks_;
@@ -964,11 +1032,6 @@
     if (hp.hc && hp.ple_layer >= 0 && accepted < nd) hc_rollback(accepted + 1);
     else if (hp.qsa_own && accepted < nd) qsa_rollback(accepted + 1);
     if (accepted < nd) pos -= nd - accepted;
-    if (tp_on() && opt.copy_draft) {
-      // A split's copied drafts have no MTP continuation state to save or restore.
-      last_drafts_.clear();
-      return;
-    }
     if (!has_mtp) {
       last_drafts_.clear();
       return;

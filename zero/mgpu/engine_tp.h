@@ -864,6 +864,35 @@ inline void Engine::tpo_abandon() {
   } catch (...) {  // (a destructor's caller: the pass's own error goes on)
   }
 }
+// The MTP row GPU 0 made, in mtp_row_scratch_ (n_embd floats), to every shard's scratch through TpComm's host memory.
+inline void Engine::mtp_row_exchange(bool publish) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank;
+  if (publish) memcpy(c.mtp_row.data(), mtp_row_scratch_.data(), (size_t)hp.n_embd * 4);
+  c.barrier(r);
+  if (!publish) memcpy(mtp_row_scratch_.data(), c.mtp_row.data(), (size_t)hp.n_embd * 4);
+  c.barrier(r);  // (GPU 0 writes the next row only after every shard copied this one)
+}
+// Called right after mtp_global_argmax (c.mtp_max[r] is this slice's max). Every shard publishes its slice's sum of
+// exponentials; GPU 0 combines them into the chosen token's global probability and publishes stop (1) or continue (0).
+inline bool Engine::mtp_stop_agree(float local_max, double local_den) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank;
+  c.mtp_max[r] = local_max;
+  c.mtp_den[r] = local_den;
+  c.barrier(r);
+  if (r == 0) {
+    float gmax = -INFINITY;
+    for (int j = 0; j < c.n; ++j) gmax = std::max(gmax, c.mtp_max[j]);
+    double Z = 0;
+    for (int j = 0; j < c.n; ++j) Z += c.mtp_den[j] * std::exp((double)c.mtp_max[j] - (double)gmax);
+    c.mtp_ctl = 1.0 / Z < opt.mtp_min_p ? 1 : 0;  // (the chosen token's probability: its logit is the global max)
+  }
+  c.barrier(r);
+  const bool stop = c.mtp_ctl != 0;
+  c.barrier(r);  // (GPU 0 sets the flag again only after every shard read it)
+  return stop;
+}
 inline int Engine::mtp_global_argmax(float local_max, int local_id, bool reduced) {
   if (!tp_on() || opt.tp_size <= 1 || !tp_) return local_id;
   TpComm& c = *tp_;
@@ -1221,6 +1250,7 @@ class TpEngine {
                                  "): give --budget, --chunk and --ctx");
     for (int r = 1; r < n; ++r) comm_.vocab_start[r] = comm_.vocab_start[r - 1] + shards_[r - 1]->n_logits();
     comm_.mtp_on = e0.mtp_placed();
+    for (int r = 0; r < n; ++r) shards_[r]->mtp_split_on_ = comm_.mtp_on;
     comm_.mtp_row.assign((size_t)e0.hp.n_embd, 0.0f);
     if (o.mtp) zlog::eprintf("inferzero: MTP drafting on the split: %s\n", comm_.mtp_on ? "on (the MTP layer is on GPU 0)" : "off (copy drafting only)");
     comm_.slot_floats = (size_t)e0.max_chunk * e0.hp.n_embd;
