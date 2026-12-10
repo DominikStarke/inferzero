@@ -8,6 +8,20 @@
   until a discrete card measures it. It applies to down rows with a vector decoder (IQ4_XS, Q4_0, Q6_K, the IQ
   codebook types and others), not to K-quant down rows (Qwen4's UD files), padded experts (Flash Next, Inkling) or
   two-pass modes (Gemma 4, Flash Next precise).
+- **The server: JSON output with `top_k` 0 is fast again, also when strings have length bounds (#145).** On a B580, a
+  `json_schema` whose free-text string carried `minLength` / `maxLength` generated 1.37 tok/s at `top_k` 0 after .14's
+  bounds fix (1.98 before it; 46-49 at `top_k` 40). Two changes:
+  - the sampler now works as llama.cpp's does: it draws from the whole chain (penalties, top-k, top-p, min-p,
+    temperature) and checks only the drawn token against the schema; only when that token is refused does it draw
+    again from the tokens the schema allows. Greedy output is unchanged. With a fixed seed, sampled tokens can differ
+    from earlier releases, as they would in llama.cpp. Tool calls are sampled the same way, and their count of
+    corrected tokens (`constraint_fixed`) now counts drawn tokens the call refused. `ARC_JSON_FIRST=0` brings back the
+    old order for both;
+  - inside a string limited only by `minLength` / `maxLength`, a token of plain characters that fits the length still
+    allowed is accepted without parsing the answer again (each token's length is counted once). Strings with a
+    `pattern` or `format` are checked as before. The bounds are still enforced (`ARC_JSON_FREE=0` turns this part off).
+
+  On the laptop (Qwen4 35B-A3B), `top_k` 0 with a bounded string went from 1.8 to 15.5 tok/s, and without bounds from 8.6 to 15.5; `top_k` 40 is unchanged. The B580 is still to measure.
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once

@@ -342,6 +342,20 @@ class Sampler {
   std::vector<double> wp_;         // draw_wide: their terms, then probabilities
 
  public:
+  // A token the predicate allows, in llama.cpp's order (#145, 2026-12-10): the whole chain's draw as sample() makes
+  // it, kept when the predicate allows it (one test a step); only when it doesn't, sample_allowed() over the allowed
+  // tokens. Greedy: sample_allowed() itself (it tests the most likely first, so one test there too, and ties keep
+  // its order: the same tokens as before). A seeded draw can differ from sample_allowed()'s, as llama.cpp's grammar
+  // sampling does. -1 when no token is allowed
+  int sample_first(const std::vector<float>& raw, const std::vector<int>& recent, const std::function<bool(int)>& ok) {
+    if (p_.temperature <= 0.0f) return sample_allowed(raw, recent, ok);
+    const int t = sample(raw, recent);
+    bool banned = false;  // (sample() draws a banned token only when nothing else is left; never kept here)
+    if (bans_)
+      for (const auto& [bt, b] : p_.logit_bias) banned = banned || (bt == t && b <= -100.0f);
+    if (t >= 0 && !banned && ok(t)) return t;
+    return sample_allowed(raw, recent, ok);
+  }
   // A token the predicate allows (constrained output), drawn like sample() from the allowed ones: candidates are
   // tested from the most likely down until top_k (1 when greedy) are found. -1 when no token is allowed. Banned
   // tokens are never tested.

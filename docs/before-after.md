@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, JSON output and tool calls with `top_k` 0: the drawn token checked first, and bounded strings' plain
+  tokens without a parse (#145)** (`tools/sampler.h` sample_first, `tools/json_constraint.h` free_room_after,
+  `tools/server_chat.h`; `ARC_JSON_FIRST=0` the old order, `ARC_JSON_FREE=0` every candidate parsed):
+  - The laptop (Core Ultra 5 125H), Qwen4 35B-A3B UD-IQ4_XS, `serverz --ctx 8192`, thinking off, 160 tokens, a
+    `json_schema` shaped like the owner's (an anyOf of two objects with a free-text string, with and without
+    `minLength` / `maxLength`), min_p 0.05, repeat_penalty 1.05, temperature 0.8, seed 7. A = main before, B = this;
+    A B B A, tok/s (A1 overlapped a CPU-heavy job, so A2 is the before):
+
+    | Row | A1 | B1 | B2 | A2 |
+    |---|---|---|---|---|
+    | `top_k` 0, bounded string | 1.70 | 15.50 | 15.52 | 1.78 |
+    | `top_k` 0, free string | 8.12 | 15.50 | 15.48 | 8.60 |
+    | `top_k` 40, bounded string | 15.17 | 16.15 | 16.17 | 16.69 |
+    | `top_k` 40, free string | 15.20 | 16.17 | 16.20 | 16.73 |
+
+    `top_k` 0 is about 9x faster with bounds and 1.8x without; `top_k` 40 is within A's drift.
+  - Answers: greedy tokens unchanged. Sampled tokens differ from before (the draw comes first, as in llama.cpp). B's
+    four answers at 1,500 tokens all finished (460-475 tokens) and passed the schema: a valid kind, the content's
+    length within its bounds. A tool call with a required array parameter came out the same and valid with
+    `ARC_JSON_FIRST` 1 and 0 at `top_k` 0 and 40.
+  - Unit tests (`tests/test_json.cpp`, `tests/test_sampler.cpp`): 9,142 plain pieces within a string's remaining
+    length all accepted by the full check, 1,148 pieces one character too long all refused; a `pattern` string
+    gets no shortcut.
+
 - **2026-12-10, one token's MoE down kernel quantizes its own input: `moe_quant`'s launch gone, opt-in
   (`ARC_MOE_DN_QIN=1`), bit for bit** (`zero/kernels/decode_moe.cl` moe_down_q -DDN_QIN dn_q32,
   `zero/gemm/strategies/expert.h` plan_experts; plan-b60-generation step 2 (a)):

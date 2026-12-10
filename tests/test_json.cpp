@@ -424,6 +424,68 @@ int main() {
               !jcon::Checker::plain_piece("\xC3") && !jcon::Checker::plain_piece("\xED\xA0\x80") &&
               !jcon::Checker::plain_piece("\xC0\xAF") && !jcon::Checker::plain_piece("") &&
               jcon::Checker::plain_piece("\xE6\x97\xA5 ok") && jcon::Checker::plain_piece("\x7F"));
+
+    // #145, 2026-12-10: free_room_after(): wherever it gives a room (a string under minLength / maxLength alone), every
+    // plain piece of that many code points or fewer is kept by the full check, with and without the memo; a string
+    // under maxLength alone refuses a piece one code point longer (the room is exact); free_string_after() stays
+    // false there (the tail rule is not used on a bounded string)
+    const char* bounded[][2] = {
+        {R"({"type":"string","minLength":3,"maxLength":5})", "\"ab\xC3\xA9" "d\""},
+        {R"({"type":"string","maxLength":3})", "\"\xE6\x97\xA5" "b\""},
+        {R"({"type":"string","minLength":2})", "\"abcdef\""},
+        {R"({"anyOf":[{"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":8}},"required":["content"]},)"
+         R"({"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":4}},"required":["content"]}]})",
+         "{\"content\": \"abc\\nde\xC3\xA9g\"}"},
+        {R"({"anyOf":[{"type":"string","maxLength":2},{"type":"string","maxLength":6}]})", "\"abcde\""},
+        {R"({"type":"object","properties":{"s":{"type":"string","maxLength":4,"pattern":"^a"}}})", "{\"s\": \"abc\"}"},
+    };
+    int bstates = 0, broom = 0, bchecks = 0, bwrong = 0, bexact = 0, bexact_wrong = 0, bfree = 0, room_by[8] = {};
+    for (int si = 0; si < (int)(sizeof bounded / sizeof bounded[0]); ++si) {
+      Json sc;
+      Json::try_parse(bounded[si][0], sc);
+      const std::string text = bounded[si][1];
+      for (int memo = 0; memo < 2; ++memo) {
+        jcon::Checker c(sc, false);
+        for (size_t n = 0; n <= text.size(); ++n) {
+          const std::string pre = text.substr(0, n);
+          if (memo) c.set_prefix(pre);
+          ++bstates;
+          const int64_t room = c.free_room_after(pre);
+          if (c.free_string_after(pre)) ++bfree;
+          if (room <= 0) continue;
+          ++broom;
+          ++room_by[si];
+          for (const std::string& p : pieces) {
+            if (!jcon::Checker::plain_piece(p)) continue;
+            const int64_t cps = jcon::count_cps(p);
+            const bool kept = c.check(pre + p) != jcon::FAIL;
+            if (cps <= room) {
+              ++bchecks;
+              if (!kept) {
+                ++bwrong;
+                if (bwrong <= 5) printf("     bounded state wrong: schema %d, text [%s], room %lld, piece [%s]\n", si, pre.c_str(), (long long)room, p.c_str());
+              }
+            } else if (si <= 1) {  // (one string under maxLength: a longer piece is refused)
+              ++bexact;
+              if (kept) ++bexact_wrong;
+            }
+          }
+        }
+      }
+    }
+    snprintf(what, sizeof what, "bounded strings: every plain piece within the room kept (%d states, %d with a room, %d pieces, %d wrong)",
+             bstates, broom, bchecks, bwrong);
+    check(what, bwrong == 0 && broom > 0 && bchecks > 0);
+    snprintf(what, sizeof what, "bounded strings: the room is exact under maxLength (%d longer pieces, %d kept)", bexact, bexact_wrong);
+    check(what, bexact > 0 && bexact_wrong == 0);
+    check("bounded strings: never free_string_after's, no room under a pattern, found in the #145-shaped anyOf",
+          bfree == 0 && room_by[5] == 0 && room_by[3] > 0 && room_by[4] > 0 && room_by[2] > 0);
+    Json s35;
+    Json::try_parse(bounded[0][0], s35);
+    jcon::Checker cb(s35, false);
+    check("minLength 3 maxLength 5: room 5 / 3 / 0, \"ab\" closed refused, \"abcdef refused",
+          cb.free_room_after("\"") == 5 && cb.free_room_after("\"ab") == 3 && cb.free_room_after("\"abcde") == 0 &&
+              cb.check("\"ab\"") == jcon::FAIL && cb.check("\"abcdef") == jcon::FAIL && cb.check("\"abcde\"") == jcon::DONE);
   }
   printf(fails ? "test_json: %d failed\n" : "test_json: all passed\n", fails);
   return fails ? 1 : 0;

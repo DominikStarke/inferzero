@@ -828,21 +828,28 @@
           t = forced.front();
           forced.erase(forced.begin());
         } else if (tcc && call_from != std::string::npos && (gemma_ || answering)) {  // (Qwen calls only after reasoning)
-          // inside a tool call: the most likely tokens that keep the call valid (a refused first choice is counted)
+          // inside a tool call: a token that keeps the call valid. As the JSON output (#145, 2026-12-10, llama.cpp's
+          // order): the whole chain's draw, then one test of the drawn token; the allowed tokens' draw only when it
+          // is refused (tools/sampler.h sample_first). The first token tested is the drawn one, so the counter is the
+          // drawn tokens refused. ARC_JSON_FIRST=0: the allowed tokens' draw every step, as before (its first token
+          // tested then the most likely one)
           const std::string call = text.substr(call_from);
           bool first = true;
-          int refused = -1;  // (the first choice, when it was refused)
+          int refused = -1;  // (the drawn token, when it was refused)
           // (the step's candidates share the call so far: tools/tool_constraint.h Step; ARC_TOOL_PREFIX=0: every
           //  candidate parsed from the call's start, as before)
           static const bool tool_memo = !getenv("ARC_TOOL_PREFIX") || atoi(getenv("ARC_TOOL_PREFIX")) != 0;
+          static const bool tool_first = !getenv("ARC_JSON_FIRST") || atoi(getenv("ARC_JSON_FIRST")) != 0;
           tcon::Step step(*tcc, call, tool_memo);
-          t = sampler.sample_allowed(full_logits("constrained output"), gen, [&](int tok) {
+          auto call_ok = [&](int tok) {
             const std::string pc = tok_.piece(tok);
             bool ok = !pc.empty() && (!tok_.is_special(tok) || tcc->special_ok(pc)) && step.ok(pc);
             if (first && !ok) { ++n_tool_fixed; refused = tok; }
             first = false;
             return ok;
-          });
+          };
+          t = tool_first ? sampler.sample_first(full_logits("constrained output"), gen, call_ok)
+                         : sampler.sample_allowed(full_logits("constrained output"), gen, call_ok);
           // ARC_DEBUG_TOOLFIX=1: each refused first choice in the log, with the call's last characters and the token
           // taken instead (to see what the constraint refuses)
           static const bool dbg_fix = getenv("ARC_DEBUG_TOOLFIX") != nullptr;
@@ -892,20 +899,31 @@
             //  json_constraint.h free_string_after; its verdict without a parse. With top_k 0 the sampler tests most
             //  of the vocabulary there: 2 tok/s on a B580. The same verdicts, so the same tokens. ARC_JSON_FREE=0:
             //  every candidate parsed)
+            // (2026-12-10, #145 again: a string under minLength / maxLength alone keeps the verdict without a parse for
+            //  a whole plain token whose code points fit maxLength's rest, json_constraint.h free_room_after; each
+            //  token's count made once. A piece's rest after a plain start is parsed there, its verdict length-bound.
+            //  The same verdicts, so the same tokens)
             static const bool free_on = !getenv("ARC_JSON_FREE") || atoi(getenv("ARC_JSON_FREE")) != 0;
-            const bool free_now = free_on && jc->free_string_after(ans);
-            if (free_now && plain_tok_.size() != (size_t)eng_.hp.n_vocab) plain_tok_.assign((size_t)eng_.hp.n_vocab, -1);
+            const int64_t room = free_on ? jc->free_room_after(ans) : -1;
+            const bool free_now = room == jcon::Checker::kNoBound, room_now = room > 0;
+            if (room_now && plain_tok_.size() != (size_t)eng_.hp.n_vocab) plain_tok_.assign((size_t)eng_.hp.n_vocab, -1);
             std::unordered_map<std::string, bool> tails;  // (the step's verdicts on pieces' rests after a plain start)
-            t = sampler.sample_allowed(full_logits("constrained output"), gen, [&](int tok) {
+            // (#145, 2026-12-10: llama.cpp's order, the whole chain's draw and one test; the allowed tokens' draw only
+            //  when it is refused (tools/sampler.h sample_first). ARC_JSON_FIRST=0: the allowed tokens' draw every step,
+            //  as before)
+            static const bool first_on = !getenv("ARC_JSON_FIRST") || atoi(getenv("ARC_JSON_FIRST")) != 0;
+            auto allowed = [&](int tok) {
               if (tok_.is_special(tok)) return false;  // (control tokens are never part of the JSON text)
               const std::string& pc = tok_.piece(tok);
-              if (free_now && (size_t)tok < plain_tok_.size()) {
-                int8_t& pl = plain_tok_[(size_t)tok];
-                if (pl < 0) pl = jcon::Checker::plain_piece(pc) ? 1 : 0;
-                if (pl == 1) {
+              if (room_now && (size_t)tok < plain_tok_.size()) {
+                int16_t& pl = plain_tok_[(size_t)tok];  // (-1 not counted yet, 0 not plain, else its code points)
+                if (pl < 0) pl = jcon::Checker::plain_piece(pc) ? (int16_t)std::min<int64_t>(jcon::count_cps(pc), 32767) : 0;
+                if (pl > 0 && pl <= room) {
                   if (first < 0) first = tok;  // (first_ok stays true)
                   return true;
                 }
+              }
+              if (free_now && (size_t)tok < plain_tok_.size()) {
                 // (a plain start, then a quote / backslash / control byte: the rest's verdict, parsed once a step)
                 const size_t k = jcon::Checker::plain_prefix(pc);
                 if (k > 0) {
@@ -936,7 +954,9 @@
               ok = ok && fits(pc.data(), pc.size());
               if (first < 0) { first = tok; first_ok = ok; }
               return ok;
-            });
+            };
+            t = first_on ? sampler.sample_first(full_logits("constrained output"), gen, allowed)
+                         : sampler.sample_allowed(full_logits("constrained output"), gen, allowed);
             if (dbg_json && first >= 0 && !first_ok)
               LOG_DBG("json: ...%s | [%s] refused, [%s] taken\n", ans.substr(ans.size() > 40 ? ans.size() - 40 : 0).c_str(),
                       tok_.piece(first).c_str(), t >= 0 ? tok_.piece(t).c_str() : "-");
