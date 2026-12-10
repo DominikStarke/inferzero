@@ -952,6 +952,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       if (hc_rows_n_[4] && !opt.dry)
         LOG_INF("inferzero: %d HC mixer matrices requantized to Q8_0 (the Arc 140T / 130T refuses f32 mixer rows: "
                 "they lost the GPU in hc_gemm_f32, #127)\n", hc_rows_n_[4]);
+      if (ple_file_n_ && !opt.dry)
+        LOG_INF("inferzero: %d PLE matrices as the file's own weights, not precise mode's f32 rows (the Arc 140T / "
+                "130T: f32 rows lost the GPU in hc_gemm_f32, #127)\n", ple_file_n_);
       tp_loaded();  // (a split model: the host copies of its cut tensors freed)
       if (host_bytes_ && !opt.dry)
         zlog::eprintf("inferzero: %.2f GiB of the weights in host memory (outside the GPU share); prompt chunks of %d, "

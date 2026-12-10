@@ -7,6 +7,10 @@
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once
   the driver reported the spill, so speed and results don't change: each form is now built once instead of twice,
   and the scan comes out clean.
+- **Arc 140T / 130T: Flash Next's precise mode avoids the same hang form in its PLE block (#127).** Its PLE matrices
+  loaded as f32 rows unless the file stored them as BF16, and the prompt then ran them in the `hc_gemm_f32` form that
+  hangs this GPU. There they now load as in fast mode, and the load's log says so. Untested on a 140T.
+
 - **Arc 140T / 130T: Qwen4 with `--mtp` no longer hangs the GPU in `hc_gemm_f32` (#127).** In Qwen4's UD files the
   MTP block's mixer matrices are Q5_K, which loaded as f32 rows, the form that hung this GPU before. On these
   GPUs they now load as Q8_0, and the load's log says how many. Generated text is the same; only the drafts' own
