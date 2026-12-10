@@ -754,11 +754,10 @@
   // masks is the next step.
   // (Flash Next's default since 2026-11-22, the user's choice once its PLE block and Q4_K prompt rows were made exact:
   //  KL on 480 tokens of markdown 0.0415 (the fast mode) -> 0.0033, prose 0.0109 -> 0.0073, at about 60 % of the fast
-  //  mode's prompt speed. ARC_FN_PRECISE=0 / serverz --fast: the fast mode; a model with AR4_128 experts keeps it on
-  //  for its own engine, fn_precise_hold_)
+  //  mode's prompt speed. ARC_FN_PRECISE=0 / serverz --fast: the fast mode)
   bool fn_precise() const {
     static const bool env = !getenv("ARC_FN_PRECISE") || atoi(getenv("ARC_FN_PRECISE")) != 0;
-    return (opt.fn_precise >= 0 ? opt.fn_precise != 0 : env) || fn_precise_hold_.on;  // (EngineOptions::fn_precise: a variant's)
+    return (opt.fn_precise >= 0 ? opt.fn_precise != 0 : env);  // (EngineOptions::fn_precise: a variant's)
   }
   // (each of precise mode's parts alone, for measuring which one carries the default mode's error (the plan's F1,
   //  2026-11-18). The HC mixers' rows as the file has them (BF16) are the default since 2026-11-19 (the user's

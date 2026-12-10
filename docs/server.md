@@ -238,8 +238,7 @@
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. The precise mode is
   the default since 2026-11-22 (KL under 0.015); `--fast` (or `ARC_FN_PRECISE=0`) is the opt-in fast mode, prompts
   ~1.7x as fast and less exact on markdown and code (KL up to ~0.05). Its MTP head comes as a file of its own
-  (`--mtp-model`, above). With Intel's AutoRound INT4 experts (`setup -Models flash-ar4`,
-  [install.md](install.md#flash-next-with-intels-autoround-int4-experts-flash-ar4)) it runs in precise mode by itself. Its speed and KL: the tables above and "Supported models"; running it:
+  (`--mtp-model`, above). Its speed and KL: the tables above and "Supported models"; running it:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server); where its time goes and what was tried: QUEUE F21.13 /
   F21.15.
 

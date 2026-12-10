@@ -177,7 +177,7 @@ Every type the engine reads today (`src/quants.h`, `is_w8_type`), on every matri
 - **i-quants:** IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL;
 - **block types:** Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_0;
 - **4-bit floats:** MXFP4, NVFP4;
-- **packed formats:** AutoRound's AR4_128, the GSQ 2-bit experts;
+- **packed formats:** the GSQ 2-bit experts;
 - **plain floats:** BF16, F16 and F32 matrices, which go through Q8_0 or stay f32 where the engine keeps them.
 
 Through the engine's matrix calls, these come for free: a model that calls `matmul` / `matmul1` gets every type and

@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Removed: AutoRound support (`setup -Models flash-ar4`).** Flash Next with Intel's AutoRound INT4 experts, imported
+  into a package, is gone: less code to keep (the importers, the AR4_128 expert type and its kernels, the setup and
+  launcher entries). Use a GGUF of Flash Next instead (`setup -Models flash`). A package imported before is listed as
+  unsupported and refused when loaded, with one message that says so and that its folder
+  (`%USERPROFILE%\.inferzero\zero\models\Qwen3.8-Flash-Next-AutoRound-INT4`) can be deleted; `setup -Models flash-ar4`
+  says the same. Every other model runs as before.
+
 - **The server: `--copy-draft` works without `--mtp` (#127).** Started with `--copy-draft` alone, the server crashed
   at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
   loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts
