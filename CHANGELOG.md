@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Alchemist on older drivers: the prompt's expert kernel `moe_rg` no longer spills where the driver's compiler
+  spilled it (#125).** zchef2k's A770 on Linux (compute runtime 26.05) printed `moe_rg` spilling at 256 registers,
+  896 bytes a thread for Q4_K experts and 288 for Q5_K. When a driver says so, the engine now builds that kernel again
+  with its tile in two halves (the form `ARC_MOE_RG_TH=8` asks for), half the sums live, and uses it if it spills less.
+  The results are the same bit for bit. Drivers that don't spill it (Intel's 26.40 compiler, the Windows driver) keep
+  the whole tile. Speed on the affected driver is still to measure.
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once
