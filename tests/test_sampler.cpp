@@ -367,6 +367,42 @@ int main() {
              pen ? "with penalties / bias" : "default parameters", n, wide, tails, bad, badcalls);
     expect(bad == 0 && badcalls == 0, what);
   }
+  // ---- sample_first (#145, 2026-12-10, llama.cpp's order): greedy, sample_allowed()'s token; drawn, an allowed token
+  //      always, -1 exactly where sample_allowed() finds none; everything allowed, sample()'s token for the same seed
+  //      with one predicate call (sampled; greedy is sample_allowed() itself). Its own generator: the tests after it
+  //      see the inputs they saw before
+  for (int pen = 0; pen < 2; ++pen) {
+    std::mt19937_64 g1(20261210 + pen);
+    int n = 0, greedy_bad = 0, not_allowed = 0, none_bad = 0, all_bad = 0, calls_bad = 0;
+    for (int c = 0; c < 800; ++c) {
+      const int V = c % 7 == 0 ? 1 + (int)(g1() % 600) : 64 + (int)(g1() % 20000);
+      const auto l = rand_logits(g1, V, c % 3);
+      SamplingParams p = rand_params(g1, V, pen == 1);
+      const int dens[] = {1000, 500, 50, 5, 1, 0};
+      const int den = dens[g1() % 6];
+      const uint64_t salt = g1();
+      auto allowed = [&](int t) { return (std::mt19937_64(salt ^ (uint64_t)t)() % 1000) < (uint64_t)den; };
+      std::vector<int> rec = rand_recent(g1, V);
+      Sampler a(p), b(p), s(p), f(p);
+      for (int d = 0; d < 3; ++d, ++n) {
+        const int x = a.sample_first(l, rec, allowed), y = b.sample_allowed(l, rec, allowed);
+        if (p.temperature <= 0.0f) greedy_bad += x != y;
+        not_allowed += x >= 0 && !allowed(x);
+        none_bad += (x < 0) != (y < 0);
+        int calls = 0;
+        const int u = s.sample(l, rec), v = f.sample_first(l, rec, [&](int) { ++calls; return true; });
+        bool ban = false;
+        for (const auto& [bt, bv] : p.logit_bias) ban = ban || (bt == u && bv <= -100.0f);
+        if (!ban && p.temperature > 0.0f) all_bad += u != v, calls_bad += calls != 1;
+        if (x >= 0) rec.push_back(x);
+      }
+    }
+    char what[260];
+    snprintf(what, sizeof what, "sample_first(): %s: greedy as sample_allowed, allowed tokens only, sample()'s draw when "
+             "all are allowed (%d draws; %d / %d / %d / %d / %d wrong)", pen ? "with penalties / bias" : "default parameters",
+             n, greedy_bad, not_allowed, none_bad, all_bad, calls_bad);
+    expect(greedy_bad == 0 && not_allowed == 0 && none_bad == 0 && all_bad == 0 && calls_bad == 0, what);
+  }
   // ---- sample_sparse() (docs/design-step-waits.md step 5): from a row compacted as the GPU does (every token with
   //      raw >= max - delta, the touched tokens' raw logits), the same tokens and random draws as sample() on the
   //      full row, or false and nothing drawn (the caller then samples the full row). Ties (mode 1), a caller's

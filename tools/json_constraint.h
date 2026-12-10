@@ -315,13 +315,23 @@ class Checker {
   // unfinished at its end. Then every text of plain_piece() bytes appended keeps check() PARTIAL: the string goes on,
   // and the values around it (an object's member, an array's item, an anyOf's branch) return its PARTIAL as theirs.
   // The sampler's candidates of such a step then need no parse each (top_k 0 tested most of the vocabulary).
-  bool free_string_after(const std::string& s) const {
+  bool free_string_after(const std::string& s) const { return free_room_after(s) == kNoBound; }
+  // The code points a text of plain_piece() bytes may add at the end of `s` and keep check() PARTIAL, or -1 (#145,
+  // 2026-12-10). kNoBound: free_string_after(). A string limited only by minLength / maxLength (no pattern / format,
+  // under no allOf), ending as free_string_after() asks, takes maxLength's rest: a plain text of that many code points
+  // or fewer only lengthens it (minLength is checked at its closing quote, maxLength is not passed). Where several
+  // branches end in such strings (an anyOf), the largest room: one branch that goes on keeps the text PARTIAL.
+  // Only whole plain pieces: what follows a quote depends on the length, so a piece's rest after a plain start is
+  // parsed as before when the string is bounded
+  static constexpr int64_t kNoBound = (int64_t)1 << 62;
+  int64_t free_room_after(const std::string& s) const {
     watch_ = true;
     free_end_ = false;
+    free_room_ = -1;
     and_depth_ = 0;
     const Res r = check(s);
     watch_ = false;
-    return r == PARTIAL && free_end_;
+    return r == PARTIAL && free_end_ ? free_room_ : -1;
   }
   // a token's text that free_string_after() covers: printable ASCII (0x20..0x7F) but " and \, and whole valid UTF-8
   // characters
@@ -360,6 +370,7 @@ class Checker {
   Json root_;
   bool object_only_;
   mutable bool watch_ = false, free_end_ = false;  // (free_string_after)
+  mutable int64_t free_room_ = -1;                 // (free_room_after)
   mutable int and_depth_ = 0;                      // (allOf components being checked)
   struct MemoKey {
     const Json* sc;
@@ -430,7 +441,7 @@ class Checker {
       if (!watch_ || and_depth_) return string(s, i, nullptr);
       std::string pend;  // (free_string_after: is this string where the text ends, at a whole character?)
       const Res res = string(s, i, nullptr, &pend);
-      if (res == PARTIAL && pend.empty() && unfinished_utf8(s) == 0) free_end_ = true;
+      if (res == PARTIAL && pend.empty() && unfinished_utf8(s) == 0) free_end_ = true, free_room_ = kNoBound;
       return res;
     }
     std::string got, pend;
@@ -439,6 +450,12 @@ class Checker {
     if (res == FAIL) return FAIL;
     const int64_t n = count_cps(got);
     if (r.mx >= 0 && n > r.mx) return FAIL;
+    // (free_room_after: a string under minLength / maxLength alone, ending at a whole character with no escape open)
+    if (watch_ && !and_depth_ && !r.re && res == PARTIAL && pend.empty() && unfinished_utf8(s) == 0) {
+      free_end_ = true;
+      // (minLength alone: no room limit, but below kNoBound, so not free_string_after's: its closing quote is length-bound)
+      free_room_ = std::max(free_room_, r.mx >= 0 ? r.mx - n : kNoBound - 1);
+    }
     if (res == DONE) {
       if (n < r.mn) return FAIL;
       if (r.re && !r.re->accepts(run(r, got, got.size()))) return FAIL;

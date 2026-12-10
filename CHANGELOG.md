@@ -2,6 +2,18 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The server: JSON output with `top_k` 0 is fast again, also when strings have length bounds (#145).** On a B580, a
+  `json_schema` whose free-text string carried `minLength` / `maxLength` generated 1.37 tok/s at `top_k` 0 after .14's
+  bounds fix (1.98 before it; 46-49 at `top_k` 40). Two changes:
+  - the sampler now works as llama.cpp's does: it draws from the whole chain (penalties, top-k, top-p, min-p,
+    temperature) and checks only the drawn token against the schema; only when that token is refused does it draw
+    again from the tokens the schema allows. Greedy output is unchanged. With a fixed seed, sampled tokens can differ
+    from earlier releases, as they would in llama.cpp. `ARC_JSON_FIRST=0` brings back the old order;
+  - inside a string limited only by `minLength` / `maxLength`, a token of plain characters that fits the length still
+    allowed is accepted without parsing the answer again (each token's length is counted once). Strings with a
+    `pattern` or `format` are checked as before. The bounds are still enforced (`ARC_JSON_FREE=0` turns this part off).
+
+  Speed on the owner's setup is still to measure.
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once
