@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_XCPU`'s default on discrete 16-lane cards: Flash Next only** (`zero/cpu/engine_xcpu.h`
+  `xcpu_on`: `hp.hc && !hp.qwen4`; `scripts/options.tsv`):
+  - Before: on for every standard MoE model on the B-series (and a Max). After: on for Flash Next only; other models
+    off unless `ARC_XCPU=1` / `--opt xcpu`.
+  - Andr010 (#123), Qwen4 35B-A3B GSQ IQ3_S, streamed experts, tg256 (tok/s):
+
+    | Card | `ARC_XCPU` on (the old default) | off |
+    |---|---|---|
+    | B580, Linux (as `ARC_XSPLIT=0`, which also turns XCPU off) | 41.3 | 56.9 |
+    | Pro B60 24 GB, `ARC_XCACHE_GB=8`, A B B A (as `ARC_XSPLIT=0`) | 44.45 | 54.68 |
+
+    `ARC_LAUNCH_STATS` on the B580: the same launches a token (816.5 / 814) and host waits (13.8 ms), but 36 waits
+    in "XCPU: tiles read" with the GPU idle 8.86 ms a token, against 41 plain reads and 1.93 ms without.
+  - Kept for Flash Next: a Pro B60 on PCIe 3.0 x8, Flash Next IQ3_S, 22.5 -> 26.3 tok/s with it (11-20).
+  - Bit for bit wherever the default does not change (iGPUs, Alchemist, Flash Next). Elsewhere the results are those of
+    `ARC_XCPU=0`, the GPU's own experts (KL-checked when XCPU came in: it was the CPU's share that moved the logits).
+  - To confirm before merging: Andr010's A / B / C on the B60 (C: `ARC_XCPU=0` with the split kept), and a B60 Flash
+    Next A B with today's code (#121).
+
 - **2026-12-10, `ARC_XCPU` without the split (bit for bit)** (`zero/engine_moe.h` layer_moe):
   - Before: layer_moe took its split branch, where the CPU's experts are, only with `ARC_XSPLIT` on; `ARC_XSPLIT=0`
     turned `ARC_XCPU` off too (Andr010's B580 / B60 numbers for `XSPLIT=0` were both at once). After: the branch is
