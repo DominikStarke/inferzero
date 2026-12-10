@@ -18,7 +18,6 @@ struct ModelInfo {
   // vision), -vision (vision, no MTP) and -std (neither). base: the file's id; tags: "MTP + vision", ...
   bool supported = false, vision = false, mtp = false;
   bool moe = false;  // routed experts (inferzero streams them from the SSD)
-  bool precise_only = false;  // (an AutoRound package: Flash Next's precise mode on by itself, Engine::fn_precise)
   bool audio = false;  // the image projector also holds a Gemma 4 audio encoder (loaded with it: vision variants only)
   bool flashnext = false, qsa = false;  // (Qwen3.8 Flash Next; a trained QSA attention indexer: the catalog's applies words)
   std::string vopt, vval;  // (an option variant, with_variant: the catalog option and its value; empty: none)
@@ -356,9 +355,7 @@ static std::vector<ModelInfo> scan_models() {
       try {
         const GgufFile g(cands[i].path.string());
         const std::string src = g.get_str("inferzero.source", "");
-        // (an AutoRound package, tools/import_autoround_pack: other expert weights than its source, so another model;
-        //  the UD-Q4_K_XL it took the rest from stays listed)
-        if (!src.empty() && g.get_str("inferzero.autoround.model", "").empty()) packed.insert(lower(src));
+        if (!src.empty()) packed.insert(lower(src));
       } catch (const std::exception&) {
       }
     }
@@ -379,8 +376,6 @@ static std::vector<ModelInfo> scan_models() {
       {"Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf", {"qwen3.8-flash-next-gsq-rco", "flash"}},
       // (its inferzero package keeps the id and the shortcut; with both on disk the GGUF's entry comes first)
       {"Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S.gguf", {"qwen3.8-flash-next-gsq-rco", "flash"}},
-      // (Intel's AutoRound INT4 experts in a package, setup -Models flash-ar4: precise mode on by itself)
-      {"Qwen3.8-Flash-Next-AutoRound-INT4.gguf", {"qwen3.8-flash-next-autoround", "flash-ar4"}},
       {"Qwen3.5-9B-UD-Q4_K_XL.gguf", {"qwen3.5-9b", "9b"}},
       {"Qwen3.5-4B-UD-Q4_K_XL.gguf", {"qwen3.5-4b", "4b"}},
       {"gemma-4-12b-it-qat-q4_0.gguf", {"gemma4-12b", "g12"}},
@@ -412,7 +407,6 @@ static std::vector<ModelInfo> scan_models() {
       qwen4 = m.arch == "qwen4exp" && g.get_int(m.arch + ".block_count", 0) - nextn == 40 &&
               g.get_int(m.arch + ".embedding_length", 0) == 2048;
       m.moe = g.get_int(m.arch + ".expert_count", 0) > 0;
-      m.precise_only = !g.get_str("inferzero.autoround.model", "").empty();
       m.flashnext = m.arch == "qwen4exp";
       m.qsa = g.get_int(m.arch + ".attention.indexer.head_count", 0) > 0;  // (a trained attention indexer: the QSA 27B, Flash Next)
     } catch (const std::exception& e) {
@@ -422,6 +416,20 @@ static std::vector<ModelInfo> scan_models() {
       if (std::string(e.what()).find("arcinferzero") != std::string::npos) {
         m.note = "made before 2026-11-10 (its keys are arcinferzero.*): a package: delete its folder, then load the original "
                  "GGUF or pack it again (the launcher: More > Pack; or zero-server pack -Model <it>); a GSQ conversion: convert it again (setup -Models 35b-gsq)";
+        std::lock_guard<std::mutex> lk(told_mu);
+        if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
+      } else if (std::string(e.what()).rfind("AutoRound packages are no longer supported", 0) == 0) {
+        // (an AutoRound package, setup -Models flash-ar4 until 2026-12-10: listed as unsupported, the way out said once)
+        m.note = "AutoRound packages are no longer supported (removed 2026-12-10): use a GGUF of the model (setup -Models flash, "
+                 "shortcut flash); this folder can be deleted";
+        std::lock_guard<std::mutex> lk(told_mu);
+        if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
+      }
+      // (part 1 of a split model renamed, or a part missing: GgufFile::open_parts names the parts; issue #121)
+      if (std::string(e.what()).find(" of a model split into ") != std::string::npos ||
+          std::string(e.what()).rfind("gguf: part ", 0) == 0) {
+        m.note = "a split model whose parts cannot all be found: keep the parts' names as downloaded "
+                 "(-00001-of-0000N ... -0000N-of-0000N), in one folder";
         std::lock_guard<std::mutex> lk(told_mu);
         if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
       }
@@ -681,14 +689,13 @@ static std::string ctx_cache_file() {
   return app_dir() + ARC_DATA "ctx-auto.txt";
 }
 // (Flash Next's precise mode, whose f16 K/V rows take about twice the bytes of int8 ones: its default since 2026-11-22
-//  (ARC_FN_PRECISE=0 / --fast: the fast mode), and always for an AutoRound package; in the context key, so a size
+//  (ARC_FN_PRECISE=0 / --fast: the fast mode); in the context key, so a size
 //  worked out in one mode is not reused in the other. Audit 2026-11-14. Only Flash Next files: the mode is theirs, and
 //  the other models' keys stay as they were now that it is on by default)
 static bool precise_model(const std::string& model, int opt_precise = -1) {  // (opt_precise: EngineOptions::fn_precise)
   static const bool env = !getenv("ARC_FN_PRECISE") || atoi(getenv("ARC_FN_PRECISE")) != 0;
   try {
     const GgufFile g(model);
-    if (!g.get_str("inferzero.autoround.model", "").empty()) return true;
     if (g.get_str("general.architecture", "") != "qwen4exp") return false;
   } catch (const std::exception&) {
     return false;
@@ -1264,7 +1271,7 @@ static AutoCtx list_ctx(const std::string& path, const EngineOptions& eo, size_t
 // entries of its variant column, for each option whose applies column names model words, one of them this entry's
 // (dense / moe / qsa / flashnext / mtp; its PC words are the launchers' to check, they know the PC). Not the one whose
 // value is the model's own default (the QSA 27B attends fully unless ARC_QSA=1, Flash Next sparsely unless ARC_QSA=0:
-// -sparse for the one, -full for the other), nor precise mode for an AutoRound package (precise already). A variant
+// -sparse for the one, -full for the other). A variant
 // is loaded by its alias, the entry's with the suffix (qwen3.8-27b-mtp-fastdraft): apply_variant sets its option
 struct ModelVariant {
   std::string suffix, option, value;
@@ -1312,7 +1319,6 @@ static std::vector<ModelVariant> variants_of(const ModelInfo& m, const srvstart:
       if (c == std::string::npos || c == 0) continue;
       ModelVariant v{e.substr(0, c), r.at("id"), e.substr(c + 1)};
       if (v.option == "qsa" && v.value == (m.flashnext ? "1" : "0")) continue;  // (the model's own attention)
-      if (v.option == "fn_precise" && m.precise_only) continue;
       out.push_back(v);
     }
   }
@@ -1362,7 +1368,6 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
     j.set("vision", m.vision);
     j.set("mtp", m.mtp);
     j.set("moe", m.moe);
-    j.set("precise_only", m.precise_only);
     j.set("alias", m.alias);
     j.set("short", m.shortcut);
     j.set("base", m.base);

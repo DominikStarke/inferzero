@@ -78,7 +78,9 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                    gr_dn_e = getenv("ARC_MOE_GR_DN") ? std::clamp(atoi(getenv("ARC_MOE_GR_DN")), 1, 8) : 0;
   // (2..8 rows: 4 rows per sub-group too, Flash Next 2 slots down 27.5 -> 20.7 ms per step; ARC_MOE_GR_DN_S=n)
   static const int gr_dn_s = getenv("ARC_MOE_GR_DN_S") ? std::clamp(atoi(getenv("ARC_MOE_GR_DN_S")), 1, 8) : 4;
-  x.gu_rows = gr_gu_e ? gr_gu_e : gd.moe_gr_gu;
+  // (the HC models' one token in two passes, the precise mode: the kind's own rows, GpuDefaults::moe_hc_gr_gu_2p)
+  const bool hc1 = hp.hc && tm == 1;
+  x.gu_rows = gr_gu_e ? gr_gu_e : hc1 && q2_ && gd.moe_hc_gr_gu_2p ? gd.moe_hc_gr_gu_2p : gd.moe_gr_gu;
   const int gr_dn = gr_dn_e ? gr_dn_e : gd.moe_gr_dn;
   x.dn_rows = T == 1 ? gr_dn : T <= 8 ? gr_dn_s : 1;
   // (one token: R groups of those rows a sub-group in turn, so a work-group stages its decode tables once for R times
@@ -86,9 +88,13 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  / 200 us, down (4 rows) R 1 / 2 / 4 97 / 93 / 91 us. ARC_MOE_RL_GU / ARC_MOE_RL_DN = 1..8)
   static const int rl_gu_e = getenv("ARC_MOE_RL_GU") ? std::clamp(atoi(getenv("ARC_MOE_RL_GU")), 1, 8) : 0,
                    rl_dn_e = getenv("ARC_MOE_RL_DN") ? std::clamp(atoi(getenv("ARC_MOE_RL_DN")), 1, 8) : 0;
-  x.gu_rl = tm == 1 ? (rl_gu_e ? rl_gu_e : gd.moe_rl_gu) : 1;
+  // (the HC models' own where the kind sets them: GpuDefaults::moe_hc_rl_gu_1p (one pass, the fast mode) and
+  //  moe_hc_rl_dn)
+  const int rl_gu_d = hc1 && !q2_ && gd.moe_hc_rl_gu_1p ? gd.moe_hc_rl_gu_1p : gd.moe_rl_gu;
+  const int rl_dn_d = hc1 && gd.moe_hc_rl_dn ? gd.moe_hc_rl_dn : gd.moe_rl_dn;
+  x.gu_rl = tm == 1 ? (rl_gu_e ? rl_gu_e : rl_gu_d) : 1;
   // (not NVFP4's down rows: Inkling's form (-DFV) spilled 32 bytes a thread on Meteor Lake with R 4, ocloc 26.40)
-  x.dn_rl = tm == 1 && L.ex_type[2] != GGML_NVFP4 ? (rl_dn_e ? rl_dn_e : gd.moe_rl_dn) : 1;
+  x.dn_rl = tm == 1 && L.ex_type[2] != GGML_NVFP4 ? (rl_dn_e ? rl_dn_e : rl_dn_d) : 1;
   // standard experts, chunks of >= gemm_min tokens: decode + int8 GEMM (moe_gemm). Decoding all experts costs ~1 s
   // per chunk, so shorter chunks keep the per-tile kernels (Qwen3.6 35B: 1024 tokens 499 vs 490 tok/s, 2048 tokens
   // 476 -> 642 tok/s; 512: 450 vs 310)

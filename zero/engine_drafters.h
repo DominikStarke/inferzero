@@ -904,6 +904,10 @@
         return cd;
       }
     }
+    // No drafter loaded (--copy-draft without --mtp: copy drafting alone; it fell through to the MTP block's null buffers,
+    // a crash at the first request, issue #127, 2026-12-10): no drafts, the caller decodes the token alone. Not on a
+    // split: GPUs 1.. have no MTP layer (has_mtp false) and must reach mtp_draft_split with GPU 0 (its collectives)
+    if (!has_mtp && !tp_on()) return {};
     dfl_used_ = dfl_ && (!mtp_block_ || dfl_pick());
     if (dfl_used_) {
       if (mtp_block_) mtp_sync_rows(tok);

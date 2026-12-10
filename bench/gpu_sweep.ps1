@@ -4,7 +4,7 @@
 #   .\bench\gpu_sweep.ps1 -Model <Qwen3.8 27B or another dense gguf> [-MoeModel <35B-A3B or Flash Next gguf>]
 #        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
 #        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll] [-AttnKit]
-#        [-Grf [-GrfModels a.gguf,b.gguf]]
+#        [-Grf [-GrfModels a.gguf,b.gguf]] [-WaitS 600]
 # -Grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (-Model, -MoeModel,
 #   -GrfModels; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at ARC_GRF=all=128
 #   and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (-Quick: not run) and generation
@@ -69,6 +69,9 @@
 # xw_peak --all options for X (bin\xw_peak --help: --family slm, --tm 32, --limit 40 for a quick look, --top 20).
 # An interrupted sweep goes on where it stopped when run again with the same model, device and build: each finished
 # run is saved in %USERPROFILE%\.inferzero\gpu-sweep (removed when the sweep ends). -Fresh: start again.
+# -WaitS S: a GPU wait (ARC_GPU_WAIT_S) longer than S seconds, plus the run's prompt at 20 tok/s, ends that runz run
+# as a hang, with the marker naming its last kernel (default 600; 0: no limit; an ARC_GPU_WAIT_S set before is kept).
+# Without it a hung kernel waited 34 minutes until the GPU was lost (#125, an A770 at ARC_GRF=all=128, 2026-12-10).
 param(
   [string]$Model = "",
   [string]$MoeModel = "",
@@ -85,12 +88,25 @@ param(
   [string[]]$GrfModels = @(),
   [string]$XwArgs = "",
   [switch]$Quick,
-  [switch]$Fresh
+  [switch]$Fresh,
+  [double]$WaitS = 600
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $runz = Join-Path $root "bin\runz.exe"
 if (-not (Test-Path $runz)) { throw "bin\runz.exe not found (run from the inferzero folder)" }
+# (every runz run with a wait limit, -WaitS above, unless ARC_GPU_WAIT_S was set before: Wait-Limit, in Invoke-Runz)
+$userWait = [bool]$env:ARC_GPU_WAIT_S
+# the wait limit of a runz run with arguments $a: -WaitS plus its prompt at 20 tok/s (at least 4,096 tokens). A prompt
+# is one wait to its end (the laptop's 27B: a 16K prompt one wait of 125 s), so a fixed limit would stop a long one.
+function Wait-Limit([string[]]$a) {
+  $tk = 4096
+  for ($i = 0; $i + 1 -lt $a.Count; $i++) {
+    if ($a[$i] -eq "--bench-pp") { $tk = [Math]::Max($tk, [int]$a[$i + 1]) }
+    elseif ($a[$i] -eq "--tokens-file" -and $a[$i + 1] -match 'ids(\d+)\.txt$') { $tk = [Math]::Max($tk, [int]$Matches[1]) }
+  }
+  [string][int][Math]::Ceiling($WaitS + $tk / 20.0)
+}
 $GrfModels = @(@($GrfModels) | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $Model -and -not (($AttnKit -or $Grf) -and $MoeModel) -and -not ($Grf -and $GrfModels.Count)) { throw "-Model is needed (-AttnKit takes -Model, -MoeModel or both; -Grf those and -GrfModels)" }
 foreach ($g in $GrfModels) { if (-not (Test-Path $g)) { throw "-GrfModels: not found: $g" } }
@@ -215,6 +231,7 @@ function Invoke-Runz([string]$m, [string]$sset, [string[]]$a) {
     #  hash follows the cache's state. A Pro B50's Qwen4 (#124): 7 reruns of one setting, the first after other work
     #  hashed differently; with ARC_XCPU=0 all 7 the same. 2026-12-10)
     if ($a -contains "--dump-logits" -and $sset -notmatch '(^| )ARC_XCPU=') { Set-Item Env:ARC_XCPU "0" }
+    if (-not $userWait -and $WaitS -gt 0) { $env:ARC_GPU_WAIT_S = Wait-Limit $a }  # (the warm-up's 512 tokens fit too)
     $key = "$m|$sset|$($draft -join ' ')"
     if (-not $script:warmed.ContainsKey($key)) {
       $script:warmed[$key] = $true

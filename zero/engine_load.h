@@ -754,11 +754,10 @@
   // masks is the next step.
   // (Flash Next's default since 2026-11-22, the user's choice once its PLE block and Q4_K prompt rows were made exact:
   //  KL on 480 tokens of markdown 0.0415 (the fast mode) -> 0.0033, prose 0.0109 -> 0.0073, at about 60 % of the fast
-  //  mode's prompt speed. ARC_FN_PRECISE=0 / serverz --fast: the fast mode; a model with AR4_128 experts keeps it on
-  //  for its own engine, fn_precise_hold_)
+  //  mode's prompt speed. ARC_FN_PRECISE=0 / serverz --fast: the fast mode)
   bool fn_precise() const {
     static const bool env = !getenv("ARC_FN_PRECISE") || atoi(getenv("ARC_FN_PRECISE")) != 0;
-    return (opt.fn_precise >= 0 ? opt.fn_precise != 0 : env) || fn_precise_hold_.on;  // (EngineOptions::fn_precise: a variant's)
+    return (opt.fn_precise >= 0 ? opt.fn_precise != 0 : env);  // (EngineOptions::fn_precise: a variant's)
   }
   // (each of precise mode's parts alone, for measuring which one carries the default mode's error (the plan's F1,
   //  2026-11-18). The HC mixers' rows as the file has them (BF16) are the default since 2026-11-19 (the user's
@@ -1183,7 +1182,9 @@
               "decoding)\n");
     // (--mtp on a file without the MTP block and no drafter: said, not plain decoding in silence. Unsloth's
     //  Qwen3.6-35B-A3B-UD-Q4_K_M.gguf has none: a B390 owner saw --mtp run at plain speed with no MTP line, issue #75)
-    if (opt.mtp && opt.mtp_block && pp_last() && !has_mtp && !opt.dry && !opt.copy_draft) {
+    // (a split: the block is on GPU 0 only, so the other shards say nothing; the file decides: it says it when it has no block)
+    if (opt.mtp && opt.mtp_block && pp_last() && !has_mtp && !opt.dry && !opt.copy_draft &&
+        !(opt.tp_size > 1 && f_.find(mp + "nextn.eh_proj.weight"))) {
       static std::once_flag said;
       std::call_once(said, [] {
         LOG_WRN("--mtp: this model file has no MTP block (no blk.N.nextn tensors) and no drafter: plain decoding. A "

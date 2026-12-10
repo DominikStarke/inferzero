@@ -1,7 +1,76 @@
 # Changelog
 
-## 2026-12-07 (unreleased)
+## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
+- **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
+  than plain decoding: on an Arc 140T, Flash Next `--fast` on Chinese prompts with thinking ran 15.2-16.8 tok/s with
+  `--mtp` against 17.3-17.7 without. The server now times, per slot, its drafted steps against a few plain ones and
+  decodes without drafts while drafting costs more than plain decoding plus 5 %, trying again after 256 steps (each
+  try that loses again waits twice as long, up to 4,096). Where drafting wins, nothing changes. Answers are the same
+  either way: drafts are verified as before. On the laptop, Qwen3.6 35B-A3B at temperature 1.3 (most drafts refused):
+  10.0-11.6 tok/s drafting at every step, 14.8-15.0 plain, 13.5-14.2 now; greedy, where drafting wins, within 1 % of
+  before on the 35B-A3B (25.8 / 32.9 tok/s) and the 27B (9.3 / 13.7). `ARC_MTP_AUTO=0`: drafting at every step, as
+  before.
+
+- **B-series cards: Qwen4 and Flash Next generate a little faster (#121).** One token's experts now group their
+  rows as three B60 owners measured fastest: in the precise mode 4 gate / up rows a sub-group and the down rows in
+  groups of 4; in the fast mode gate / up and down rows in groups of 4. On a B60, Qwen4 UD-IQ4_XS precise, generation
+  +1.6 % (A B B A). The output is bit for bit the same. The other B-series cards (B580, B570, Pro B50, B65, B70) get
+  the same forms, not measured there yet; other models and GPUs are unchanged. `ARC_MOE_GR_GU`, `ARC_MOE_RL_GU` and
+  `ARC_MOE_RL_DN` still set them.
+
+- **Removed: AutoRound support (`setup -Models flash-ar4`).** Flash Next with Intel's AutoRound INT4 experts, imported
+  into a package, is gone: less code to keep (the importers, the AR4_128 expert type and its kernels, the setup and
+  launcher entries). Use a GGUF of Flash Next instead (`setup -Models flash`). A package imported before is listed as
+  unsupported and refused when loaded, with one message that says so and that its folder
+  (`%USERPROFILE%\.inferzero\zero\models\Qwen3.8-Flash-Next-AutoRound-INT4`) can be deleted; `setup -Models flash-ar4`
+  says the same. Every other model runs as before.
+
+- **A split model whose first part was renamed no longer loads without its other parts (#121).** Renamed so it no
+  longer ended in `-00001-of-0000N`, the first file of a split GGUF loaded alone: Qwen4's GSQ file lost its n-gram table
+  in part 2, and nothing said so. Loading now stops with a message that names the parts and asks to keep their names
+  as downloaded, in one folder; a missing or unreadable later part is named the same way. The server's model list
+  shows such a file as unsupported with that note. A later part opened on its own and packages load as before.
+
+- **`bench/gpu_sweep`: a hung kernel stops its run (#125).** The sweep ran runz with no limit on a GPU wait, so on an
+  A770 a kernel that hung at `ARC_GRF=all=128` waited 34 minutes until the GPU was lost. Every runz run of the sweep
+  now ends as a hang when one wait lasts longer than 600 s plus its prompt at 20 tok/s (805 s for the short runs,
+  where most hangs show; a whole prompt is one wait, 125 s for 16K tokens on the laptop), with the hang marker naming
+  the last kernel queued (`-WaitS S` / `--wait-s S` to change the 600, 0 for no limit; an `ARC_GPU_WAIT_S` set before
+  is kept). docs/gpu-failsafe.md now says
+  that the named kernel is the last one queued, which may not be the one that hung, and that `ARC_ZE_SYNC_EACH=1`
+  names the exact one.
+
+- **The server: `--copy-draft` works without `--mtp` (#127).** Started with `--copy-draft` alone, the server crashed
+  at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
+  loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts
+  what followed them there; elsewhere the token decodes alone, as without drafting. This is useful on cards where MTP
+  drafting is slower than plain decoding. With `--mtp` nothing changes. The launcher offers Copy drafting with
+  Drafting off too, and the start-up warm-up builds its verification kernels, so the first answer doesn't pay for
+  them (the laptop's Qwen3.5 4B, no kernel cache: 4.5 tok/s before, 18.5 after). On the laptop, a code edit with copy
+  drafting alone: the 4B 19.1 tok/s; Qwen4 35B-A3B 17.7 precise, 21.0 fast.
+
+- **The web UI: files keep names in any script (#158).** A document the model wrote with a Chinese title downloaded as
+  `AI____...-v1.0.docx`: each byte outside ASCII became `_` when the file was saved. Saved files (documents the model
+  writes, uploads, screenshots) now keep their names' characters in any script on disk, and a download sends the name
+  as UTF-8 (`filename*`) with an ASCII fallback for older clients. Characters that are unsafe in a file name (Windows'
+  reserved ones, control characters, invisible and right-to-left marks) and broken UTF-8 still become `_`; a name
+  stays within 80 bytes, cut between characters.
+
+- **The server: the first long prompt and the first requests at once no longer build kernels (#151).** The start-up
+  warm-up now also runs a batched step over 2 or more slots (with `--slots` above 1) and a mid-size prompt chunk. After an
+  update, models with trained sparse attention (Qwen4, Flash Next) also warm their steps past 2,048 tokens of context.
+  On a 2 x A770 the first 2-stream step ran at 43.4 tok/s against ~70 once its kernel was built. On the laptop, Qwen4
+  35B now builds no kernel after the server is ready (before: 11 in a first long prompt, 3 in the first two requests
+  at once). The first start after an update takes about 4 s longer there; the answers stay the same.
+
+- **Alchemist (Arc A770): Qwen4's precise prompts ~19 % faster, generation ~3 % faster.** Two settings other Intel
+  GPUs already use by default now apply to Alchemist too: the HC mixers run as int8 products (`ARC_HC_W8`) and precise
+  mode's long chunks' gate / up go through decode + GEMM (`ARC_MOE_Q2_GEMM`). An owner's A770 with Qwen4 35B-A3B
+  UD-IQ4_XS: a 4K prompt 809.8 -> 959.1 tok/s (+18.7 %). The one-token expert tile also takes 128 registers where it
+  fits (`ARC_MOE_Q2F_GRF=fit`): generation 34.6 -> 36.7 tok/s. The answers are checked as on the other kinds (the
+  register change bit for bit, the int8 mixers KL-checked against f32). `ARC_HC_W8=0`, `ARC_MOE_Q2_GEMM=0` and
+  `ARC_MOE_Q2F_GRF=256` turn them back.
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off
@@ -22,6 +91,13 @@
     `pattern` or `format` are checked as before. The bounds are still enforced (`ARC_JSON_FREE=0` turns this part off).
 
   On the laptop (Qwen4 35B-A3B), `top_k` 0 with a bounded string went from 1.8 to 15.5 tok/s, and without bounds from 8.6 to 15.5; `top_k` 40 is unchanged. The B580 is still to measure.
+- **Alchemist on older drivers: the prompt's expert kernel `moe_rg` no longer spills where the driver's compiler
+  spilled it (#125).** zchef2k's A770 on Linux (compute runtime 26.05) printed `moe_rg` spilling at 256 registers,
+  896 bytes a thread for Q4_K experts and 288 for Q5_K. When a driver says so, the engine now builds that kernel again
+  with its tile in two halves (the form `ARC_MOE_RG_TH=8` asks for), half the sums live, and uses it if it spills less.
+  The results are the same bit for bit. Drivers that don't spill it (Intel's 26.40 compiler, the Windows driver) keep
+  the whole tile. On zchef2k's A770 (Qwen4 35B-A3B Q4_K_M, 4K prompt, measured A B B A) the prompt went from 703.7 to
+  721.7 tok/s (+2.6 %), with the narrower form logged for both spilling forms (#151).
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once

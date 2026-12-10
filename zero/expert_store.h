@@ -14,7 +14,6 @@
 #include <thread>
 #include "../src/app_dir.h"
 #include "../src/gguf.h"
-#include "../src/autoround_revision.h"
 #include "../src/load_progress.h"
 #include "../src/quants.h"
 #include "io_beat.h"
@@ -216,7 +215,7 @@ struct ExpertStore {
     uint64_t off = 0;       // file offset of the layer's expert 0
     bool operator==(const LayerInfo& other) const {
       // (field by field: the 4 padding bytes after type[] are no field and GCC leaves them unset, so a memcmp of the
-      //  entry refused a matching AutoRound package, or wrote a model's expert file again; pull request #24)
+      //  entry refused a matching package, or wrote a model's expert file again; pull request #24)
       for (int i = 0; i < 3; ++i)
         if (type[i] != other.type[i] || part[i] != other.part[i]) return false;
       return rec == other.rec && off == other.off;
@@ -446,7 +445,7 @@ struct ExpertStore {
       }
       path = fixed_path;
     }
-    if (!valid(fp, package, package ? &f : nullptr)) {
+    if (!valid(fp, package)) {
       if (package)
         throw std::runtime_error("the package's expert file is missing or does not match: " + path +
                                  " (make the package again from the original GGUF: serverz --pack <gguf>)");
@@ -764,7 +763,7 @@ struct ExpertStore {
     uint32_t magic, version;
     uint64_t fingerprint, layers, experts, bytes;
   };
-  bool valid(uint64_t fp, bool any_fp = false, const GgufFile* package = nullptr) {
+  bool valid(uint64_t fp, bool any_fp = false) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec) || std::filesystem::file_size(path, ec) != file_bytes) return false;
     FILE* f = fopen(path.c_str(), "rb");
@@ -780,7 +779,6 @@ struct ExpertStore {
       same = fread(&li, sizeof li, 1, f) == 1 && li == layers[l];
     }
     fclose(f);
-    if (ok && package) check_autoround_expert_revision(*package, h.fingerprint);
     return same;
   }
   // ---- S12 (2026-11-21): a checksum of each layer's bytes, in the header after the layer table (the room the layout

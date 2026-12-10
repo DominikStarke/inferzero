@@ -140,7 +140,10 @@ lines, 50 kernel and GPU pairs. What it shows:
   terms or order, each checked with ocloc 26.40 and on the laptop. The first: `gemm` QTYPE 101 without `-DACT32` on
   DP4a, `-DTP=8` (8 tokens a step instead of 16), 15 scratch messages -> 0 on mtl-h / arl-h / dg2-g10 (a 140T's
   26.44: 288 bytes a thread). On the laptop, whose driver spills neither, TP 8 was faster too (the 27B `--act256`
-  pp4096 111.5 -> 127-138 tok/s). `ARC_SPILL_REBUILD=0` turns both off; `=2` is a test that takes every kernel as spilling and runs
+  pp4096 111.5 -> 127-138 tok/s). The second (2026-12-10): `moe_rg`'s DP4a form, its 16-slot tile in two halves
+  (`-DRG_TH=8`, the form `ARC_MOE_RG_TH=8` asks for), for zchef2k's A770 on Linux, whose compiler (IGC 2.28.4) spilled
+  the whole tile at 256 registers (Q4_K 896 bytes a thread, Q5_K 288; ocloc 26.40 dg2-g10: neither form spills).
+  `ARC_SPILL_REBUILD=0` turns both off; `=2` is a test that takes every kernel as spilling and runs
   both steps where they build (the logits must equal `=0`'s).
 
 ## The spill scan

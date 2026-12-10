@@ -213,6 +213,13 @@
   base model's `.gguf` (since 2026-11-21). The block is taken only when it matches the model, and otherwise refused
   with a message.
   After a model switch, a head that does not belong to the loaded model is skipped with a line in the log.
+  Drafting only while it is faster (since 2026-12-10): per slot, the server times its drafted steps and, now and
+  then, a few plain ones, as milliseconds per token produced. When drafting costs more than plain decoding plus
+  5 %, over at least 24 drafted steps, that slot decodes without drafts for 256 steps, then tries drafting again;
+  each try that loses again doubles the wait (up to 4,096 steps). A new conversation in the slot drafts again. The
+  log says when drafting goes off or on again, and each request's line how many steps ran without drafts. Which
+  steps draft is all that changes: drafts are verified as before, so the answers are the same. `ARC_MTP_AUTO=0`
+  drafts at every step, as before.
 - `--dflash DIR` (inferzero: `serverz`, `runz`): speculative decoding with a DFlash2 block drafter, `DIR` being
   the folder with its `config.json` and `model.safetensors` (the snapshot folder of `hf download
   z-lab/Qwen3.8-27B-DFlash2` for the 27B, `hf download incoai/Qwen3.6-35B-A3B-DFlash2` for the 35B). It drafts a
@@ -238,8 +245,7 @@
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. The precise mode is
   the default since 2026-11-22 (KL under 0.015); `--fast` (or `ARC_FN_PRECISE=0`) is the opt-in fast mode, prompts
   ~1.7x as fast and less exact on markdown and code (KL up to ~0.05). Its MTP head comes as a file of its own
-  (`--mtp-model`, above). With Intel's AutoRound INT4 experts (`setup -Models flash-ar4`,
-  [install.md](install.md#flash-next-with-intels-autoround-int4-experts-flash-ar4)) it runs in precise mode by itself. Its speed and KL: the tables above and "Supported models"; running it:
+  (`--mtp-model`, above). Its speed and KL: the tables above and "Supported models"; running it:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server); where its time goes and what was tried: QUEUE F21.13 /
   F21.15.
 

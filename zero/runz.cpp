@@ -788,6 +788,49 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
   const uint64_t b0 = read_bytes();
   const auto [w0, n0] = syncs();
   const auto t1 = std::chrono::steady_clock::now();
+  if (eo.mtp && tp.mtp_drafting() && bench_pp <= 0) {
+    // speculative decoding with GPU 0's MTP block, as the one-GPU loop (run_main): drafts verified by one pass of every
+    // shard, greedy acceptance on the host, the dump's rows the same as the plain loop's
+    const size_t V = (size_t)tp.vocab();
+    auto argmax_row = [&](const std::vector<float>& l, int r) {
+      return (int)(std::max_element(l.begin() + r * V, l.begin() + (r + 1) * V) - (l.begin() + r * V));
+    };
+    std::vector<int> hist(prompt.begin(), prompt.end());
+    int steps = 0, accepted = 0, drafted = 0;
+    double draft_ms = 0, done_ms = 0;
+    while ((int)gen.size() < n_gen) {
+      gen.push_back(tok);
+      if (tok == vocab.eos || (int)gen.size() >= n_gen) break;
+      hist.resize(prompt.size());
+      hist.insert(hist.end(), gen.begin(), gen.end() - 1);
+      std::vector<int> drafts;
+      bool copied = false;
+      const auto c0 = std::chrono::steady_clock::now();
+      const std::vector<float>& lv = tp.draft_verify(tok, eo.mtp_drafts, &hist, drafts, copied);
+      draft_ms += ms_since(c0);
+      int acc = 0, next = argmax_row(lv, 0);
+      if (dl) fwrite(lv.data(), sizeof(float), V, dl);
+      bool stop = false;
+      while (acc < (int)drafts.size() && next == drafts[acc]) {
+        gen.push_back(next);
+        ++acc;
+        if (next == vocab.eos || (int)gen.size() >= n_gen) { stop = true; break; }
+        next = argmax_row(lv, acc);
+        if (dl) fwrite(lv.data() + acc * V, sizeof(float), V, dl);
+      }
+      const auto c3 = std::chrono::steady_clock::now();
+      tp.verify_done_all(acc);
+      done_ms += ms_since(c3);
+      ++steps;
+      drafted += (int)drafts.size();
+      accepted += acc;
+      if (stop) break;
+      tok = next;
+    }
+    if (steps) printf("MTP: %d drafts, %d accepted (%.1f %%), %.2f tokens per main-model pass (%d passes)\n", drafted, accepted,
+                      drafted ? 100.0 * accepted / drafted : 0.0, (double)(steps + accepted) / steps, steps);
+    if (steps) printf("MTP time: drafting and verification %.1f ms, verify_done %.1f ms\n", draft_ms, done_ms);
+  } else
   for (int i = 0; i < n_gen; ++i) {
     gen.push_back(tok);
     if (bench_pp <= 0 && tok == vocab.eos) break;
@@ -916,8 +959,9 @@ static int run_main(int argc, char** argv) {
             "  --draft auto|mtp|dflash  with --dflash: both drafters picked per step (auto), the MTP block only, or\n"
             "                        DFlash2 only (the MTP block is not loaded)\n"
             "  --mtp-min-p P         draft a second token only above this MTP probability (default 0.5)\n"
-            "  --copy-draft          with --mtp: where the last tokens appeared earlier in the context, draft what followed\n"
-            "                        them there (copy drafting; the same output, verified as any drafts)\n"
+            "  --copy-draft          where the last tokens appeared earlier in the context, draft what followed them\n"
+            "                        there (copy drafting; the same output, verified as any drafts); with --mtp the MTP\n"
+            "                        block drafts where nothing repeats\n"
             "engine:\n"
             "  --ctx N               context (default: what the prompt needs)     --chunk N   prompt tokens per step\n"
             "  --feed-step N         feed the prompt in calls of N tokens (tests resuming mid-prompt)\n"

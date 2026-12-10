@@ -80,6 +80,72 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the server drafts only while drafting is faster (#127)** (`tools/server.cpp` DraftGuard, its hooks
+  in `tools/server_chat.h`; `ARC_MTP_AUTO=0`: off):
+  - The laptop (Core Ultra 5 125H), `serverz --mtp --ctx 8192`, two answers of up to 500 tokens per server start,
+    thinking off, A B B A (each a fresh server); tok/s of the first / second answer:
+
+    | | drafting at every step (before) | plain (no `--mtp`) | the guard (after) |
+    |---|---|---|---|
+    | Qwen3.6 35B-A3B UD-IQ4_XS, temperature 1.3, `--mtp-drafts 7` (most drafts refused) | 10.0-10.2 / 11.4-11.6 | 14.8-14.9 / 14.8-15.0 | **13.5-13.8 / 14.0-14.2** |
+    | Qwen3.6 35B-A3B, greedy | 25.8 / 32.9 | 21.1 / 21.2-21.4 | **25.3-25.7 / 33.0-33.1** |
+    | Qwen3.8 27B GSQ-RCO IQ3_S, greedy | 9.2-9.3 / 13.7-13.8 | 4.6-4.8 / 4.6-4.9 | **9.2-9.6 / 13.3-13.9** |
+
+  - Where drafting loses, the guard ends 5-6 % below plain: the drafted steps before each decision and the tries
+    after 256, 512 and 1,024 steps. Where it wins, the probes' cost is within the noise (±1 %).
+  - Answers the same: in every row the reasoning and answer text were equal across the three modes (the sampled ones
+    with a fixed seed).
+  - Tried first and dropped: the average of each step's ms per token (steps whose drafts were all refused weighed as
+    much as those that commit four; the greedy 35B-A3B went off, 18-20 tok/s), a decision after 12 drafted steps at
+    a 3 % margin (its first answer went off at 21.0-21.4), probes of 3 steps every 32 (the 27B 3-5 % slower).
+
+- **2026-12-10, the B-series' one-token experts on the HC models (#121)** (`zero/gemm/kind_defaults.h`
+  moe_hc_rl_dn / moe_hc_gr_gu_2p / moe_hc_rl_gu_1p, read in `zero/gemm/strategies/expert.h` plan_experts; Qwen4 and
+  Flash Next only, one token only):
+  - Before: gate / up 1 row a sub-group, row groups of 1; after: precise (two passes) gate / up 4 rows a sub-group,
+    down row groups of 4 (`ARC_MOE_GR_GU=4` + `ARC_MOE_RL_DN=4`); fast (one pass) gate / up and down row groups of 4
+    (`ARC_MOE_RL_GU=4` + `ARC_MOE_RL_DN=4`). The fast mode does not take 4 gate / up rows: its one-pass form spilled at
+    128 registers on the B60.
+  - Measured by the owners: three Pro B60s agree on the forms; metalchef1's A B B A of the combination, Qwen4
+    UD-IQ4_XS precise, generation +1.6 %.
+  - Answers the same: the laptop (Core Ultra 5 125H), `runz --tokens-file` (480 code tokens) `--n 16 --dump-logits`,
+    `ARC_XCPU=0`, SHA256 equal to the defaults' with each switch alone and both combinations: Qwen4 UD-IQ4_XS fast
+    `23CF312ACFC758F6` (6 of 6), precise `9E40D2857928E24F` (the combinations and RL_DN alone), Qwen3.6 35B-A3B
+    `51FC2C2A1565D0D9` (6 of 6).
+  - Spills: ocloc 26.40 bmg-g21, at 128 registers, moe_gateup_q / moe_down_q with these forms and today's, IQ4_XS /
+    Q4_K / Q5_K / Q6_K, with and without the expert cache: 0 scratch lines in all 96. (The laptop's mtl builds spill at
+    128 even with today's forms, and GR_GU=4 more: there the kernels run at 256 as before; this default is the
+    B-series' only.)
+
+- **2026-12-10, the server's warm-up builds the forms a long prompt and a batched step use (#151)** (`zero/engine.h`
+  warm_up_once: with `--slots` > 1 the batched step over 2 .. slots slots; on every start a 64-row chunk (the 9-319 row
+  forms of a long prompt's last chunk); after an update, on QSA models, a prompt past the trained 2,048 keys and 1-8
+  row steps there; the marker "w3" -> "w4"):
+  - The laptop (Core Ultra 5 125H), Qwen4 35B-A3B UD-IQ4_XS, `serverz --slots 2 --ctx 16384 --fast`, `ARC_KLIST=1`:
+    kernel forms first used after the server was ready. Before: 11 in a first 4,300-token prompt, 3 in the first two
+    requests at once. After, first start after an update: 0 and 0 (the warm-up 10.1-10.6 s); later starts: the
+    prompt's 23 forms come from the kernel cache (about 0.1 s in all).
+  - Answers the same: a 4,300-token prompt and two requests at once, greedy, reasoning and answer text equal to
+    main's (the marker path and the full warm-up).
+
+- **2026-12-10, Alchemist (XeHPG): `ARC_HC_W8`, `ARC_MOE_Q2_GEMM` and `ARC_MOE_Q2F_GRF=fit` by default, owner-measured**
+  (`zero/gemm/kind_defaults.h` kind_entry's XeHPG row):
+  - Before: all three off on Alchemist (`ARC_MOE_RG_KQ` on there since 2026-12-07); on by default on Xe-LPG /
+    Xe-LPG+ / the 140T, Xe2-LPG (HC_W8 and fit), the B-series and Xe3-LPG.
+  - After: all three on for Alchemist. HC_W8 and Q2_GEMM move the logits the way they do on the other kinds
+    (KL-checked as theirs); Q2F at 128 is bit for bit, the register file only.
+  - Measured by an owner, an A770 16 GB (#125, Windows 11, driver 32.0.101.9175, PCI 0x56a0), Qwen4 35B-A3B
+    UD-IQ4_XS precise on dab6c2ea:
+    - HC_W8, pp4096 A B B A: 809.8 / 809.9 -> 846.9 / 848.4 tok/s (+4.7 %), the mixers 654 -> 432 ms; KL-checked as on
+      the other kinds.
+    - Q2_GEMM, pp4096 A B B A: 810.4 / 809.3 -> 912.7 / 911.8 tok/s (+12.6 %), `moe_gateup` 1,569 -> 733 ms plus
+      `decode_w8` 18.5 -> 317 ms; bit-identical SHA256 on a 1,998-token prompt. Both together: 809.8 / 808.5 ->
+      959.1 / 961.6 tok/s (+18.7 %). 0 spills everywhere.
+    - Q2F=fit, `--bench-pp 512 --n 128 --prof-gen` A B B A: tg128 34.64 / 35.44 -> 36.72 / 36.15 tok/s (+4.0 % mean,
+      +2.8 % against the warm A2), `moe_gateup` 251.5 -> 225.5 / 222.7 ms (-10.9 %); bit-identical SHA256, 0 spills.
+      `gpu_sweep -Grf`: `moe_gateup_q` -12.1 % at 128, 0 spills.
+  - `ARC_HC_W8=0`, `ARC_MOE_Q2_GEMM=0` and `ARC_MOE_Q2F_GRF=256` turn them back. The other kinds unchanged.
+
 - **2026-12-10, JSON output and tool calls with `top_k` 0: the drawn token checked first, and bounded strings' plain
   tokens without a parse (#145)** (`tools/sampler.h` sample_first, `tools/json_constraint.h` free_room_after,
   `tools/server_chat.h`; `ARC_JSON_FIRST=0` the old order, `ARC_JSON_FREE=0` every candidate parsed):
@@ -128,6 +194,23 @@ That property is what every speed change is held to:
   - A first form, h quantized once per work-group into local memory behind a barrier, was bit for bit too but
     slower (the 35B tg128 21.66 -> 21.43, `moe_down` +10 %): dropped.
   - Defaults unchanged (the launch budget's 35B row equal). No extra memory.
+
+- **2026-12-10, `moe_rg`'s tile in two halves when the driver says the whole tile spills, bit for bit** (`zero/clrt.h`
+  the rebuild on spill's narrower forms; #125, #151):
+  - Before: zchef2k's A770 on Linux (compute runtime 26.05) built the 16-slot `moe_rg` at 256 registers with spills:
+    896 bytes a thread for Q4_K experts (QT 12), 288 for Q5_K (QT 13). The rebuild on spill had no narrower form of it.
+  - After: the rebuild's second step lists `-DRG_TH=8` (the tile in two halves, `ARC_MOE_RG_TH=8`'s form) for the
+    DP4a `moe_rg`, used when it spills less. Not for the XMX forms or a form with `RG_TH` already set. ocloc 26.40
+    (dg2-g10, QT 12 / 13 / 21 / 23, with and without XCACHE) spills in neither form, so the users' compiler and the
+    Windows driver keep the whole tile.
+  - Speed, the owner's A770 (#151, zchef2k, Qwen4 35B-A3B Q4_K_M, `--gpus 1`, pp4096, a6630b07, A B B A):
+    `ARC_SPILL_REBUILD=0` (the whole tile, spilling) 697.6 / 705.4 and 705.3 / 706.4, mean 703.7 tok/s; the default
+    (halves for QT 12 / 13, both logged) 721.8 / 721.6 and 721.1 / 722.3, mean 721.7: **+2.6 %**, runs within 1 tok/s
+    of each other on each side.
+  - Results: bit for bit by construction (the same sums in the same order per slot, as the opt-in switch's goldens
+    showed on 2026-12-08).
+  - Memory: none.
+
 - **2026-12-10, the B-series' verification GEMV `gemv_mt_v` at 256 registers from rows x tokens 20 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_v_grf256_from, `strategies/gemv.h` plan_gemv_mt; #121):
   - manoreken2's Pro B60 (Windows, .10.01, the 27B GSQ IQ3_S `--mtp --spill-scan`) printed 22 `gemv_mt_v` forms
@@ -386,7 +469,6 @@ That property is what every speed change is held to:
   only a MoE tile differed. The per-device cache keyed by whether they ran: a MoE model after a dense one in a server
   checks its tiles (before, any second model took the first one's result). Not measured: the laptop has no XMX, the
   check never runs there; the start-up times and the "XMX on" line to come from a B580 / B60 log.
-
 - **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
   bit** (`zero/engine_setup.h` p140_g128):
   - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;

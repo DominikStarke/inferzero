@@ -138,7 +138,9 @@ struct KindEntry {
   // the mixers 4,053 -> 620 / 542 ms. On the 140T too since 2026-12-08, with MOE_Q2_GEMM and the attention's vb (tof06,
   // #127, Qwen4 precise pp4096 A B B A on .10, the three together: 177.2 / 178.9 -> 196.9 / 197.7 tok/s, +10.9 %).
   // On Lunar Lake too since 2026-12-09 (a1ex4's 140V, #128, the run above: pp4096 147.0 -> 154.9 tok/s alone (+5.6 %),
-  // hc_gemm_f32 2,336 -> 125 ms; with RG_KQ 279.0 -> 304.2). Off elsewhere until measured
+  // hc_gemm_f32 2,336 -> 125 ms; with RG_KQ 279.0 -> 304.2). And on Alchemist since 2026-12-10 (an A770, #125, driver
+  // 9175, Qwen4 35B-A3B UD-IQ4_XS precise pp4096 A B B A: 809.8 / 809.9 -> 846.9 / 848.4 tok/s, +4.7 %, the mixers
+  // 654 -> 432 ms; with MOE_Q2_GEMM below 959.1 / 961.6, +18.7 %, 0 spills). Off elsewhere until measured
   bool hc_w8 = false;
   // moe_rg's XMX form on 16 lanes in tiles of 32 / 64 slots (decode_moe.cl -DRG_TM, ARC_MOE_RG_TM; bit for bit, each
   // slot's steps the 16-slot tile's): each weight row decoded once for 32 / 64 slots, not once per 16. 0 scratch
@@ -156,7 +158,7 @@ inline const KindEntry& kind_entry(Kind k) {
       {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, true, 16, false, false, true},
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16, true, 16, false, false, true},
       {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXe3LPG, true, 16, false, false, true},
-      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true},
+      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true, 16, false, false, true},
       {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG, true, 16, true, true, true},
       {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
   };
@@ -174,6 +176,10 @@ struct GpuDefaults {
   int tile_tm = 16, tile_cg = 1, tile_split_sb = 17, tile_rgroup = 4, tile_wgy_max = 8;
   int moe_gr_gu = 1, moe_gr_dn = 4, moe_cg = 1;  // the experts' (KindEntry's)
   int moe_rl_gu = 1, moe_rl_dn = 1;  // one token's row groups a sub-group (ARC_MOE_RL_GU / _DN; 1 on every kind until measured)
+  // the HC models' (Qwen4, Flash Next) one-token experts, where they differ from the above (0: as above): the down
+  // projection's row groups (both modes), gate / up's rows a sub-group in two passes (the precise mode) and its row
+  // groups in one (the fast mode). Set for the B-series in defaults_for; ARC_MOE_* still win
+  int moe_hc_rl_dn = 0, moe_hc_gr_gu_2p = 0, moe_hc_rl_gu_1p = 0;
   bool moe_grf128 = false;  // moe_gemm's tiles in 128 registers: the entry's, where DPAS is offered
   // the W8 tile's layouts with mins (gemm.cl QTYPE 102 / 103) at their former tokens a step (TP 16 / 8): the kinds with
   // 64-byte registers (the entry's lanes16), where those forms never spilled (ocloc 26.40, bmg-g21 / bmg-g31 / lnl-m /
@@ -186,7 +192,8 @@ struct GpuDefaults {
   int moe_rg_tm = 16;      // (KindEntry::moe_rg_tm)
   bool moe_rg_xmx = false, moe_rg_fold = false, hc_w8 = false;  // (KindEntry's)
   bool moe_q2_gemm = false;  // a two-pass model's long chunks' gate / up through decode + GEMM (expert.h q2gemm): Xe-LPG,
-                             // and the 140T since 2026-12-08 (#127, with hc_w8 and vb: +10.9 % precise pp4096)
+                             // and the 140T since 2026-12-08 (#127, with hc_w8 and vb: +10.9 % precise pp4096), Alchemist
+                             // since 2026-12-10 (an A770, #125, pp4096 A B B A: +12.6 %; with hc_w8 +18.7 %)
   bool moe_q2_down = false;  // ... and their Q4_K / Q5_K down projection, with its mins (expert.h q2dn, ARC_MOE_Q2_DOWN)
 
   // decode_w8_sb (decode.cl) with its superblock loops unrolled (-DW8_UNROLL; ARC_W8SB_UNROLL=0 / 1): on the kinds with
@@ -219,6 +226,9 @@ struct GpuDefaults {
   // before / the 128 form on any kind. 2026-12-09
   // (Lunar Lake (Xe2-LPG) too since 2026-12-09: a 140V's -Grf sweep (#128, driver 26.40, Qwen4 UD-IQ3_S precise,
   //  A B B A): generation's moe_down 221.5 -> 181.9 ms and moe_gateup 298.2 -> 277.3 ms over 64 tokens)
+  // (Alchemist too since 2026-12-10: an A770, #125, Qwen4 35B-A3B UD-IQ4_XS precise --bench-pp 512 --n 128 --prof-gen
+  //  A B B A: tg128 34.64 / 35.44 -> 36.72 / 36.15 tok/s (+4.0 % mean, +2.8 % against the warm A2), moe_gateup
+  //  251.5 -> 225.5 / 222.7 ms (-10.9 %), bit-identical SHA256, 0 spills; gpu_sweep -Grf: moe_gateup_q -12.1 % at 128)
   bool q2f_fit = false;
   // moe_rg (a prompt chunk's experts, DP4a) at 128 registers instead of 256: Lunar Lake (Xe2-LPG). Every form fits 128
   // there with the same code (ocloc 26.40 lnl-m, IQ3_S / IQ2_S / IQ4_XS / IQ4_NL / Q4_K / Q5_K / Q6_K / Q8_0, with and
@@ -264,18 +274,27 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_rg_tm = e.moe_rg_tm;
   d.moe_rg_xmx = e.moe_rg_xmx, d.moe_rg_fold = e.moe_rg_fold, d.hc_w8 = e.hc_w8;
   // (Xe-LPG, 2026-12-08: the laptop's 125H, Qwen4 UD-IQ4_XS precise mode pp4096 A B B A 238.4 -> 279.2 tok/s, its
-  //  IQ4_XS gate / up 4,913 -> 1,808 ms plus 676 ms of decode_w8, KL against f32 as moe_rg's; the other kinds
-  //  unmeasured)
-  d.moe_q2_gemm = k == Kind::XeLPG || k == Kind::XeLPGPlus;
+  //  IQ4_XS gate / up 4,913 -> 1,808 ms plus 676 ms of decode_w8, KL against f32 as moe_rg's; the 140T too, #127.
+  //  Alchemist since 2026-12-10: an A770, #125, driver 9175, Qwen4 35B-A3B UD-IQ4_XS precise pp4096 A B B A
+  //  810.4 / 809.3 -> 912.7 / 911.8 tok/s (+12.6 %), moe_gateup 1,569 -> 733 ms plus decode_w8 18.5 -> 317 ms,
+  //  bit-identical SHA256 on a 1,998-token prompt; with HC_W8 959.1 / 961.6 tok/s (+18.7 %), 0 spills. The other
+  //  kinds unmeasured)
+  d.moe_q2_gemm = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::XeHPG;
   d.gemv_mt_grf256_from = k == Kind::Xe2HPG ? 15 : 0;
   d.gemv_mt_v_grf256_from = k == Kind::Xe2HPG ? 20 : 0;
+  // (the B-series, 2026-12-10, #121: three B60s agree; metalchef1's A B B A of the combination, Qwen4 UD-IQ4_XS
+  //  precise, generation +1.6 %. Precise: ARC_MOE_GR_GU=4 + ARC_MOE_RL_DN=4; fast: ARC_MOE_RL_GU=4 + ARC_MOE_RL_DN=4,
+  //  not GR_GU=4, whose one-pass form spilled at 128 registers there. One token only (GR_GU's switch also sets the
+  //  prompt tiles' rows; this default does not). Bit for bit on the laptop (docs/before-after.md 2026-12-10). The kind
+  //  holds the B580 / B570 / Pro B50 / B65 / B70 too: unmeasured there, their owners asked to confirm)
+  if (k == Kind::Xe2HPG) d.moe_hc_rl_dn = 4, d.moe_hc_gr_gu_2p = 4, d.moe_hc_rl_gu_1p = 4;
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
 
   d.moe_small256 = k == Kind::XeHPG;
   d.moe_small256_chunks = k == Kind::XeLPGPlus;
-  d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG;
+  d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG || k == Kind::XeHPG;
   d.moe_rg_grf128 = k == Kind::Xe2LPG;
   d.moe_tiles128 = k == Kind::Xe2LPG;
   return d;
