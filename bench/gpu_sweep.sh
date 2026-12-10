@@ -5,7 +5,7 @@
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
 #        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
 #        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
-#        [--attn-all] [--attn-kit] [--grf [--grf-models a.gguf,b.gguf]]
+#        [--attn-all] [--attn-kit] [--grf [--grf-models a.gguf,b.gguf]] [--wait-s 600]
 # --grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (--model,
 #   --moe-model, --grf-models; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at
 #   ARC_GRF=all=128 and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (--quick: not run)
@@ -73,6 +73,9 @@
 # run is saved in ~/.inferzero/gpu-sweep (removed when the sweep ends). --fresh: start again.
 # Needs bash 4.4+, coreutils (sha256sum, sha1sum), awk, grep; runs bin/runz. Expect ~1.5-2.5 hours for the 27B (--quick:
 # ~45 min), X 1-2 hours more with the long contexts.
+# --wait-s S: a GPU wait (ARC_GPU_WAIT_S) longer than S seconds, plus the run's prompt at 20 tok/s, ends that runz run
+# as a hang, with the marker naming its last kernel (default 600; 0: no limit; an ARC_GPU_WAIT_S set before is kept).
+# Without it a hung kernel waited 34 minutes until the GPU was lost (#125, an A770 at ARC_GRF=all=128, 2026-12-10).
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,7 +84,7 @@ die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
 MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
-ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; GRF=0; GRF_MODELS=()
+ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; GRF=0; GRF_MODELS=(); WAIT_S=600
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -101,6 +104,7 @@ while [ $# -gt 0 ]; do
     --fresh) FRESH=1; shift ;;
     --dflash) [ $# -ge 2 ] || die "--dflash needs a folder"; DFLASH="$2"; shift 2 ;;
     --quick) QUICK=1; shift ;;
+    --wait-s) [ $# -ge 2 ] || die "--wait-s needs seconds (0: no limit)"; WAIT_S="$2"; shift 2 ;;
     *) die "unknown option $1 (--help)" ;;
   esac
 done
@@ -111,6 +115,25 @@ M0="${MODEL:-${MOE_MODEL:-${GRF_MODELS[0]:-}}}"
 [ -z "$MODEL" ] || [ -f "$MODEL" ] || die "not found: $MODEL"
 [ -z "$MOE_MODEL" ] || [ -f "$MOE_MODEL" ] || die "not found: $MOE_MODEL"
 [ -x "$RUNZ" ] || die "bin/runz not found: build it first (build.sh)"
+# (every runz run with a wait limit, --wait-s above, unless ARC_GPU_WAIT_S was set before: wait_limit, in run)
+[[ "$WAIT_S" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--wait-s: seconds"
+USER_WAIT="${ARC_GPU_WAIT_S:-}"
+# the wait limit of a runz run with the arguments given -> WL ("" for none): --wait-s plus its prompt at 20 tok/s (at
+# least 4,096 tokens). A prompt is one wait to its end (the laptop's 27B: a 16K prompt one wait of 125 s), so a fixed
+# limit would stop a long one.
+wait_limit() {
+  WL=""
+  { [ -n "$USER_WAIT" ] || awk -v w="$WAIT_S" 'BEGIN { exit !(w == 0) }'; } && return 0
+  local tk=4096 prev="" x n
+  for x in "$@"; do
+    n=""
+    if [ "$prev" = --bench-pp ] && [[ "$x" =~ ^[0-9]+$ ]]; then n="$x"; fi
+    if [ "$prev" = --tokens-file ] && [[ "$x" =~ ids([0-9]+)\.txt$ ]]; then n="${BASH_REMATCH[1]}"; fi
+    if [ -n "$n" ] && [ "$n" -gt "$tk" ]; then tk="$n"; fi
+    prev="$x"
+  done
+  WL=$(awk -v w="$WAIT_S" -v t="$tk" 'BEGIN { v = w + t / 20; printf "%d", (v == int(v)) ? v : int(v) + 1 }')
+}
 [ -z "$DFLASH" ] || [ -d "$DFLASH" ] || die "not a folder: $DFLASH"
 [ -z "$DEVICE" ] || [[ "$DEVICE" =~ ^[0-9]+$ ]] || die "--device: a number"
 # (the paths made absolute: runz runs from the repository root, where it reads zero/kernels, whatever the folder this
@@ -284,6 +307,8 @@ run() {
   if [ -n "$sf" ] && [ -f "$sf" ]; then
     progress "(saved) ${sset:-defaults} ${*:1:4}"; cp "$sf" "$OUT"; progress_done; return 0
   fi
+  wait_limit "$@"
+  if [ -n "$WL" ]; then e+=("ARC_GPU_WAIT_S=$WL"); fi  # (the warm-up's 512 tokens fit too)
   local key="$model|$sset|${d[*]}"
   if [ -z "${WARMED[$key]:-}" ]; then
     WARMED[$key]=1

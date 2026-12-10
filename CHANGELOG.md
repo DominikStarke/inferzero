@@ -15,6 +15,15 @@
   as downloaded, in one folder; a missing or unreadable later part is named the same way. The server's model list
   shows such a file as unsupported with that note. A later part opened on its own and packages load as before.
 
+- **`bench/gpu_sweep`: a hung kernel stops its run (#125).** The sweep ran runz with no limit on a GPU wait, so on an
+  A770 a kernel that hung at `ARC_GRF=all=128` waited 34 minutes until the GPU was lost. Every runz run of the sweep
+  now ends as a hang when one wait lasts longer than 600 s plus its prompt at 20 tok/s (805 s for the short runs,
+  where most hangs show; a whole prompt is one wait, 125 s for 16K tokens on the laptop), with the hang marker naming
+  the last kernel queued (`-WaitS S` / `--wait-s S` to change the 600, 0 for no limit; an `ARC_GPU_WAIT_S` set before
+  is kept). docs/gpu-failsafe.md now says
+  that the named kernel is the last one queued, which may not be the one that hung, and that `ARC_ZE_SYNC_EACH=1`
+  names the exact one.
+
 - **The server: `--copy-draft` works without `--mtp` (#127).** Started with `--copy-draft` alone, the server crashed
   at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
   loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts
