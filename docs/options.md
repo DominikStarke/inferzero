@@ -106,14 +106,14 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 
 ## Copy drafting (`--copy-draft`)
 
-- **What it does:** With --mtp: where the last tokens appeared earlier in the conversation, the tokens that followed are drafted; the same text.
+- **What it does:** Where the last tokens appeared earlier in the conversation, the tokens that followed are drafted; the same text. Alone, or with --mtp (the MTP block then drafts where nothing repeats).
 - **Default:** off.
 - **Best for:** dense, moe.
 - **Cost:** none.
 - **Output:** the same, bit for bit.
-- **Measured:** a code edit on the laptop: the 27B 17.5 -> 22.1 tok/s, the 4B 42.0 -> 58.5; summaries unchanged.
-- **Note:** needs --mtp.
-- **Works with:** needs `--mtp`.
+- **Measured:** a code edit on the laptop with --mtp: the 27B 17.5 -> 22.1 tok/s, the 4B 42.0 -> 58.5; summaries unchanged.
+- **Note:** without --mtp since 2026-12-10 (#127): useful where MTP drafting is slower than none.
+- **Works with:** on its own, or with `--mtp`.
 - **More:** [CHANGELOG.md](../CHANGELOG.md), experimental.
 
 ## Drafts from the common tokens (English and code) (`ARC_MTP_VOCAB=32768`)
