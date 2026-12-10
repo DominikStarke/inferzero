@@ -46,11 +46,16 @@ int xcpu_prev_il_ = 1 << 30;      // (the last MoE layer of the step)
 // with it on (which experts the CPU takes followed the fills' timing); since then the fills commit at fixed points and
 // the RAM tier fills in order (zero/xcache.h fill_commit_at, ExpertStore::reserve): runs from the same cache state
 // (the model's .lru file) match byte for byte.
+// Since 2026-12-10 on by default for Flash Next only (hc, not the Qwen4 35B, which runs Flash Next's code): the only
+// model it was measured faster on. Andr010's B580 (Linux, #123, Qwen4 GSQ IQ3_S, streamed experts): with it the GPU
+// sat idle 8.86 ms a token in 36 "XCPU: tiles read" waits (ARC_LAUNCH_STATS), against 1.93 ms without; tg256 41.3 ->
+// 56.9 tok/s off. Their B60 at ARC_XCACHE_GB=8: 44.45 -> 54.68 off. Other models (Qwen3.6 / Qwen4 35B-A3B,
+// DeepSeek-V4.1, Inkling and Gemma 4 do not take it): not measured faster, off; --opt xcpu / ARC_XCPU=1 turn it on
 mutable int xcpu_def_ = -1;
 bool xcpu_on() const {
   static const int e = getenv("ARC_XCPU") ? (atoi(getenv("ARC_XCPU")) != 0 ? 1 : 0) : -1;
   if (e >= 0) return e == 1;
-  if (xcpu_def_ < 0) xcpu_def_ = !zrt::integrated() && !cl_.sg8 ? 1 : 0;
+  if (xcpu_def_ < 0) xcpu_def_ = !zrt::integrated() && !cl_.sg8 && hp.hc && !hp.qwen4 ? 1 : 0;
   return xcpu_def_ == 1;
 }
 // In two-pass mode (Flash Next's --precise) the CPU's experts run one pass by default since 2026-11-20 (the user's

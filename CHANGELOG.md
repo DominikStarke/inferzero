@@ -2,6 +2,12 @@
 
 ## 2026-12-10 (unreleased)
 
+- **B-series cards: the CPU no longer computes missing MoE experts by default, except for Flash Next (#123).** With
+  experts streamed from RAM, `ARC_XCPU` had the CPU compute the experts the card's cache missed. On Qwen4 35B-A3B the
+  GPU sat idle while it waited for them: Andr010's B580 generated 41.3 tok/s with it and 56.9 without, their B60 with
+  an 8 GB expert cache 44.45 and 54.68. Flash Next, where a B60 on PCIe 3.0 x8 measured it 17 % faster, keeps it.
+  `--opt xcpu` (`ARC_XCPU=1`) turns it on for any model, `ARC_XCPU=0` off. iGPUs and Alchemist cards: no change.
+
 - **`ARC_XCPU` works with `ARC_XSPLIT=0` (#123, #165).** The CPU's share of a token's missing MoE experts used to
   run only inside the expert cache's split (cached experts first, the rest after their reads), so turning the split
   off also turned the CPU's experts off. Now they are separate: with the split off, the card runs all of its own
