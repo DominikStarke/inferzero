@@ -2,6 +2,13 @@
 
 ## 2026-12-10 (unreleased)
 
+- **Discrete cards: MoE generation with experts streamed from RAM copies them on the copy engine (#165 by
+  lact-lab).** On a one-token step, the expert cache now moves its misses and evictions on the GPU's copy engine,
+  starting the copies from RAM before it waits on the SSD, while the GPU computes. On an Arc A770 with the split off
+  (Alchemist's new default): Tiel-Coder 35B-A3B at a 67 % hit rate 19.25 -> 21.10 tok/s (+9.6 %); Qwen4 35B-A3B at
+  87 % unchanged (28.06 / 27.90). The same text, bit for bit. `ARC_XCOPY=0` turns it off; iGPUs and cards without a
+  copy engine keep the old path.
+
 - **Alchemist cards (A770 / A750 / A580): MoE generation 12-13 % faster with streamed experts (#165).** When a
   token's MoE layer had experts both in the card's cache and not, the cached ones ran first while the others were
   read, then the others (`ARC_XSPLIT`). On an A770 that cost more than it saved: lact-lab measured Qwen4 35B

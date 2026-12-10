@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the expert cache's one-token copies on the copy engine (`ARC_XCOPY`, on by default on discrete cards
+  with a copy engine, #165 by lact-lab)** (`zero/xcache.h` ensure, `zero/engine_moe.h`, `zero/clrt.h`):
+  - Before: a step's misses (from the RAM tier or the SSD) and the evictions to the tier copied on the compute queue.
+  - After: on the copy engine, the RAM tier's and the prefetched copies started before the SSD reads; with the split
+    on, the hits' recorded batch is flushed first so they compute meanwhile. iGPUs and cards without a copy engine:
+    unchanged.
+  - Arc A770 16 GB, Windows, 32.0.101.9175, PCIe 4.0 x16, golden prompt + 128 tokens, `ARC_XWARM=0`, A B B A (A
+    `ARC_XCOPY=0`), measured by the author, every pair bit-identical:
+    - split off (`ARC_XSPLIT=0`, Alchemist's default since this date): Tiel-Coder 35B-A3B Q4_K_S, `ARC_XCACHE_GB=3
+      ARC_XRAM_GB=8` (67 % hits): 19.28 / 19.21 -> 21.10 / 21.10 tok/s (+9.6 %); Qwen4 35B-A3B UD-IQ4_XS precise,
+      `ARC_XCACHE_GB=4 ARC_XRAM_GB=8` (87 %): 27.98 / 28.14 -> 28.12 / 27.67 (flat).
+    - split on: Tiel-Coder 17.00 / 17.07 -> 19.01 / 19.02 (+11.6 %); Qwen4 precise 24.69 / 24.66 -> 25.83 / 26.03
+      (+5.1 %), fast 26.21 -> 27.50 (+4.9 %); Tiel-Coder on a PCIe 3.0 x4 card 4.11 -> 4.29 (+4.5 %).
+  - Checks by the author: `ARC_REPLAY` and `ARC_BATCH` on / off bit-identical, with and without the RAM tier; a 2-GPU
+    layer split unchanged; `ARC_XVERIFY=1` 0 mismatches over 19,213 tier evictions. On the laptop: see the merge's
+    check below.
+
 - **2026-12-10, `ARC_XSPLIT` off by default on Alchemist (bit for bit)** (`zero/xe2/engine_xe2.h` `xe2_xsplit`,
   `zero/engine_moe.h`):
   - Before: a one-token MoE layer with cached and missed experts ran the cached ones, then read and ran the others
