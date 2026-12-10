@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_KV_V4R_WIN=N` (opt-in, with `ARC_KV_V4R=1`, KL-checked): the last N keys' V kept as int8 too**
+  (`zero/kernels/ops_attn.cl` -DV4W: attn_prep writes it, attn_decode / attn_dsplit / attn_split / QSA's attn_decode
+  read it; `zero/engine_setup.h` kv_v4w, `Layer::vwin`):
+  - Before: with `ARC_KV_V4R=1` every key's V in 4 bits. After: also a ring of int8 16-key blocks a layer and kv head
+    (N keys rounded up to 64), each tagged with the cache block it holds; the generation's attention reads a block's
+    int8 copy where the tag matches, else its 4-bit block, which is always written. Prompt chunks read the 4-bit cache
+    as before. Not saved with a session (the tags cleared on load, so loaded positions read 4 bits). The 27B's
+    single-token form at 6 q heads a kv head takes 2 heads a sub-group with the window: at 3 the laptop's driver
+    spilled it 5,664 bytes a thread (0 at 2; each head's sums unchanged).
+  - KL on the laptop's 125H, `runz --kl-decode` (the 480 positions of USAGE.md fed token by token), the same f32
+    reference; int8 / V4R / V4R + `ARC_KV_V4R_WIN=256` (mean, same top token without near-ties): 4B 0.00104 100 % /
+    0.00519 98.3 % / **0.00100 99.6 %**; 27B 0.00065 99.6 % / 0.00314 98.7 % / **0.00085 100 %**; 35B-A3B 0.00477
+    98.7 % / 0.00923 97.6 % / **0.00446 98.9 %**; Qwen4 fast, full attention 0.0208 / 0.0272 / 0.0215; Qwen4 fast, QSA
+    64 keys 0.0521 / 0.0582 / 0.0515. The 35B by window size: 64 keys 0.00549, 128 0.00491, 256 0.00446, 512 and up
+    0.00467. A 2-GPU split (the 4B, `ARC_TP_SIM`): 0.00453 -> 0.00088.
+  - Speed, the 27B GSQ-RCO IQ3_S, V4R alone / with the window, A B B A: 8K tg64 4.51 / 4.53 / 4.53 / 4.54 tok/s, 32K
+    4.26 / 4.28 / 4.23 / 4.23; the prompts 137.3 / 139.6 / 138.5 / 136.4 and 123.3 / 123.8 / 123.6 / 120.4. Flat. MTP
+    with it: 63-69 % of drafts accepted either way (96 tokens of code).
+  - Without the switch: `--dump-logits` the same as 2026.12.10.05's bit for bit (27B and 35B-A3B, int8 and V4R).
+  - Memory: (128 + 4.25 bytes a dim) x 16 keys a block, ~66 KB a layer and kv head at 256 keys; the 27B's 16 attention
+    layers x 4 kv heads 4.2 MB. The memory plan counts it.
 - **2026-12-10, the server drafts only while drafting is faster (#127)** (`tools/server.cpp` DraftGuard, its hooks
   in `tools/server_chat.h`; `ARC_MTP_AUTO=0`: off):
   - The laptop (Core Ultra 5 125H), `serverz --mtp --ctx 8192`, two answers of up to 500 tokens per server start,

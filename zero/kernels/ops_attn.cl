@@ -45,6 +45,29 @@ inline void v4r_wht(float* v) {
 }
 #endif
 
+#if defined(V4W) && defined(V4R)
+// -DV4W=B (ARC_KV_V4R_WIN, engine_setup.h kv_v4w): the recent keys' V also as int8, in a ring of B 16-key blocks a kv
+// head (the window buffer vwin, a kernel's last argument). A kv head's chunk: B blocks of int8 V in the int8 cache's
+// block layout ([dim 256][key 16] bytes, rotated as the 4-bit copy), their scales [block][key] (a row's largest |v| /
+// 127), then a tag a block: the cache block it holds + 1 (0: none; buffers start zeroed). attn_prep writes it for the
+// last B blocks of what it writes, a block it begins (the block's keys before it are then in the window too) or one
+// the window already holds; a reader takes a block's int8 copy where its tag matches, else the 4-bit block as before
+#if V4W % 4 != 0
+#error "V4W: whole 64-key steps (a chunk's tags aligned)"
+#endif
+#if defined(SB) && SB != 1
+#error "V4W: one scale a row (SB 1, the Qwen models' V4R)"
+#endif
+#define V4W_ARG , __global uchar* vwin
+#define V4W_CH ((size_t)V4W * (256 * 16 + 68))
+#define V4W_DATA(g_) (vwin + (size_t)(g_) * V4W_CH)
+#define V4W_SC(g_) ((__global float*)(vwin + (size_t)(g_) * V4W_CH + V4W * 4096))
+#define V4W_TAG(g_) ((__global int*)(vwin + (size_t)(g_) * V4W_CH + V4W * (4096 + 64)))
+#define V4W_ON 1
+#else
+#define V4W_ARG
+#endif
+
 // Full-attention prep: per-head RMSNorm of q and k, NeoX RoPE on the first n_rot dims, q scaled by kq_scale.
 // qkv row: [q|gate interleaved per head (nh*512) | k (nkv*256) | v (nkv*256)], row stride ldq.
 // Writes q to qout [M][nh][256] and k, v (f16) to the cache [nkv][ctx][256] at pos0 + m. Also writes int8 copies of
@@ -56,7 +79,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
                         float kq_scale, __global float* qout, __global half* kc, __global half* vc, int ctx,
                         __global char* qi, __global float* qsc, __global uint* kq, __global float* ksc,
                         __global uchar* vq, __global float* vsc, int f32_attn, int rope_shift,
-                        __global const int* rpos, int use_rpos, int4 sect) {
+                        __global const int* rpos, int use_rpos, int4 sect V4W_ARG) {
   const int m = get_global_id(1), hs = get_global_id(0) / SG, lane = get_sub_group_local_id();
   if (m >= M_valid) return;
   const bool isq = hs < nh;
@@ -156,6 +179,23 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   }
 #pragma unroll
   for (int o = 1; o < 16; o <<= 1) vmax = fmax(vmax, intel_sub_group_shuffle_xor(vmax, o));
+#ifdef V4W_ON
+  {  // (the window's int8 copy of this row, V4W above: the same rotated values, 127 steps a side)
+    const int cb = pos / 16, ws = cb % V4W;
+    __global int* tag = V4W_TAG(kvh) + ws;
+    // (a block before the last V4W of this launch is not written: a later block of the launch takes its place)
+    if (cb > (pos0 + M_valid - 1) / 16 - V4W && (cb * 16 >= pos0 || *tag == cb + 1)) {
+      const float inv127 = vmax > 0.0f ? 127.0f / vmax : 0.0f;
+      __global uchar* wd = V4W_DATA(kvh) + (size_t)ws * 4096 + 256 * lane + kk;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) wd[16 * i] = (uchar)convert_int_rte(vv[i] * inv127);
+      if (lane == 0) {
+        V4W_SC(kvh)[ws * 16 + kk] = vmax / 127.0f;
+        if (cb * 16 >= pos0) *tag = cb + 1;  // (every key of a block begun here writes the same tag)
+      }
+    }
+  }
+#endif
   const float inv7 = vmax > 0.0f ? 7.0f / vmax : 0.0f;
   // (dim d's uint2 at word 2 (blk * 256 + d): key kk in byte kk % 8, word (kk % 8) / 4 of the two, its high nibble for
   //  kk >= 8)
@@ -1128,7 +1168,7 @@ __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_split(__global const char* qi, __global const float* qsc, __global const uint* kq,
                          __global const float* ksc, __global const uint4* vq, __global const float* vsc, int cap,
                          int nh, int pos0, int M_valid, __global float* part, int win, int kstart, int slen, int nsplit,
-                         int qrow0) {
+                         int qrow0 V4W_ARG) {
   __local uint tile[TILE_BUFS][2 * BLK_U];
   const int lid = get_local_id(0), sg = lid / 16, lane = lid % 16, lsz = 16 * NSP * TPW;
   const int m = sg / NSP, hh = sg % NSP, g = get_group_id(1), split = get_group_id(0);
@@ -1184,7 +1224,18 @@ __kernel void attn_split(__global const char* qi, __global const float* qsc, __g
 #ifdef V4R
 #pragma unroll
     for (int j = 0; j < NL / 2; ++j) tb[lid + j * lsz] = rk[j];
-    V4R_PUT(tb, rk, NL / 2, 16 * NSP * TPW)
+#ifdef V4W_ON  // (a block the window holds: the tile's V half from its int8 copy instead, V4W above; one choice for
+               //  the work-group, the same tile layout for PV_TILE)
+    const int ws = b % V4W;
+    const bool inw = V4W_TAG(g)[ws] == b + 1;
+    if (inw) {
+      __global const uint* wsrc = (__global const uint*)(V4W_DATA(g) + (size_t)ws * 4096);
+      for (int j = lid; j < BLK_U; j += lsz) tb[BLK_U + j] = wsrc[j];
+    } else
+#endif
+    {
+      V4R_PUT(tb, rk, NL / 2, 16 * NSP * TPW)
+    }
 #else
 #pragma unroll
     for (int j = 0; j < NL; ++j) tb[lid + j * lsz] = rk[j];
@@ -1214,7 +1265,16 @@ __kernel void attn_split(__global const char* qi, __global const float* qsc, __g
       const float sv = valid ? sacc[r] : -INFINITY;
       SOFTMAX_TILE(r, sv, valid)
     }
-    PV_TILE(Vt, sob, valid)  // (int8 V: attn_split is not used with --v4, see attn_decode_rows)
+#ifdef V4W_ON  // (the window's block: its scales, the tile holds its int8 copy)
+    {
+      __global const float* vsc_ = inw ? V4W_SC(g) : vsc;
+      const size_t vso = inw ? (size_t)ws * 16 + lane : sob;
+      __global const float* vsc = vsc_;  // (PV_PACK reads vsc[sob])
+      PV_TILE(Vt, vso, valid)
+    }
+#else
+    PV_TILE(Vt, sob, valid)
+#endif
   }
   if (active) {
 #pragma unroll
@@ -1269,7 +1329,7 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
 #ifdef QLIST
                           , __global const int* tl, int tls, int nsplit
 #endif
-                         ) {
+                          V4W_ARG) {
   const int lane = get_sub_group_local_id(), split = get_global_id(0) / SG;
   const int g = get_global_id(1) / NSP, h0 = g * HPG + (get_global_id(1) % NSP) * HS;
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
@@ -1329,12 +1389,30 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
       SOFTMAX_TILE(r, sv, valid)
     }
 #ifdef V4R  // (the packed block, a uint2 a dim, unpacked where PV_TILE loads it)
+    __global const uint2* vt = (__global const uint2*)vq + b * HD;
+#ifdef V4W_ON  // (a block the window holds: its int8 copy and scales, V4W above; the sub-group's choice is one. One
+               //  PV_TILE with the choice in each load, half the code of two; at 3 q heads a sub-group it still
+               //  spills, so the engine builds this form with 2, attn_decode_rows in zero/engine.h)
+    const int ws = (t0 / 16) % V4W;
+    const bool inw = V4W_TAG(g)[ws] == t0 / 16 + 1;
+    __global const uint4* wt = (__global const uint4*)V4W_DATA(g) + (size_t)ws * HD;
+    __global const float* vsc_w = inw ? (__global const float*)V4W_SC(g) : vsc;
+    const int sob_w = inw ? ws * 16 + lane : sob;
+    {
+      __global const float* vsc = vsc_w;  // (PV_PACK reads vsc[sob])
+#undef PV_LOAD
+#define PV_LOAD(vt, ix) (inw ? wt[ix] : V4R_UNPACK((vt)[ix]))
+      PV_TILE(vt, sob_w, valid)
+#undef PV_LOAD
+#define PV_LOAD(vt, ix) (vt)[ix]
+    }
+#else
 #undef PV_LOAD
 #define PV_LOAD(vt, ix) V4R_UNPACK((vt)[ix])
-    __global const uint2* vt = (__global const uint2*)vq + b * HD;
     PV_TILE(vt, sob, valid)
 #undef PV_LOAD
 #define PV_LOAD(vt, ix) (vt)[ix]
+#endif
 #else
     __global const uint4* vt = vq + b * HD;
     PV_TILE(vt, sob, valid)
@@ -1372,7 +1450,7 @@ __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __global const uint* kq,
                           __global const float* ksc, __global const uint4* vq, __global const float* vsc, int cap,
                           int nh, int pos0, int M_valid, __global float* part, int win, int kstart, int slen,
-                          int nsplit, int qrow0) {
+                          int nsplit, int qrow0 V4W_ARG) {
   __local float sp[2][NHG][NSUB][RH][SG];
   const int lane = get_sub_group_local_id(), sg = get_sub_group_id(), hgi = sg / NSUB, dj = sg % NSUB;
   const int g = get_group_id(1), split = get_group_id(0), h0 = g * HPG + hgi * HG;
@@ -1449,12 +1527,23 @@ __kernel void attn_dsplit(__global const char* qi, __global const float* qsc, __
     // row's range have pk = 0
 #ifdef V4R  // (the packed block, a uint2 a dim, unpacked as it is loaded)
     __global const uint2* vt = (__global const uint2*)vq + b * HD;
+#ifdef V4W_ON  // (a block the window holds: its int8 copy and scales, V4W above; the same choice for the work-group)
+    const int ws = (t0 / 16) % V4W;
+    const bool inw = V4W_TAG(g)[ws] == t0 / 16 + 1;
+    __global const uint4* wt = (__global const uint4*)V4W_DATA(g) + (size_t)ws * HD;
+    __global const float* wsc = V4W_SC(g) + ws * 16 + lane;
+#define DS_VLD(ix) (inw ? wt[ix] : V4R_UNPACK(vt[ix]))
+#define DS_VSC(c) (inw ? wsc[0] : vsc[sob])
+#else
 #define DS_VLD(ix) V4R_UNPACK(vt[ix])
+#endif
 #else
     __global const uint4* vt = vq + b * HD;
 #define DS_VLD(ix) vt[ix]
 #endif
+#ifndef DS_VSC
 #define DS_VSC(c) vsc[sob + (SB == 1 ? 0 : (c) * 16)]
+#endif
 #define DS_REPACK (SB > 1)
     uint4 pw[RH];
     float pq[RH];
