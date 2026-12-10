@@ -56,6 +56,13 @@ struct TpComm {
   std::vector<int> half;   // per shard: the half its next part goes to
   std::vector<float> mtp_max;
   std::vector<int> mtp_id, vocab_start;
+  // The split MTP draft step (Engine::mtp_draft_split): GPU 0 runs the MTP layer and publishes its last row here
+  // (n_embd floats, host memory); every shard applies its slice of the head, then the per-shard max / id / sum of
+  // exponentials meet in mtp_max / mtp_id / mtp_den and GPU 0 publishes stop / continue in mtp_ctl.
+  std::vector<double> mtp_den;
+  std::vector<float> mtp_row;
+  int mtp_ctl = 0;
+  bool mtp_on = false;  // (GPU 0 loaded the MTP layer: set once after the load; false = copy drafting only)
   std::atomic<int> arrived{0}, gen{0};
   // GPU-side sums (ARC_TP_DEVSYNC=1, 2026-11-18; direct sums of a generated token, tp_reduce_at): no host wait and no
   // host barrier per sum. Every GPU k holds sem[k][s], one 64-byte slot per sender s in its own memory: the number of the
@@ -1142,6 +1149,7 @@ class TpEngine {
     comm_.half.assign(n, 0);
     comm_.mtp_max.assign(n, -INFINITY);
     comm_.mtp_id.assign(n, -1);
+    comm_.mtp_den.assign(n, 0.0);
     comm_.vocab_start.assign(n, 0);
     comm_.wait_ms.assign(n, 0.0);
     comm_.reduces.assign(n, 0);
@@ -1212,6 +1220,9 @@ class TpEngine {
                                  std::to_string(shards_[r]->max_chunk) + ", ctx " + std::to_string(shards_[r]->ctx) +
                                  "): give --budget, --chunk and --ctx");
     for (int r = 1; r < n; ++r) comm_.vocab_start[r] = comm_.vocab_start[r - 1] + shards_[r - 1]->n_logits();
+    comm_.mtp_on = e0.mtp_placed();
+    comm_.mtp_row.assign((size_t)e0.hp.n_embd, 0.0f);
+    if (o.mtp) zlog::eprintf("inferzero: MTP drafting on the split: %s\n", comm_.mtp_on ? "on (the MTP layer is on GPU 0)" : "off (copy drafting only)");
     comm_.slot_floats = (size_t)e0.max_chunk * e0.hp.n_embd;
     zrt::oom_throws = true;
     try {

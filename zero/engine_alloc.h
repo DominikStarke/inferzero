@@ -3,9 +3,11 @@
 
   void alloc_buffers() {
     const size_t M = max_chunk;
+    // (GPU 0 of a split with --mtp: the MTP layer runs on the model's whole head / FFN counts, so its scratch is that large)
+    const int nh_a = std::max(hp.n_head, mtp_g_nh_), nkv_a = std::max(hp.n_head_kv, mtp_g_nkv_), ff_a = std::max(hp.n_ff, mtp_g_ff_);
     const int maxK = aq_max_k();
-    const int ldq = hp.ds41 ? 2 * hp.n_ff_shexp : hp.n_head * hp.head_dim * 2 + 2 * hp.n_head_kv * hp.head_dim;
-    const int big_w = std::max({hp.conv_dim(), 2 * hp.n_ff, ldq});
+    const int ldq = hp.ds41 ? 2 * hp.n_ff_shexp : nh_a * hp.head_dim * 2 + 2 * nkv_a * hp.head_dim;
+    const int big_w = std::max({hp.conv_dim(), 2 * ff_a, ldq});
     x_ = buf(M * hp.hce() * 4);
     aq_ = buf(M * maxK * (q2mm_ ? 2 : 1) + h8f_off_ * 4);  // (h8f_off_: ARC_H8_FLOAT's float copy, zero/engine_h8.h)
     x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/xe2/engine_xe2.h)
@@ -48,7 +50,7 @@
     // only used inside the attention / DeltaNet part of a layer (z_; conv_out_, o_, qrope_): never live at the same time
     // (Qwen3.6 35B, 2048-token chunks: 167 MB, ~18K tokens of context)
     const size_t z_bytes = std::max<size_t>(M * hp.ssm_d_inner * 4, 64);
-    const int nhd = hp.ds41 ? 16 : hp.n_head * hp.head_dim;  // (DeepSeek-V4.1: no Qwen attention buffers)
+    const int nhd = hp.ds41 ? 16 : nh_a * hp.head_dim;  // (DeepSeek-V4.1: no Qwen attention buffers)
     const size_t cv_bytes = (std::max<size_t>(M * hp.conv_dim() * 4, 64) + 4095) / 4096 * 4096,
                  o_bytes = (M * std::max(hp.ssm_d_inner, nhd) * 4 + 4095) / 4096 * 4096,
                  qr_bytes = M * nhd * 4;
@@ -97,16 +99,16 @@
     }
     gb_ = buf(std::max<size_t>(M * 2 * hp.ssm_nv * 4, 64));
     qi_ = buf(M * nhd);
-    if (frows_) qf_ = buf(M * hp.n_head * hp.head_dim * 4);  // (the f32 queries of attn_fa_g)
-    qsc_ = buf(M * hp.n_head * (hp.head_dim / 64) * 4);  // q scales per 64-dim block
-    if (hp.hc && !opt.attn_int8) fa_part_ = buf((size_t)8 * hp.n_head * 64 * (hp.head_dim + 2) * 4);
+    if (frows_) qf_ = buf(M * nh_a * hp.head_dim * 4);  // (the f32 queries of attn_fa_g)
+    qsc_ = buf(M * nh_a * (hp.head_dim / 64) * 4);  // q scales per 64-dim block
+    if (hp.hc && !opt.attn_int8) fa_part_ = buf((size_t)8 * nh_a * 64 * (hp.head_dim + 2) * 4);
     if (hp.swa_rings) {  // (RoPE tables per layer type: sliding / global)
       rope_tab_[0] = buf(M * (hp.hd_swa / 2) * 8);
       rope_tab_[1] = buf(M * (hp.hd_full / 2) * 8);
     }
     if (hp.qwen3) rope_tab_[1] = buf(M * (hp.head_dim / 2) * 8);  // (Qwen3 dense: attn_prep_g with the table)
     // decode key-split partials: up to 4 rows x splits (small splits only while splits * sub-groups < 512)
-    apart_ = hp.ds41 ? buf(64) : buf((size_t)4 * std::max(ctx / 256 + 1, 512) * hp.n_head * (hp.head_dim + 2) * 4);
+    apart_ = hp.ds41 ? buf(64) : buf((size_t)4 * std::max(ctx / 256 + 1, 512) * nh_a * (hp.head_dim + 2) * 4);
     // rows of a speculative verification pass or a batched pass over the slots
     // (DFlash2's head writes block - 1 draft rows whatever the drafts kept)
     batch_rows_ = std::min(16, std::max({1 + max_drafts(), opt.slots, 1, dfl_ ? dfl_B_ : 1}));

@@ -1129,9 +1129,10 @@
     const std::string mp = "blk." + std::to_string(hp.n_layer) + ".";
     const size_t g_mtp = gpu_bytes;
     struct MtpBytes { Engine& e; size_t g0; ~MtpBytes() { e.mem_mtp_ += e.gpu_bytes - g0; } } mtp_bytes{*this, g_mtp};
-    if (opt.mtp && opt.mtp_block && pp_last() && f_.find(mp + "nextn.eh_proj.weight")) {
-      struct MtpLoadLocal { bool& flag; bool saved; ~MtpLoadLocal() { flag = saved; } } mtp_load_local{mtp_tp_local_, mtp_tp_local_};
-      mtp_tp_local_ = tp_on() || mtp_tp_local_;
+    bool mtp_here = opt.mtp && opt.mtp_block && pp_last() && f_.find(mp + "nextn.eh_proj.weight");
+    if (mtp_here && opt.tp_size > 1) mtp_here = mtp_split_place(mp);  // (a split: GPU 0 only, if it fits)
+    if (mtp_here) {
+      MtpDims mtp_dims(*this);
       has_mtp = mtp_block_ = true;
       mtp_.il = hp.n_layer;
       if (hp.hc) {  // (Flash Next, QUEUE F34: a layer as its others, with the mixers; no PLE)
@@ -1149,7 +1150,7 @@
       if (hp.moe) {
         const uint64_t sb0 = stream_bytes_;
         load_moe(mtp_, mp);
-        if (mtp_ext_ && stream_) {  // (not in the model's expert file: all of them on the GPU)
+        if ((mtp_ext_ || mtp_pin_) && stream_) {  // (not in the model's expert file: all of them on the GPU)
           stream_bytes_ = sb0;
           if (!opt.dry) pin_mtp_experts(mtp_);
           else gpu_bytes += pin_bytes(mtp_.il);

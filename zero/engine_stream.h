@@ -21,7 +21,7 @@
     for (int il = 0; il <= hp.n_layer; ++il) {
       const std::string p = "blk." + std::to_string(il) + ".";
       // (an MTP head from a file of its own is not in the model's expert file: its experts are pinned, pin_mtp_experts)
-      if (il == hp.n_layer && mtp_ext_) continue;
+      if (il == hp.n_layer && (mtp_ext_ || mtp_pin_)) continue;
       if (f_.find(p + "ffn_gate_exps.weight") || f_.find(p + "ffn_gate_up_exps.weight")) pre[il] = p;
     }
     // (the expert types the kernels take, checked before the expert file is written: a BF16 Flash Next wrote its
