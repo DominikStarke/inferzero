@@ -305,6 +305,17 @@
     static const int e = getenv("ARC_XALL") ? (atoi(getenv("ARC_XALL")) != 0 ? 1 : 0) : -1;
     return e < 0 ? true : e == 1;  // (every GPU since 2026-12-03; before it, discrete cards only)
   }
+  // ARC_XSPLIT (layer_moe, the expert cache): a token whose layer has cached and missed experts runs the cached ones
+  // while the others are read, then the others. Off by default on Alchemist since 2026-12-10: lact-lab's A770 (#165,
+  // Windows, PCIe 4.0 x16, the golden prompt + 128, A B B A, the same logits bit for bit) Qwen4 35B precise
+  // (ARC_XCACHE_GB=4, ARC_XRAM_GB=8, 87 % hits) 24.97 -> 28.21 tok/s (+13.0 %), Tiel-Coder 35B-A3B (67 % hits)
+  // 17.20 -> 19.30 (+12.2 %) with it off. Kept where ARC_XCPU is on (its CPU experts run in the split path), so
+  // ARC_XCPU=1 on an A770 still splits. B-series and iGPUs: on, until their own A B. ARC_XSPLIT=1 / 0 force it
+  bool xe2_xsplit() const {
+    static const int e = getenv("ARC_XSPLIT") ? (atoi(getenv("ARC_XSPLIT")) != 0 ? 1 : 0) : -1;
+    if (e >= 0) return e == 1;
+    return zrt::integrated() || !cl_.sg8 || xcpu_on();
+  }
 
   // QUEUE 31.8: the XMX prompt GEMM's activations with 2D block loads (cl_intel_subgroup_2d_block_io, gemm.cl -DX2D): a
   // step's 8 token rows x 64 bytes in one 8b_8r32x2c load, the DPAS A operands as the hardware lays them out, instead of

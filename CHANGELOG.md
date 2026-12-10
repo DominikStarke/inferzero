@@ -2,6 +2,13 @@
 
 ## 2026-12-10 (unreleased)
 
+- **Alchemist cards (A770 / A750 / A580): MoE generation 12-13 % faster with streamed experts (#165).** When a
+  token's MoE layer had experts both in the card's cache and not, the cached ones ran first while the others were
+  read, then the others (`ARC_XSPLIT`). On an A770 that cost more than it saved: lact-lab measured Qwen4 35B
+  (precise, 87 % of the experts in the cache) 24.97 -> 28.21 tok/s and Tiel-Coder 35B-A3B (67 %) 17.20 -> 19.30 with
+  it off. Off by default there now; the text is the same bit for bit. `ARC_XSPLIT=1` turns it back on; with
+  `ARC_XCPU=1` it stays on. B-series cards and iGPUs: unchanged.
+
 - **New: MTP drafting on a split model (`--gpus N --mtp`, #160 by catduckgnaf).** GPU 0 holds and runs the MTP
   layer; every shard applies its part of the output head to the draft and verifies the same tokens. On three Pro
   B50s the 27B generates 40-44 % faster with 3 drafts, the same text as without drafting. MoE models gain less, or
