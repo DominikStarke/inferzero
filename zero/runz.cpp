@@ -498,8 +498,8 @@ static void spill_report(double s, int max_chunk, int ctx, const std::vector<int
 // --spill-scan on a tensor split (--gpus N): the one-GPU scan's passes through the TpEngine, so every shard builds the
 // forms it takes (each shard's share of the rows, the kv-head split's attention) and the sums' kernels (tp.cl). The
 // forms are recorded by name and build options, so the shards' identical ones are one row. Not here: --spill-dry (the
-// sums run between the shards' kernels; a dry pass would read sums no kernel wrote) and drafting (no drafter on a split
-// model yet). #131 item 5
+// sums run between the shards' kernels; a dry pass would read sums no kernel wrote). Drafting runs when GPU 0 placed
+// the MTP layer (--mtp): one step through every shard, TpEngine::draft_step. #131 item 5
 static int run_tp_spill_scan(const std::string& model, const EngineOptions& eo, int gpus, int spill_depth,
                              bool scan_slots, bool spill_dry, std::vector<std::string> not_reached) {
   TpEngine tp(model, eo, gpus);
@@ -534,7 +534,20 @@ static int run_tp_spill_scan(const std::string& model, const EngineOptions& eo, 
   const int tok = 1000 % vmax;
   if (last > 1) tp.forward(&tok, 1);  // (one token after the longest pass: generation's attention over that context)
   tp.reset();
-  not_reached.push_back("drafting (no drafter on a split model yet)");
+  bool drafted = false;
+  if (tp.mtp_drafting()) {  // (GPU 0 placed the MTP layer: one drafting step through every shard, then its verification pass)
+    try {
+      const int nd = tp.draft_step(tok, std::max(1, e0.opt.mtp_drafts));
+      drafted = nd > 0;
+      if (!drafted) not_reached.push_back("drafting (the step made no drafts)");
+    } catch (const std::exception& e) {
+      not_reached.push_back(std::string("drafting (") + e.what() + ")");
+    }
+    tp.reset();
+  } else {
+    not_reached.push_back(eo.mtp ? "drafting (MTP is off on this split: the MTP layer did not fit on GPU 0, or this model has no usable MTP block)"
+                                 : "drafting (MTP is off on this split: run with --mtp)");
+  }
   bool batched = false;
   if (scan_slots) try {  // (two slots in one batched pass: the server's batched forms)
     if (tp.batch_ok() && tp.slot_count() >= 2) {
@@ -573,7 +586,7 @@ static int run_tp_spill_scan(const std::string& model, const EngineOptions& eo, 
     not_reached.push_back("position " + std::to_string(spill_depth) + " (ctx " + std::to_string(e0.ctx) + ")");
   }
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  spill_report(s, e0.max_chunk, e0.ctx, Ts, false, false, batched, depth, not_reached);
+  spill_report(s, e0.max_chunk, e0.ctx, Ts, false, drafted, batched, depth, not_reached);
   return 0;
 }
 

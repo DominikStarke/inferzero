@@ -1145,6 +1145,23 @@ class TpEngine {
   int batch_rows() const { return shards_[0]->batch_rows(); }
   bool batch_ok() const { return shards_[0]->batch_ok(); }
   void bind(int s) { run_all([&](int r) { shards_[r]->bind(s); }); }
+  // One drafting step on every shard (runz --spill-scan): a token forwarded, mtp_draft, the verification pass of the
+  // drafts, verify_done(0). Every shard makes the same calls, as they meet at the barriers. Only when GPU 0 placed the
+  // MTP layer (mtp_drafting()); returns the number of drafts made.
+  bool mtp_drafting() const { return comm_.mtp_on; }
+  int draft_step(int tok, int max_drafts) {
+    std::vector<int> n(n_, 0);
+    run_all([&](int r) {
+      Engine& s = *shards_[r];
+      s.forward(&tok, 1);
+      const std::vector<int> d = s.mtp_draft(tok, max_drafts);
+      n[r] = (int)d.size();
+      if (d.empty()) return;
+      s.verify(tok, d);
+      s.verify_done(0);
+    });
+    return n[0];
+  }
   // One generation step of several slots (row b: the next token of slots[b]), as Engine::forward_batch: a step's sums
   // carry B rows for the latency of one. Returns B rows of the full vocabulary's logits.
   const std::vector<float>& forward_batch(const std::vector<int>& slots, const std::vector<int>& toks) {

@@ -825,6 +825,10 @@
   // publishes its slice's max and sum of exponentials, GPU 0 combines them (the global softmax of the chosen token) and
   // publishes stop or continue, so no shard decides alone.
   std::vector<float> mtp_row_scratch_;
+  static bool mtp_trace_on() {  // (ARC_MTP_TRACE=1: the split drafter's placement and draft-id lines)
+    static const bool e = getenv("ARC_MTP_TRACE") && atoi(getenv("ARC_MTP_TRACE")) != 0;
+    return e;
+  }
   std::vector<int> mtp_draft_split(int tok, int max_drafts) {
     const int r = opt.tp_rank, E = hp.n_embd;
     const size_t E4 = (size_t)E * 4;
@@ -866,8 +870,7 @@
       if (mtp_stop_agree(*mx, softmax_den(&*first, nl, *mx))) break;  // (not confident: one draft only)
     }
     collect_profile();
-#ifndef NDEBUG
-    {
+    if (mtp_trace_on()) {
       static int mtp_debug_trace_steps = 0;
       if (mtp_debug_trace_steps < 300) {
         std::string ids;
@@ -879,7 +882,6 @@
       }
       ++mtp_debug_trace_steps;
     }
-#endif
     return drafts;
   }
   // `tok` is the next token (sampled, not yet processed; it goes to position pos). Returns up to `max_drafts` greedy
@@ -952,10 +954,9 @@
       mtp_rows(&d, mtp_h_, 1, pos + 1 + k, true, mtp_h_);
     }
     collect_profile();
-#ifndef NDEBUG
     // Emit rank-local draft IDs for the first 300 MTP steps. The GPU test harness compares
     // these logs across tensor shards; keep the drafter itself free of cross-shard traffic.
-    if (tp_on()) {
+    if (tp_on() && mtp_trace_on()) {
       static int mtp_debug_trace_steps = 0;
       if (mtp_debug_trace_steps < 300) {
         std::string ids;
@@ -967,7 +968,6 @@
       }
       ++mtp_debug_trace_steps;
     }
-#endif
     return drafts;
   }
   // Main-model pass over [tok, drafts...] at positions pos, pos+1, ... Returns the logits of every row (row i

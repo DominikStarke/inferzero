@@ -210,9 +210,7 @@
     if (opt.tp_rank != 0) {
       if (!hp.hc && f_.find(mp + "nextn.shared_head_norm.weight"))
         shnorm_ = load_f32(mp + "nextn.shared_head_norm.weight");
-#ifndef NDEBUG
-      if (!opt.dry) zlog::eprintf("MTP_PLACEMENT rank=%d bytes=0 (not loaded here: the MTP layer is on rank 0)\n", opt.tp_rank);
-#endif
+      if (!opt.dry && mtp_trace_on()) zlog::eprintf("MTP_PLACEMENT rank=%d bytes=0 (not loaded here: the MTP layer is on rank 0)\n", opt.tp_rank);
       return false;
     }
     if (hp.hc) {
@@ -229,11 +227,9 @@
     const double sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0 ? (double)opt.tp_size : 1.0;
     const double left = (double)device_mem() / sim - driver_slack() - (double)gpu_bytes;
     const bool fit = w + kv + scratch <= left;
-#ifndef NDEBUG
-    if (!opt.dry)
+    if (!opt.dry && mtp_trace_on())
       zlog::eprintf("MTP_PLACEMENT rank=0 bytes=%.0f (weights %.0f, kv %.0f, scratch %.0f) left=%.0f fit=%d\n", w + kv + scratch, w,
                     kv, scratch, left, fit ? 1 : 0);
-#endif
     if (fit) return true;
     if (!opt.dry)
       LOG_WRN("--mtp with --gpus %d: the MTP head needs %.2f GiB on GPU 0 (weights %.2f, KV cache %.2f, buffers %.2f) but %.2f GiB are left there: "
