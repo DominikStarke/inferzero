@@ -3,7 +3,7 @@
 # same (change both together). Paste the whole output into the GitHub issue.
 #   .\bench\gpu_sweep.ps1 -Model <Qwen3.8 27B or another dense gguf> [-MoeModel <35B-A3B or Flash Next gguf>]
 #        [-DFlash <DFlash2 drafter folder>] [-Device N] [-Quick] [-Phases GPXDTKM] [-Contexts 512,4096,32768,max] [-Fresh]
-#        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll] [-AttnKit]
+#        [-AttnContexts 4096,16384,32768] [-AttnPlans "plan;plan;..."] [-AttnAbba] [-AttnAll] [-AttnKit] [-AttnDec]
 #        [-Grf [-GrfModels a.gguf,b.gguf]] [-WaitS 600]
 # -Grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (-Model, -MoeModel,
 #   -GrfModels; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at ARC_GRF=all=128
@@ -49,6 +49,12 @@
 #      prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A context
 #      that does not fit (runz --must-fit) is skipped with a line. -Model alone: only the dense part; -MoeModel alone:
 #      only the MoE part. It prints the expected time once the models are probed;
+#      the kit's decode part, on Qwen4 / Flash Next's precise mode (attn_fa, one token a step): its work-group's z size
+#      (fz 1-16) and, where the build has them, fcomb / fgate (the decode split's combine and the gate inside the
+#      attention, as plan keys), each against the defaults: tg128 after a 512 and a 4K prompt, A B B A, with --prof-gen
+#      (attention + attn_combine + attn_gate_quant's ms); 32K for those whose both 4K pairs beat the drift (-Quick:
+#      none); each candidate's plan line (T 1 -> attn_fa) and its 4K logits. -AttnDec (with -Phases A): that part
+#      alone, -MoeModel's precise mode only;
 #   X  8-lane XMX GPUs (A-series, the Arc 140T): bin\xw_peak --all, every form of the prompt GEMM (~600 tiles, work-
 #      groups, local memory stages, prefetches; each built, spills dropped, timed after an untimed launch, the best
 #      checked bit for bit), then its best 3 per chunk size as the engine's switches in the model at each context,
@@ -84,6 +90,7 @@ param(
   [switch]$AttnAbba,
   [switch]$AttnAll,
   [switch]$AttnKit,
+  [switch]$AttnDec,
   [switch]$Grf,
   [string[]]$GrfModels = @(),
   [string]$XwArgs = "",
@@ -107,6 +114,7 @@ function Wait-Limit([string[]]$a) {
   }
   [string][int][Math]::Ceiling($WaitS + $tk / 20.0)
 }
+if ($AttnDec) { $AttnKit = [switch]$true }  # (-AttnDec: the kit's decode part alone)
 $GrfModels = @(@($GrfModels) | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $Model -and -not (($AttnKit -or $Grf) -and $MoeModel) -and -not ($Grf -and $GrfModels.Count)) { throw "-Model is needed (-AttnKit takes -Model, -MoeModel or both; -Grf those and -GrfModels)" }
 foreach ($g in $GrfModels) { if (-not (Test-Path $g)) { throw "-GrfModels: not found: $g" } }
@@ -640,14 +648,100 @@ function Kit-Gdn($e, [string]$sw = "ARC_GDN_CONV_EPI") {
     ((F (100 * $drift)) + " %"), $(if ($win) { "yes" } else { "no" }), $lg)
   if ($h.note) { Write-Output ("note: " + $h.note) }
 }
+# --- the kit's decode part (-AttnDec alone): the precise mode's attn_fa at one token a step. Candidates: fz (the
+# work-group's z size: sub-groups over the (head group, split) pairs), and fcomb / fgate where the plan line has them
+# (each flipped, then both); tg128 after 512 / 4K (A B B A, --prof-gen), 32K for 4K's winners
+function Dec-Cands($p) {
+  $c = [System.Collections.Generic.List[string]]::new(); $v = $p.vals
+  if ($p.route -ne 'attn_fa' -or -not $v.ContainsKey('fz')) { return $c.ToArray() }
+  foreach ($z in 1, 2, 4, 8, 16) { if ($z -ne $v.fz) { $c.Add("fz=$z") } }
+  $fl = @('fcomb', 'fgate' | Where-Object { $v.ContainsKey($_) })
+  foreach ($k in $fl) { $c.Add("$k=" + (1 - $v[$k])) }
+  if ($fl.Count -eq 2) { $c.Add((@($fl | ForEach-Object { "$_=" + (1 - $v[$_]) }) -join ',')) }
+  $c.ToArray()
+}
+# (ARC_GEMM_PLAN=1: the plan's lines, the decode's "T 1 -> attn_fa" one printed per candidate)
+function Dec-Set([string]$base, [string]$x) { (($base, $(if ($x) { "ARC_ATTN_PLAN=$x" } else { "" }), "ARC_GEMM_PLAN=1") | Where-Object { $_ }) -join " " }
+# tg128 after a c-token prompt, with --prof-gen: the attention kernels' ms over the profiled steps, the plan's text
+function Dec-Run([string]$m, [string]$sset, [int]$c) {
+  $o = Invoke-Runz $m $sset @("--bench-pp", "$c", "--n", "128", "--prof-gen", "--must-fit")
+  $rows = Prof-Rows $o; $at = 0.0; $tot = 0.0
+  foreach ($k in $rows.Keys) { $tot += $rows[$k]; if ($k -in "attention", "attn_combine", "attn_gate_quant") { $at += $rows[$k] } }
+  $pt = ""; foreach ($l in $o) { if (-not $pt -and $l -match '\| T 1 -> attn_fa[^|]*\| ([^|]*)\|') { $pt = $Matches[1].Trim() } }
+  $n = $o | Where-Object { $_ -match 'ARC_ATTN_PLAN=[^:]*: ' } | Select-Object -First 1
+  @{ tg = (TG $o); attn = $at; total = $tot; plan = $pt; nofit = [bool]($o | Where-Object { $_ -match 'inferzero: does not fit' }); fail = (Err-Of $o)
+     note = $(if ($n) { ($n -replace '^.*?ARC_ATTN_PLAN=[^:]*: ', '').Trim() } else { "" }) }
+}
+function Dec-Abba([string]$m, [string]$sdef, [string]$s, [int]$c) {
+  $a1 = Dec-Run $m $sdef $c; if ($a1.nofit) { return @{ nofit = $true } }
+  $b1 = Dec-Run $m $s $c; $b2 = Dec-Run $m $s $c; $a2 = Dec-Run $m $sdef $c
+  $ok = $a1.tg -gt 0 -and $a2.tg -gt 0 -and $b1.tg -gt 0 -and $b2.tg -gt 0
+  $drift = if ($ok) { [Math]::Abs($a2.tg / $a1.tg - 1) } else { 0 }
+  $bar = 1 + [Math]::Max($drift, 0.005)
+  $win = $ok -and $b1.tg -gt $a1.tg * $bar -and $b2.tg -gt $a2.tg * $bar
+  @{ a1 = $a1; b1 = $b1; b2 = $b2; a2 = $a2; ok = $ok; drift = $drift; win = $win; nofit = $false; note = $b1.note; plan = $b1.plan
+     fail = $(if ($ok) { "" } else { @($b1.fail, $b2.fail, $a1.fail, $a2.fail) | Where-Object { $_ } | Select-Object -First 1 }) }
+}
+function Dec-Model($e) {
+  Write-Output ""; Write-Output ("=== A, the attention kit's decode part: {0}" -f $e.label)
+  $p = $e.p
+  if ($p.route -ne 'attn_fa') { Write-Output "skipped: not the precise mode's float attention (attn_fa)"; return }
+  if (-not $p.vals.ContainsKey('fz')) { Write-Output "skipped: the plan line has no fz key (an older build)"; return }
+  if ($e.h0.h -eq "nofit") { Write-Output "skipped: a 4,096-token context does not fit this GPU (runz --must-fit)"; return }
+  $m = $e.m; $sdef = Dec-Set $e.base ""
+  $cands = @(Dec-Cands $p)
+  Write-Output ("{0} candidates: {1}" -f $cands.Count, ($cands -join '  '))
+  $hs = @{}; $live = @()
+  foreach ($x in $cands) {
+    $hs[$x] = Kit-Hash $m (Attn-Set $e.base $x)
+    if ($hs[$x].note -match 'left out|not known') { Write-Output ("{0}: left out: {1}" -f $x, $hs[$x].note) } else { $live += $x }
+  }
+  $lgOf = { param($x) $h = $hs[$x].h; if ($h -eq $e.h0.h) { "same" } elseif ($h -in "failed", "nofit") { $h } else { "differs: needs a KL check" } }
+  $ctx = if ($Quick) { @(512, 4096) } else { @(512, 4096, 32768) }
+  $go = @(); $shown = $false
+  foreach ($c in $ctx) {
+    $list = if ($c -eq 32768) { $go } else { $live }
+    Write-Output ""
+    if (-not $list.Count) { Write-Output ("--- tg128 after {0} tokens: {1}" -f $c, $(if ($c -eq 32768) { "no candidate beat the drift at 4K" } else { "no candidate" })); continue }
+    Write-Output ("--- tg128 after {0} tokens: A B B A (--bench-pp {0} --n 128 --prof-gen){1}" -f $c,
+      $(if ($c -eq 4096 -and $ctx -contains 32768) { "; a candidate goes on to 32K when both pairs beat the drift" } else { "" }))
+    $hd = $false; $nofit = $false
+    foreach ($x in $list) {
+      $r = Dec-Abba $m $sdef (Dec-Set $e.base $x) $c
+      if ($r.nofit) { $nofit = $true; break }
+      if (-not $shown -and $r.a1.plan) { Write-Output ("the defaults' decode plan: " + $r.a1.plan); $shown = $true }
+      if (-not $hd) {
+        Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,9} {8,4}  {9}" -f "plan (tg128 tok/s)", "A", "B", "B", "A", "B vs A", "drift", "attn ms", "wins", "logits at 4K")
+        $hd = $true
+      }
+      if (-not $r.ok) { Write-Output ("{0,-34} failed: {1}" -f $x, $(if ($r.note) { $r.note } elseif ($r.fail) { $r.fail } else { "no timing" })); continue }
+      $a = ($r.a1.tg + $r.a2.tg) / 2; $b = ($r.b1.tg + $r.b2.tg) / 2; $aa = ($r.a1.attn + $r.a2.attn) / 2; $ba = ($r.b1.attn + $r.b2.attn) / 2
+      Write-Output ("{0,-34} {1,8} {2,8} {3,8} {4,8} {5,9} {6,7} {7,9} {8,4}  {9}" -f $x, (F $r.a1.tg 2), (F $r.b1.tg 2), (F $r.b2.tg 2), (F $r.a2.tg 2), (Pct $b $a),
+        ((F (100 * $r.drift)) + " %"), (Pct $ba $aa), $(if ($r.win) { "yes" } else { "no" }), (& $lgOf $x))
+      Write-Output ("{0,-34} its plan: {1}" -f "", $(if ($r.plan) { $r.plan } else { "(no plan line)" }))
+      if ($c -eq 4096 -and $r.win) { $go += $x }
+    }
+    if ($nofit) { Write-Output ("{0} tokens skipped: the context does not fit this GPU (runz --must-fit)" -f $c); if ($c -eq 4096) { $go = @() }; continue }
+    if ($c -eq 4096 -and $ctx -contains 32768) { Write-Output ("to 32K: " + $(if ($go.Count) { $go -join '  ' } else { "none" })) }
+  }
+}
 function Attn-Kit([string]$kind) {
-  Write-Output ""; Write-Output ("=== A, the attention kit (-AttnKit): GPU kind {0}" -f $kind)
+  Write-Output ""; Write-Output ("=== A, the attention kit ({0}): GPU kind {1}" -f $(if ($AttnDec) { "-AttnDec, its decode part alone" } else { "-AttnKit" }), $kind)
   Start-Phase "A kit" 1
   $es = @()
-  if ($Model) { $es += Kit-Prep $Model "" ((Split-Path $Model -Leaf) + ", the defaults") $false $kind }
+  if ($Model -and -not $AttnDec) { $es += Kit-Prep $Model "" ((Split-Path $Model -Leaf) + ", the defaults") $false $kind }
   if ($MoeModel) {
     $e = Kit-Prep $MoeModel "" ((Split-Path $MoeModel -Leaf) + ", the defaults") $false $kind; $es += $e
-    if ($e.p.route -eq 'attn_fa') { $es += Kit-Prep $MoeModel "ARC_FN_PRECISE=0" ((Split-Path $MoeModel -Leaf) + ", the fast mode (ARC_FN_PRECISE=0)") $true $kind }
+    if ($e.p.route -eq 'attn_fa' -and -not $AttnDec) { $es += Kit-Prep $MoeModel "ARC_FN_PRECISE=0" ((Split-Path $MoeModel -Leaf) + ", the fast mode (ARC_FN_PRECISE=0)") $true $kind }
+  }
+  $de = @($es | Where-Object { $_.p.route -eq 'attn_fa' -and -not $_.qsa })
+  if ($AttnDec) {
+    if (-not $de.Count) { Write-Output "skipped: -AttnDec needs -MoeModel with a precise mode (Qwen4 / Flash Next; attn_fa in its plan)"; return }
+    $tot = 0.0; $per32 = 0.0
+    foreach ($e in $de) { $n = @(Dec-Cands $e.p).Count; $tot += $n * (2 * $e.L + 1.25 * $e.t4 + 4 * (2 * $e.L + 1.125 * $e.t4 + 4 * $e.g)); $per32 = [Math]::Max($per32, 4 * ($e.L + 10 * $e.t4 + 2 * $e.g)) }
+    Write-Output ("expected time: ~{0}, plus ~{1} for each candidate that goes on to 32K" -f (Fmt-T $tot), (Fmt-T $per32))
+    foreach ($e in $de) { try { Dec-Model $e } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
+    return
   }
   # (the GDN epi per DeltaNet model, never in the precise mode: its two-pass activations keep the separate gdn_conv)
   $gd = @(); foreach ($e in $es) { if ($e.p.gdn -and $e.p.route -ne 'attn_fa' -and -not ($gd | Where-Object { $_.m -eq $e.m })) { $gd += $e } }
@@ -662,10 +756,13 @@ function Attn-Kit([string]$kind) {
     $tot += 2 * $r32; $per32 = [Math]::Max($per32, 4 * $r32)
   }
   foreach ($e in $gd) { $tot += 2 * (2 * ($e.L + $e.t4 / 8) + $e.L + $e.t4 + 4 * ($e.L + $e.t4 + $e.g)) }
+  # (the decode part: each candidate's 4K logits, then tg128 twice a run (--prof-gen) after 512 and 4K, A B B A)
+  foreach ($e in $de) { $n = @(Dec-Cands $e.p).Count; $nc += $n; $tot += $n * (2 * $e.L + 1.25 * $e.t4 + 4 * (2 * $e.L + 1.125 * $e.t4 + 4 * $e.g)); $per32 = [Math]::Max($per32, 4 * ($e.L + 10 * $e.t4 + 2 * $e.g)) }
   Write-Output ("expected time: ~{0} ({1} candidates in {2} model / mode parts{3})" -f (Fmt-T $tot), $nc, $es.Count,
     $(if ($nc) { ", plus ~" + (Fmt-T $per32) + " for each candidate that goes on to 32K" } else { "" }))
   foreach ($e in $es) { try { Kit-Model $e $kind } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
   foreach ($e in $gd) { foreach ($sw in "ARC_GDN_CONV_EPI", "ARC_GDN_NORM_EPI") { try { Kit-Gdn $e $sw } catch { Write-Output ("{0}, {1}: stopped by an error, going on: {2}" -f $sw, $e.label, $_) } } }
+  foreach ($e in $de) { try { Dec-Model $e } catch { Write-Output ("{0}: stopped by an error, going on: {1}" -f $e.label, $_) } }
 }
 function Attn-Avg($a, $b) { if (-not $b) { return $a }; @{ pp = ($a.pp + $b.pp) / 2; attn = ($a.attn + $b.attn) / 2; tg = ($a.tg + $b.tg) / 2; note = $a.note } }
 function Attn-Sweep([string]$m, [string]$base, [string]$label, [bool]$qsa) {

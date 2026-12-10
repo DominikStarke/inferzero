@@ -311,6 +311,24 @@ The steps:
    default runs where no candidate runs there).
 5. Per DeltaNet model, `ARC_GDN_CONV_EPI=1` as defaults, it, it, defaults: tg128 after a 4K prompt, and its 4K logits,
    which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`. Then `ARC_GDN_NORM_EPI=1` the same way.
+6. The decode part, on Qwen4 / Flash Next's precise mode (`attn_fa` at one token a step). Its candidates:
+   - `fz=1`, `2`, `4`, `8`, `16` but the default: how many sub-groups a work-group holds, over the (head group, split)
+     pairs. The default is 16 (the old fixed size), set per GPU kind in `zero/gemm/kind_defaults.h`. The logits must
+     stay the same: each sub-group does the same work in any group.
+   - `fcomb` / `fgate` once the build has them: each flipped, then both.
+
+   Each candidate's 4K logits, then tg128 after a 512 and a 4K prompt, as defaults, it, it, defaults, with `--prof-gen`
+   for the attention kernels' ms (`attention`, `attn_combine`, `attn_gate_quant`). 32K only for those whose both 4K
+   pairs beat the drift. Each row also prints the candidate's decode plan line (`T 1 -> attn_fa`), so a key the
+   build left out shows. `-AttnDec` (sh `--attn-dec`) runs this part alone, on `-MoeModel`'s precise mode:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File bench\gpu_sweep.ps1 -MoeModel <Qwen4 or Flash Next> -Phases A -AttnDec
+   ```
+
+   ```bash
+   bash bench/gpu_sweep.sh --moe-model <Qwen4 or Flash Next> --phases A --attn-dec
+   ```
 
 Every run has `--must-fit`. A context that does not fit the GPU is skipped with a line, and the kit goes on. It prints
 the expected time once the models are probed, and goes on where it stopped when run again. The estimate comes from

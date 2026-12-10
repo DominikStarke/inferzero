@@ -62,6 +62,15 @@ struct KindAttn {
   bool q8_k4;
   int fa_gq_linux = 0;
   bool fa_vb = false;
+  // (attn_fa's sub-groups a work-group along its rows x splits, 1 / 2 / 4 / 8 / 16: the plan's fz, 2026-12-11. 16 on
+  //  every kind until a card measures less: its sub-groups share nothing, so any value gives the same words)
+  int fa_fz = 16;
+  // (attn_fa's decode split combined inside attn_fa by its last split to finish, no attn_combine launch: the plan's
+  //  fcomb, 2026-12-11. Off on every kind until a card measures it faster)
+  bool fa_fcomb = false;
+  // (attn_fa's output gated and quantized inside attn_fa, no attn_gate_quant launch: the plan's fgate, 2026-12-11.
+  //  Off on every kind until a card measures it faster)
+  bool fa_fgate = false;
 };
 // (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
 inline constexpr KindAttn kAttnDp4a{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};

@@ -80,6 +80,32 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, attn_fa's decode: plan keys `fz`, `fcomb`, `fgate` (opt-in, every default unchanged)**
+  (`zero/gemm/attn_plan.h`, `zero/gemm/kind_defaults.h`, `zero/engine_qwen.h` `qsa_float_attention`,
+  `zero/kernels/ops_attn.cl` `attn_fa`; `bench/gpu_sweep` `-AttnDec` / `--attn-dec`):
+  - `fz` (1 / 2 / 4 / 8 / 16, default 16): attn_fa's sub-groups a work-group. `fcomb=1`: the decode split's parts
+    combined in attn_fa by the last split of each row and head group, no `qsa_fa_combine` launch. `fgate=1`:
+    attn_gate_quant's work done in attn_fa for up to 8 rows, no `attn_gate_quant` launch.
+  - The same output bit for bit: the laptop, Qwen4 35B-A3B UD-IQ4_XS precise, `--dump-logits` after 64 / 512 / 4,096
+    prompt tokens + 16: every form (fz 1-16; fcomb 0 / 1; fgate with and without fcomb, with fz=1) equal to the
+    defaults. No spills: mtl at GQ 2; ocloc 26.40 bmg-g21 / bmg-g31 at GQ 4 and GQ 8 with u1 (0 scratch messages).
+  - The laptop's sweep (`gpu_sweep -Phases A -AttnDec -Quick`, `ARC_XCPU=0`, tg128 A B B A, tok/s B vs A /
+    attention ms):
+
+    | Plan | after 512 | after 4,096 |
+    |---|---|---|
+    | `fz=1` | +1.5 % (drift 4.0 %) / -15.2 % | +3.6 % (drift 3.5 %) / -28.5 % |
+    | `fz=2` | -0.9 % / +0.9 % | +0.7 % / -8.4 % |
+    | `fz=4` | -1.0 % / -0.8 % | +0.6 % / -8.2 % |
+    | `fz=8` | -0.5 % / -3.2 % | +0.6 % / -8.4 % |
+    | `fcomb=1` | -1.4 % / +9.5 % | -1.2 % / +14.4 % |
+    | `fgate=1` | -1.1 % / -0.2 % | +0.0 % / -0.1 % |
+    | `fcomb=1,fgate=1` | -1.6 % / +19.2 % | -1.3 % / +16.7 % |
+
+    At 512 each row's first B ran ~0.35 tok/s under its second (a first run's cost, not the plan's). The iGPU keeps
+    the defaults: a smaller `fz` trims the attention ~8 % at 4K but under 1 % of a token; the last split's combine
+    costs more than the launch it saves. Discrete cards, where a launch costs more, to be measured with the sweep.
+
 - **2026-12-10, `ARC_XCPU`'s default on discrete 16-lane cards: Flash Next only** (`zero/cpu/engine_xcpu.h`
   `xcpu_on`: `hp.hc && !hp.qwen4`; `scripts/options.tsv`):
   - Before: on for every standard MoE model on the B-series (and a Max). After: on for Flash Next only; other models
