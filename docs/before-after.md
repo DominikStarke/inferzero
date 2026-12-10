@@ -99,7 +99,7 @@ That property is what every speed change is held to:
     0.107 / 0.097, the file as is 0.0056 / 0.029. Such a file loses far more to its own mixers' rounding than to the
     requantization.
   - The other GPU kinds unchanged (the rule reads false there). Memory: a requantized matrix takes a quarter of its
-    f32 bytes (the MTP block's 6: ~4 MB less on the 140T).
+    f32 bytes (the MTP block's 6, about 12.6 M values: ~50 MB as f32, ~13 MB as Q8_0, ~37 MB less on the 140T).
 
 - **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
   (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):
