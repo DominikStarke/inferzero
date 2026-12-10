@@ -191,6 +191,7 @@
     // of a split token (ARC_XSPLIT_TAB below)
     cl_mem xtab_l = xc_ ? xc_->xtab[L.il] : nullptr;
     auto quant_h = [&] {
+      if (ex.dn_qin) return;  // (one token: moe_down_q quantizes h itself, -DDN_QIN, zero/gemm/strategies/expert.h)
       // (ex.q2dn: the per-16 sums too, msum_, the residual's slots_ x Fp / 16 shorts on, for the down's min term)
       cl_kernel k = kernel("moe", defs + (q2_ && q2mm_ ? " -DQ2M=" + std::to_string(q2m_hq_) + " -DQ2MS=" + std::to_string(q2m_sc_ / 4)
                                              : std::string()) +

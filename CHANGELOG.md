@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
+  experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
+  launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off
+  until a discrete card measures it. It applies to down rows with a vector decoder (IQ4_XS, Q4_0, Q6_K, the IQ
+  codebook types and others), not to K-quant down rows (Qwen4's UD files), padded experts (Flash Next, Inkling) or
+  two-pass modes (Gemma 4, Flash Next precise).
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once

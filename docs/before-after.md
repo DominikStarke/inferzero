@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, one token's MoE down kernel quantizes its own input: `moe_quant`'s launch gone, opt-in
+  (`ARC_MOE_DN_QIN=1`), bit for bit** (`zero/kernels/decode_moe.cl` moe_down_q -DDN_QIN dn_q32,
+  `zero/gemm/strategies/expert.h` plan_experts; plan-b60-generation step 2 (a)):
+  - With the switch, `moe_down_q` at one token reads the slot's f32 h from `moe_gateup_q`, and each lane quantizes
+    the 32-value block it multiplies in that step with `moe_quant`'s steps (the block's amax, the same products and
+    roundings). The `moe_quant` launch goes: one launch fewer a MoE layer.
+  - Where: the one-token vector path (down rows with a vector decoder: Q4_0, Q8_0, IQ4_NL, IQ4_XS, Q6_K, MXFP4, the
+    IQ1-IQ3 codebook types), not the down through decode + GEMM with mins (q2dn, which needs `moe_quant`'s sums).
+    Left out because no model on the laptop reaches them to check bit for bit: padded expert rows (Flash Next's 640
+    in 768, Inkling's padding: `-DFV`'s packed tail) and two passes (`-DQ2F`: Gemma 4, Flash Next precise). K-quant
+    down rows keep `moe_quant` (Qwen4's UD-IQ4_XS: every layer's down rows Q4_K, so the switch changes nothing there).
+  - Logits bit for bit, `runz --dump-logits`, 48 generated tokens, =0 against =1: Qwen3.6 35B-A3B UD-IQ4_XS (its
+    IQ4_XS and Q6_K down layers). Launches a token (`ARC_LAUNCH_STATS=1`): 632 -> 592.
+  - Registers: its Q6_K form spilled 64 bytes a thread at 128 on Meteor Lake (`--spill-scan`, 4 rows), so with the
+    switch that form is built at 256 (the scan then 0 of 83 forms; the logits the same). Other kinds unscanned.
+  - Speed on the laptop's 125H (the 35B, `--bench-pp 512 --n 128 --prof-gen`, =0 / =1 / =1 / =0 / =0 / =1, before
+    the Q6_K form's 256 registers: its 128-register build spilled there, so its time is the rebuild's at 256): tg128
+    20.45 / 21.69 / 20.96 / 20.68 / 19.84 / 20.44 tok/s, =1 +3.5 % on average but inside the laptop's drift. The
+    profile is the firmer number: `moe_down` 554 -> 596 ms over 128 tokens against `moe_quant`'s 29 ms gone, the
+    kernels +0.10 ms a token (+2 %), the launches 40 fewer. So opt-in: a discrete card, where a token's launches
+    weigh more against its kernels, to measure (the B60's `--prof-gen` A B B A).
+  - A first form, h quantized once per work-group into local memory behind a barrier, was bit for bit too but
+    slower (the 35B tg128 21.66 -> 21.43, `moe_down` +10 %): dropped.
+  - Defaults unchanged (the launch budget's 35B row equal). No extra memory.
 - **2026-12-10, the B-series' verification GEMV `gemv_mt_v` at 256 registers from rows x tokens 20 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_v_grf256_from, `strategies/gemv.h` plan_gemv_mt; #121):
   - manoreken2's Pro B60 (Windows, .10.01, the 27B GSQ IQ3_S `--mtp --spill-scan`) printed 22 `gemv_mt_v` forms
