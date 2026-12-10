@@ -2130,6 +2130,18 @@ struct ClRt {
     static int n = 1;
     return n;
   }
+  // Whether this run wants Level Zero Sysman (ZES_ENABLE_SYSMAN): only a layer split's auto VRAM shares read it (the
+  // cross-process free VRAM through zesMemoryGetState, issue #163), so runz and the server ask for it there alone;
+  // a user's own ZES_ENABLE_SYSMAN is never touched
+  static bool& use_sysman() {
+    static bool on = false;
+    return on;
+  }
+  // the env var before the process's first zeInit (Sysman cannot be turned on after it): ze_start's, or the server's
+  // earlier NPU zeInit(0)
+  static void enable_sysman() {
+    if (use_sysman() && !getenv("ZES_ENABLE_SYSMAN")) plat::set_env("ZES_ENABLE_SYSMAN", "1");
+  }
   // A split's GPU order from the GPUs' host links (issue #113; the ranking and its cache: src/gpu_order.h). Only the
   // first n GPUs of the driver's list (the ones the split takes, or those ZE_AFFINITY_MASK leaves) are ordered, never
   // others chosen: GPU 0 becomes the best-linked of them, a link within 15 % of the best a tie in the driver's order.
@@ -2228,6 +2240,7 @@ struct ClRt {
     //  on the card that hung included: a call that blocks there ends the process with code 3, as the marker would have)
     if (!gpufail::pending_probe.empty()) probe_watchdog(true);
     if (!ze_load()) { zlog::eprintf("cannot load ze_loader.dll (Level Zero)\n"); return false; }
+    enable_sysman();  // (Sysman on before zeInit, only where it is wanted: enable_sysman)
     ZE_CHECK(zeInit(1));
     // the first driver whose device is a GPU (zeInit(1) lists GPU drivers only; after a zeInit(0) of the NPU
     // experiment, ARC_NPU=1, the NPU's driver is listed too and could come first)
