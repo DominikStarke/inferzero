@@ -207,6 +207,8 @@
   sampled from the model's distribution, so the output is unchanged (checked: identical answers at every draft
   count). `--mtp-drafts N`: inferzero 1–7 (default 7 for the 27B, 3 for it on the B-series cards, 7 whenever
   DFlash2 drafts, 5 for the 35B, 3 for the 4B and Flash Next, 2 for the 9B; Gemma 4's drafters always draft 3).
+  `--mtp-min-p P` (as runz's): a further draft only while the MTP block gives the last one at least this probability
+  (default 0.5; lower drafts more, higher fewer). The output is the same at any value.
   `--mtp-model FILE` (implies `--mtp`): an MTP head in a file of its own, such as Flash Next's
   `mtp-Qwen3.8-Flash-Next-Q4_0.gguf` or `-Q8_0.gguf`; without it the server takes an `mtp-*.gguf` next to the model.
   A dense Qwen3.5 / 3.8 fine-tune shipped without an MTP block can borrow its base model's: `--mtp-model` with the

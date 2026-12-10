@@ -1246,7 +1246,7 @@ static int server_main(int argc, char** argv) {
       {"--mtp", ""}, {"--mtp-model", "an MTP head .gguf"}, {"--dflash", "a DFlash2 drafter folder (with model.safetensors)"}, {"--dspark", "a DSpark drafter .gguf"}, {"--no-dflash", ""},
       {"--draft", "auto, mtp or dflash"}, {"--mmproj", "an mmproj .gguf file"}, {"--no-mmproj", ""},
       {"--image-min-tokens", "a number of tokens"}, {"--image-max-tokens", "a number of tokens"},
-      {"--mtp-drafts", "a number, e.g. 3"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""},
+      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""},
       {"--kernels", "a folder"}, {"--session-cache-gb", "GiB, 0 = off"}, {"--session-dir", "a folder"},
       {"--slots", "1..8"}, {"--gpus", "1..64"}, {"--split", "tensor or layer"}, {"--tensor-split", "shares a GPU, e.g. 3,1"},
       {"--no-swap", ""}, {"--no-web-tools", ""},
@@ -1379,6 +1379,7 @@ static int server_main(int argc, char** argv) {
     else if (a == "--image-min-tokens") so.img_min = atoi(next().c_str());
     else if (a == "--image-max-tokens") so.img_max = atoi(next().c_str());
     else if (a == "--mtp-drafts") so.eo.mtp_drafts = to_int(a, next());
+    else if (a == "--mtp-min-p") so.eo.mtp_min_p = (float)to_double(a, next());
     else if (a == "--think-budget") so.think_budget = to_int(a, next());
     else if (a == "--preserve-thinking") so.preserve_thinking = true;
     else if (a == "--kernels") so.eo.kernel_dir = next();
@@ -1470,6 +1471,8 @@ static int server_main(int argc, char** argv) {
     if (!so.ctx_auto && so.eo.ctx < 1) throw std::runtime_error("--ctx: expected 1 or more tokens (or auto)");
     if (so.eo.chunk < 0) throw std::runtime_error("--chunk: expected 0 (auto) or more tokens");
     if (so.eo.mtp_drafts < 0) throw std::runtime_error("--mtp-drafts: expected 0 or more");
+    if (!(so.eo.mtp_min_p >= 0.0f && so.eo.mtp_min_p <= 1.0f))  // (NaN too)
+      throw std::runtime_error("--mtp-min-p: expected a probability from 0 to 1");
     // the files and folders given, checked now: what each must be, said here instead of a later, vaguer error
     namespace fs = std::filesystem;
     auto check = [](const std::string& opt, const std::string& p, bool folder, const std::string& holds) {
@@ -1575,6 +1578,8 @@ static int server_main(int argc, char** argv) {
             "  --mtp-drafts N        drafts per step, Qwen 2..7 (default: Qwen 27B-class 7, on discrete cards 4 (Alchemist,\n"
             "                        B60 / B65 / B580) or 3 (B70 and others); 7 with DFlash2; Qwen MoE 5; 4B and Flash\n"
             "                        Next 3; 9B 2); Gemma 4's drafter always drafts 3\n"
+            "  --mtp-min-p P         draft a further token only while the MTP block gives the last one at least this\n"
+            "                        probability (default 0.5; lower: more drafts, higher: fewer)\n"
             "  --copy-draft          where the last tokens appeared earlier in the conversation, draft what followed\n"
             "                        them there (copy drafting; the same text, verified as any drafts); with --mtp the\n"
             "                        MTP block drafts where nothing repeats, without it such a token decodes alone\n"

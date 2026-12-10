@@ -2,6 +2,10 @@
 
 ## 2026-12-10 (unreleased)
 
+- **The server: `--mtp-min-p P`, as runz has had (#160).** With `--mtp`, a further token is drafted only while the
+  MTP block gives the last one at least this probability (default 0.5, as before). Lower drafts more, higher fewer;
+  the output is the same at any value. A value outside 0 to 1 is refused at start.
+
 - **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
   last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
   On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->
