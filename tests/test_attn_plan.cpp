@@ -426,6 +426,39 @@ int main() {
     check(q0 == 0 && qa == 128 && qb == 512 && qc == 0, std::string("QSA's shard target qsh, ") + hw.what + ": " +
                                                          std::to_string(q0) + " / " + std::to_string(qa) + " / " +
                                                          std::to_string(qb) + " / " + std::to_string(qc));
+    // (attn_fa's sub-groups a work-group, 2026-12-11: the kind's default (16 on every kind today), fz=1 / 2 / 4 / 8 /
+    //  16 taken, any other value left out with a note)
+    const int fz0 = gemm::plan_attention(in, env_of(Sw{})).fa_fz;
+    bool fz_ok = fz0 == gemm::kind_entry(in.kind).attn.fa_fz && fz0 == 16;
+    for (int v : {1, 2, 4, 8, 16}) {
+      Sw s;
+      const std::string pl = "fz=" + std::to_string(v);
+      s.plan = pl.c_str();
+      std::string notes;
+      fz_ok = fz_ok && gemm::plan_attention(in, env_of(s), &notes).fa_fz == v && notes.empty();
+    }
+    for (int v : {0, 3, 32}) {
+      Sw s;
+      const std::string pl = "fz=" + std::to_string(v);
+      s.plan = pl.c_str();
+      std::string notes;
+      fz_ok = fz_ok && gemm::plan_attention(in, env_of(s), &notes).fa_fz == fz0 &&
+              notes.find("fz=" + std::to_string(v) + " left out") != std::string::npos;
+    }
+    check(fz_ok, std::string("attn_fa's fz, ") + hw.what + ": default " + std::to_string(fz0));
+    // (attn_fa's split combined by its last split, 1b: off by default on every kind; fcomb=0 / 1 taken, 2 left out)
+    const bool fc0 = gemm::plan_attention(in, env_of(Sw{})).fa_fcomb;
+    bool fc_ok = fc0 == gemm::kind_entry(in.kind).attn.fa_fcomb && !fc0;
+    for (int v : {0, 1, 2}) {
+      Sw s;
+      const std::string pl = "fcomb=" + std::to_string(v);
+      s.plan = pl.c_str();
+      std::string notes;
+      const bool got = gemm::plan_attention(in, env_of(s), &notes).fa_fcomb;
+      fc_ok = fc_ok && (v < 2 ? got == (v == 1) && notes.empty()
+                              : got == fc0 && notes.find("fcomb=2 left out") != std::string::npos);
+    }
+    check(fc_ok, std::string("attn_fa's fcomb, ") + hw.what);
   }
   // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (Alchemist: 2; the B-series' Linux gq 8
   // spilled), off below; u1=0 / 1 by hand on any GPU

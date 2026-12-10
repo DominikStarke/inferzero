@@ -15,7 +15,10 @@
 //   auto the GPU kind's choice (the same as no route)
 // Keys: hs, tpw (attn_q8's q heads a sub-group and tokens a work-group), k4 (attn_q8 on DP4a: K's tile read as uint4,
 // 0 / 1, bit-identical; 4 q heads a sub-group or more; the Qwen routes, not Gemma's); pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
-// pf, pfd, grf, qre (attn_fx); gq (attn_fa's q heads a sub-group); dsg, dsmax, dgrf, kw8 (the decode split's target
+// pf, pfd, grf, qre (attn_fx); gq (attn_fa's q heads a sub-group); fz (attn_fa's sub-groups a work-group, 1 / 2 / 4 /
+// 8 / 16, bit-identical); fcomb (attn_fa's decode split combined by its last split, 0 / 1, no attn_combine launch);
+// fgate (attn_fa's output gated and quantized in attn_fa, 0 / 1, no attn_gate_quant launch);
+// dsg, dsmax, dgrf, kw8 (the decode split's target
 // sub-groups, keys a split at most, register file 128 / 256, 8-word K reads); qsl (QSA's decode split: 0 the earlier one,
 // 1 over the seen tiles, 2 that with a check), qsh (a tensor shard's own target for that split, 0 off); ds, dslen, dsfrom (attn_dsplit: -1 the
 // rules / 0 never / 1 every Qwen model, its keys a split, the position it starts at for fewer than 8 q heads a kv head).
@@ -140,6 +143,17 @@ struct AttnPlan {
   bool q8x_kind = false;
   int fa_gq = 1;  // attn_fa: q heads a sub-group
   bool fa_vb = false;  // attn_fa: value rows read and the output written as sub-group blocks (-DFA_VB, bit for bit)
+  // attn_fa: sub-groups a work-group along rows x splits (the launch's z), 1 / 2 / 4 / 8 / 16 (feat/attn-dec3 1a,
+  // 2026-12-11). Its sub-groups share no local memory and wait on no barrier, so any value is bit for bit; a work-group
+  // runs on one Xe core, and one token's attention at ~512 keys was 2-4 work-groups of 16 on a card of 20 cores
+  int fa_fz = 16;
+  // attn_fa's decode split (FA_QSA_SPLIT): its parts combined inside attn_fa by the last split of each row and head
+  // group to finish (a device-scope counter, reset by that split), in place of the qsa_fa_combine launch (1b)
+  bool fa_fcomb = false;
+  // attn_fa's output gated and quantized inside attn_fa (attn_gate_quant's work: by the sub-group that ends each head
+  // group's heads, the split's last with fcomb), in place of the attn_gate_quant launch (1c); the engine takes it only
+  // where attn_gate_quant would run: one sequence, no H8 output rotation
+  bool fa_fgate = false;
   bool fa_u1 = false;  // attn_fa: its key and value loops one row at a time (-DFA_U1, bit for bit): above 6 q heads a sub-group (Alchemist: 2)
   // up to 8 rows (attn_decode_rows): the key split's target sub-groups and longest split, the register file, 8-word K
   // reads; attn_dsplit: ds (-1 the rules, 0 never, 1 every Qwen model in the 2-head form), from ds_hpg q heads a kv
@@ -199,12 +213,12 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     bool set = false;
     int v = 0;
   };
-  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
+  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, fz, fcomb, fgate, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
   {
     const struct { const char* n; Kv* kv; } keys[] = {
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
-        {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
+        {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"fz", &fz},     {"fcomb", &fcomb}, {"fgate", &fgate}, {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
         {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh}};
     size_t i = 0;
     const std::string& s = env.plan;
@@ -353,6 +367,24 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   }
   // (its value rows as block reads: the kind's default, or vb=0 / 1)
   p.fa_vb = vb.set ? vb.v != 0 : k.fa_vb;
+  // (its sub-groups a work-group: the kind's default, or fz=1 / 2 / 4 / 8 / 16)
+  p.fa_fz = k.fa_fz;
+  if (fz.set) {
+    if (fz.v == 1 || fz.v == 2 || fz.v == 4 || fz.v == 8 || fz.v == 16) p.fa_fz = fz.v;
+    else note("fz=" + std::to_string(fz.v) + " left out: 1, 2, 4, 8 or 16");
+  }
+  // (its decode split combined by its last split: the kind's default, or fcomb=0 / 1)
+  p.fa_fcomb = k.fa_fcomb;
+  if (fcomb.set) {
+    if (fcomb.v == 0 || fcomb.v == 1) p.fa_fcomb = fcomb.v != 0;
+    else note("fcomb=" + std::to_string(fcomb.v) + " left out: 0 or 1");
+  }
+  // (its output gated and quantized in attn_fa: the kind's default, or fgate=0 / 1)
+  p.fa_fgate = k.fa_fgate;
+  if (fgate.set) {
+    if (fgate.v == 0 || fgate.v == 1) p.fa_fgate = fgate.v != 0;
+    else note("fgate=" + std::to_string(fgate.v) + " left out: 0 or 1");
+  }
   // (its loops one row at a time where 8 q heads a sub-group spill with two: ocloc 26.40 at 256 registers, bmg-g21 /
   //  bmg-g31 / lnl-m / ptl-h, GQ 8 plain / FA_QSA / FA_QSA_SPLIT 169 / 197 / 198 scratch messages, with FA_U1 0; GQ 6
   //  0 either way. The B-series' Linux default, gq 8, 2026-12-08; u1=0 / 1 by hand. Alchemist from 3 q heads: zchef2k's
@@ -405,7 +437,10 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
       snprintf(b, sizeof b, "nt %d nh %d pf %d pfd %d grf %d qre %d", p.fx_nt, p.fx_nh, p.fx_pf ? 1 : 0, p.fx_pfd,
                p.fx_grf128 ? 128 : 256, p.fx_qre ? 1 : 0);
       break;
-    case AttnRoute::Fa: snprintf(b, sizeof b, "gq %d vb %d u1 %d qsl %d qsh %d", p.fa_gq, p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0, p.qsl, p.qsh); break;
+    case AttnRoute::Fa:
+      snprintf(b, sizeof b, "gq %d vb %d u1 %d fz %d fcomb %d fgate %d qsl %d qsh %d", p.fa_gq, p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0,
+               p.fa_fz, p.fa_fcomb ? 1 : 0, p.fa_fgate ? 1 : 0, p.qsl, p.qsh);
+      break;
     case AttnRoute::Dec:
       snprintf(b, sizeof b, "split sg %d smax %d grf %d kw8 %d | dsplit %s from %d q heads, len %d, else from position %d",
                p.dec_sg, p.dec_smax, p.dec_grf128 ? 128 : 256, p.dec_kw8 ? 1 : 0,

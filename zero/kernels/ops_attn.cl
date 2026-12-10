@@ -262,6 +262,40 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #define FA_HP 1
 #define GQL GQ
 #endif
+#ifdef FA_FGATE
+// (-DFA_FGATE, the attention plan's fgate, feat/attn-dec3 1c, 2026-12-11: attn_gate_quant's work for one row's GQ heads
+//  from the head group's sub-group that ends them (each sub-group without the split, the last split with FA_FCOMB):
+//  the output read back in attn_gate_quant's layout (lane l: dims 16 l .. 16 l + 15), the gate from the q | gate
+//  projection, quant_store16 on the head's superblock (K = nh * 256: superblock h is head h); the same arithmetic in
+//  the same order, so the same int8 rows. The row of m == 0 also writes the zero rows from M_valid to M, as
+//  attn_gate_quant does for the rows past the tokens. Not with V4R (its rotation) or the H8 output (the engine's choice))
+#ifdef V4R
+#error "FA_FGATE: not with V4R"
+#endif
+#if defined(FA_QSA_SPLIT) && !defined(FA_FCOMB)
+#error "FA_FGATE: with FA_QSA_SPLIT only with FA_FCOMB"
+#endif
+inline void fa_gate_heads(__global const float* out, int m, int M_valid, int h0, int nh, __global const float* gqkv, int ldq,
+                          int Kq, int Mq, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
+  const int lane = get_sub_group_local_id(), d = 16 * lane;
+  sub_group_barrier(CLK_GLOBAL_MEM_FENCE);  // (the heads' rows written by every lane before any lane reads them back)
+  for (int r = 0; r < GQ; ++r) {
+    const int h = h0 + r, base = h * 256 + d;
+    const float16 ga = vload16(0, gqkv + (size_t)m * ldq + h * 512 + 256 + d), aa = vload16(0, out + (size_t)m * Kq + base);
+    const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7, ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};
+    const float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf};
+    float v[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
+    quant_store16(v, h, m, Mq, Kq, aq, asc, absum, act32);
+    if (m == 0) {
+#pragma unroll
+      for (int i = 0; i < 16; ++i) v[i] = 0.0f;
+      for (int mm = M_valid; mm < Mq; ++mm) quant_store16(v, h, mm, Mq, Kq, aq, asc, absum, act32);
+    }
+  }
+}
+#endif
 #define BC16(x, i) intel_sub_group_shuffle((x), (i))
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa(__global const float* q, __global const half* kc, __global const half* vc, int ctx, int nh,
@@ -274,6 +308,13 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #endif
 #ifdef FA_QLIST
                       , __global const int* tl, int tls
+#endif
+#ifdef FA_FCOMB
+                      , __global volatile int* fcnt
+#endif
+#ifdef FA_FGATE
+                      , __global const float* gqkv, int ldq, int Kq, int Mq, __global char* aq, __global float* asc,
+                      __global ushort* absum, int act32
 #endif
                       ) {
   const int lane = get_sub_group_local_id();
@@ -414,6 +455,56 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #endif
   }
   }  // (FA_HP: the next pass's heads)
+#ifdef FA_FCOMB
+  // (-DFA_FCOMB, the attention plan's fcomb, feat/attn-dec3 1b, 2026-12-11: qsa_fa_combine's work done here by the
+  //  last of the row's nsplits sub-groups of this head group to finish, in place of a second launch. Each sub-group
+  //  writes its parts, then a device-scope release and one count; the one that reads nsplits - 1 takes an acquire and
+  //  combines the GQ heads from the parts as qsa_fa_combine does (the maximum over the non-empty splits, then the
+  //  numerator and denominator over the splits in order, then one division a dim: the same sums in the same order),
+  //  and sets the count back to 0 for the next launch. No sub-group waits on another. The counts start at 0 when the
+  //  engine makes them (zero/engine_qwen.h)
+#ifndef FA_QSA_SPLIT
+#error "FA_FCOMB: only with FA_QSA_SPLIT"
+#endif
+  {
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release, memory_scope_device);
+    sub_group_barrier(CLK_GLOBAL_MEM_FENCE);  // (the parts of every lane written before lane 0 counts)
+    __global volatile int* cnt = fcnt + (size_t)m * (nh / GQ) + hg;
+    int last = 0;
+    if (lane == 0) last = atomic_inc(cnt) == nsplits - 1;
+    if (!sub_group_broadcast(last, 0)) return;
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
+    __global volatile const float* pv = (__global volatile const float*)parts;
+    for (int r = 0; r < GQ; ++r) {
+      const size_t base = ((size_t)m * nh + hg * GQ + r) * nsplits * 258;
+      float maximum = -INFINITY;
+      for (int s = 0; s < nsplits; ++s)
+        if (pv[base + (size_t)s * 258 + 257] > 0.0f) maximum = fmax(maximum, pv[base + (size_t)s * 258 + 256]);
+      float numerator[16], denominator = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) numerator[i] = 0.0f;
+      for (int s = 0; s < nsplits; ++s) {
+        const size_t at = base + (size_t)s * 258;
+        const float L = pv[at + 257];
+        if (L <= 0.0f) continue;
+        const float scale = exp(pv[at + 256] - maximum);
+#pragma unroll
+        for (int i = 0; i < 16; ++i) numerator[i] += pv[at + 16 * lane + i] * scale;
+        denominator += L * scale;
+      }
+      __global float* orow = out + ((size_t)m * nh + hg * GQ + r) * 256 + 16 * lane;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) orow[i] = denominator > 0.0f ? numerator[i] / denominator : 0.0f;  // (no key: 0)
+    }
+    if (lane == 0) *cnt = 0;
+#ifdef FA_FGATE
+    fa_gate_heads(out, m, M_valid, hg * GQ, nh, gqkv, ldq, Kq, Mq, aq, asc, absum, act32);
+#endif
+  }
+#endif
+#if defined(FA_FGATE) && !defined(FA_QSA_SPLIT)
+  fa_gate_heads(out, m, M_valid, hg * GQ, nh, gqkv, ldq, Kq, Mq, aq, asc, absum, act32);
+#endif
 }
 
 #ifdef FA_QSA_SPLIT

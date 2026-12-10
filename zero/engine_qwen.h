@@ -601,7 +601,9 @@
     }
     if (rows % 1000 < (long)T) zlog::eprintf("inferzero: qsl check: %ld rows, %ld differ\n", rows, bad);
   }
-  void qsa_float_attention(Layer& L, int T, int pos0, bool sparse) {
+  // (a_out >= 0, the plan's fgate (feat/attn-dec3 1c), up to 8 rows: attn_fa also gates and quantizes its output as
+  //  attn_gate_quant would, rows Mp, act32 a_out; true when it did, so layer_attn skips attn_gate_quant)
+  bool qsa_float_attention(Layer& L, int T, int pos0, bool sparse, int Mp = 0, int a_out = -1) {
     if (T > 8) {
       int nt = 0, nhw = 0;
       if (cl_kernel k = qsa_fx16_kernel(nt, nhw)) {
@@ -613,7 +615,7 @@
         // (--prof: f16 products on XMX; the sparse masks keep each row's top qsa_topk keys)
         launch_flops(attn_f_bytes(hp.n_head_kv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0), true);
         run("attention", k, 2, gws, lws);
-        return;
+        return false;
       }
     }
     const bool split = T <= 8 && pos0 + T > 128;
@@ -631,10 +633,14 @@
       const int tiles = qlist ? std::min(all, hp.qsa_topk / std::max(1, L.qr) + 2) : all;  // (seen tiles at most: a selected block each, the tail)
       ns = std::clamp((qsa_dec_sg() + hgs - 1) / hgs, 1, std::max(1, std::min(512 / T, tiles / 2)));
     }
+    // (the plan's fcomb, feat/attn-dec3 1b: the split's parts combined inside attn_fa by the last split of each row
+    //  and head group, counted in fa_cnt_ (zeroed when made, each count set back to 0 by that split), no combine launch)
+    const bool fcomb = split && attn_plan().fa_fcomb;
     const std::string defs = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq) + " -DFA_QSA" +
                              (split ? std::string(" -DFA_QSA_SPLIT") : fa_vb_def()) + (qlist ? " -DFA_QLIST" : "") +
                              fa_u1_def() + attn_fa_defs();
-    cl_kernel k = kernel("ops", defs, "attn_fa");
+    const bool fgate = a_out >= 0 && T <= 8 && (!split || fcomb);
+    cl_kernel k = kernel("ops", defs + (fcomb ? " -DFA_FCOMB" : "") + (fgate ? " -DFA_FGATE" + h8f_defs_ : std::string()), "attn_fa");
     int cap = ctx, nh = hp.n_head, nkv = hp.n_head_kv, pp = pos0, tt = T;
     int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
     set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, nkv, pp, tt, o_, qsa_mask_, qmw, qr);
@@ -644,15 +650,29 @@
       set_args(k, 14, qsa_tl_, tls);
       if (attn_plan().qsl == 2) qsa_list_check(L, T, pos0);
     }
-    size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)((T * ns + 15) / 16 * 16)}, lws[3] = {16, 1, 16};
+    if (fcomb) {
+      if (!fa_cnt_) {  // (a count per row (8 at most) and head group (nh at most), all 0)
+        std::vector<int> z((size_t)8 * hp.n_head, 0);
+        fa_cnt_ = buf(z.size() * sizeof(int), z.data());
+      }
+      set_args(k, qlist ? 16 : 14, fa_cnt_);
+    }
+    if (fgate) {  // (attn_gate_quant's arguments after the others)
+      int ldq = nh * hp.head_dim * 2 + 2 * nkv * hp.head_dim, K = nh * hp.head_dim, M = Mp, a32 = a_out;
+      set_args(k, 12 + (split ? 2 : 0) + (qlist ? 2 : 0) + (fcomb ? 1 : 0), big_, ldq, K, M, aq_, asc_, absum_, a32);
+    }
+    // (the plan's fz, feat/attn-dec3 1a: sub-groups a work-group along rows x splits; the spare ones return at once)
+    const int fz = attn_plan().fa_fz;
+    size_t gws[3] = {16, (size_t)(nh / fa_gq()), (size_t)((T * ns + fz - 1) / fz * fz)}, lws[3] = {16, 1, (size_t)fz};
     launch_flops(attn_f_bytes(nkv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0));
     run("attention", k, 3, gws, lws);
-    if (split) {
+    if (split && !fcomb) {
       cl_kernel combine = kernel("ops", defs + (attn_plan().qsl ? " -DFA_COMB_LDS" : ""), "qsa_fa_combine");  // (step 2)
       set_args(combine, 0, fa_part_, nh, ns, o_);
       size_t global[3] = {256, (size_t)nh, (size_t)T}, local[3] = {256, 1, 1};
       run("attn_combine", combine, 3, global, local);
     }
+    return fgate;
   }
   void layer_attn(Layer& L, int T, int Mp) {
     if (hp.qwen3) return layer_qwen3_attn(L, T, Mp);
@@ -711,11 +731,14 @@
     // (attn_ps whose work-group the built kernel cannot take: its keys go off, and the chunk takes the next route)
     cl_kernel kps = ar == gemm::AttnRoute::Ps ? attn_ps_kernel(hd) : nullptr;
     if (ar == gemm::AttnRoute::Ps && !kps) ar = attn_route(qsa, T, pos);
+    bool gated = false;  // (the attention gated and quantized its output itself: the plan's fgate)
     if (!batch_.empty()) {
       // (done above, per sequence)
     } else if (ar == gemm::AttnRoute::Fa && L.qr > 0) {
       attn_note(ar, T, qsa ? "float, sparse masks" : "float");
-      qsa_float_attention(L, T, pos, qsa);
+      // (the plan's fgate: only where attn_gate_quant would run below, not the H8 output's attn_gate_h8r, not V4R)
+      const bool fg = ap.fa_fgate && v4r_opt().empty() && (hp.hc || !h8_out_ok(L.wo, nh * hd, Mp, T));
+      gated = qsa_float_attention(L, T, pos, qsa, Mp, fg ? act32_for(true) : -1);
     } else if (qsa) {
       attn_note(ar, T, "sparse masks");
       qsa_attention(L, T, pos);
@@ -771,7 +794,7 @@
       tp_out("gemm_o", L.wo, Mp, a_out);
       return;
     }
-    {
+    if (!gated) {  // (attn_fa -DFA_FGATE did it: the plan's fgate)
       int K = nh * hd;
       set_args(k_attn_gate_, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

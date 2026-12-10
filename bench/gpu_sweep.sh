@@ -5,7 +5,7 @@
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
 #        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
 #        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
-#        [--attn-all] [--attn-kit] [--grf [--grf-models a.gguf,b.gguf]] [--wait-s 600]
+#        [--attn-all] [--attn-kit] [--attn-dec] [--grf [--grf-models a.gguf,b.gguf]] [--wait-s 600]
 # --grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (--model,
 #   --moe-model, --grf-models; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at
 #   ARC_GRF=all=128 and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (--quick: not run)
@@ -48,6 +48,12 @@
 #      of the prompt at 16K / 32K, and ARC_GDN_CONV_EPI=1 / ARC_GDN_NORM_EPI=1 A B B A (tg128 after a 4K prompt) per DeltaNet model. A
 #      context that does not fit (runz --must-fit) is skipped with a line. --model alone: only the dense part;
 #      --moe-model alone: only the MoE part. It prints the expected time once the models are probed;
+#      the kit's decode part, on Qwen4 / Flash Next's precise mode (attn_fa, one token a step): its work-group's z size
+#      (fz 1-16) and, where the build has them, fcomb / fgate (the decode split's combine and the gate inside the
+#      attention, as plan keys), each against the defaults: tg128 after a 512 and a 4K prompt, A B B A, with --prof-gen
+#      (attention + attn_combine + attn_gate_quant's ms); 32K for those whose both 4K pairs beat the drift (--quick:
+#      none); each candidate's plan line (T 1 -> attn_fa) and its 4K logits. --attn-dec (with --phases A): that part
+#      alone, --moe-model's precise mode only;
 #   then for G / P / M:
 #      H  the winners' logits against the defaults (a short prompt, --dump-logits, sha256): "same", or "differs: needs
 #         a KL check" (such a value can't be a default without one). Every logits run with ARC_XCPU=0 but ARC_XCPU's
@@ -84,7 +90,7 @@ die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
 MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
-ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; GRF=0; GRF_MODELS=(); WAIT_S=600
+ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; ATTN_DEC=0; GRF=0; GRF_MODELS=(); WAIT_S=600
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -97,6 +103,7 @@ while [ $# -gt 0 ]; do
     --attn-abba) ATTN_ABBA=1; shift ;;
     --attn-all) ATTN_ALL=1; shift ;;
     --attn-kit) ATTN_KIT=1; shift ;;
+    --attn-dec) ATTN_DEC=1; ATTN_KIT=1; shift ;;  # (the kit's decode part alone)
     --grf) GRF=1; shift ;;
     --grf-models) [ $# -ge 2 ] || die "--grf-models needs files (a.gguf,b.gguf)"; IFS=',' read -r -a GRF_MODELS <<< "$2"; shift 2 ;;
     --contexts) [ $# -ge 2 ] || die "--contexts needs a list (512,4096,32768,max)"; CONTEXTS="$2"; shift 2 ;;
@@ -700,12 +707,14 @@ kit_line() {  # plan logits
 # the kit's prep: each model (and mode) probed, its candidates, its defaults' 4K logits. For the expected time, from
 # the probe's own lines -> E_EST "L t4 g": a run's start (the load + 3 s), a 4K prompt (4,096 / pp512's tok/s), tg128
 # (128 / tg4's)
-E_N=0; declare -a E_M E_BASE E_LABEL E_QSA E_ROUTE E_PLAN E_CANDS E_H0 E_EST E_GDN
+E_N=0; declare -a E_M E_BASE E_LABEL E_QSA E_ROUTE E_PLAN E_CANDS E_H0 E_EST E_GDN E_DC E_FZ
 kit_prep() {  # model base label qsa kind
   local i=$E_N k; E_N=$((E_N + 1))
   E_M[$i]="$1"; E_BASE[$i]="$2"; E_LABEL[$i]="$3"; E_QSA[$i]="$4"; E_CANDS[$i]=""; E_H0[$i]=""; E_GDN[$i]=0
   attn_probe "$1" "$2" "$4"
   E_ROUTE[$i]="$A_ROUTE"; E_GDN[$i]="$A_GDN"
+  # (the decode part's candidates, from the same plan line)
+  dec_cands; E_DC[$i]="${D_CANDS[*]}"; E_FZ[$i]=0; [ -n "${A_V[fz]:-}" ] && E_FZ[$i]=1
   E_EST[$i]="$(LC_ALL=C awk -v l="${A_LOAD:-0}" -v r="${A_RATE:-0}" -v g="${A_TG:-0}" 'BEGIN { printf "%.1f %.1f %.1f", l / 1000 + 3, (r > 0 ? 4096 / r : 60), (g > 0 ? 128 / g : 30) }')"
   E_PLAN[$i]="$A_HPG q heads a kv head, $A_HD dims; prompt chunks $A_ROUTE ($(for k in "${!A_V[@]}"; do echo "$k ${A_V[$k]}"; done | sort | paste -sd, - | sed 's/,/, /g'))"
   { [ "$A_HPG" = 0 ] || [ -z "$A_ROUTE" ]; } && { E_ROUTE[$i]=""; return 0; }
@@ -779,14 +788,107 @@ kit_gdn() {  # index [switch]
   [ -n "$note" ] && echo "note: $note"
   return 0
 }
+# --- the kit's decode part (--attn-dec alone): the precise mode's attn_fa at one token a step. Candidates: fz (the
+# work-group's z size: sub-groups over the (head group, split) pairs), and fcomb / fgate where the plan line has them
+# (each flipped, then both); tg128 after 512 / 4K (A B B A, --prof-gen), 32K for 4K's winners
+dec_cands() {  # (after attn_probe) -> D_CANDS
+  D_CANDS=(); local z k s=""; local -a fl=()
+  { [ "$A_ROUTE" = attn_fa ] && [ -n "${A_V[fz]:-}" ]; } || return 0
+  for z in 1 2 4 8 16; do [ "$z" = "${A_V[fz]}" ] || D_CANDS+=("fz=$z"); done
+  for k in fcomb fgate; do [ -n "${A_V[$k]:-}" ] && { fl+=("$k"); D_CANDS+=("$k=$((1 - A_V[$k]))"); }; done
+  if [ ${#fl[@]} = 2 ]; then for k in "${fl[@]}"; do s+="${s:+,}$k=$((1 - A_V[$k]))"; done; D_CANDS+=("$s"); fi
+  return 0
+}
+# (ARC_GEMM_PLAN=1: the plan's lines, the decode's "T 1 -> attn_fa" one printed per candidate)
+dec_set() { DS="${1:+$1 }${2:+ARC_ATTN_PLAN=$2 }ARC_GEMM_PLAN=1"; }  # base plan -> DS
+# tg128 after a prompt, --prof-gen -> DR "tg attn total", DR_NOFIT, DR_PLAN, DR_NOTE, DR_FAIL
+dec_run() {  # model sset context
+  run "$1" "$2" --bench-pp "$3" --n 128 --prof-gen --must-fit
+  DR_NOFIT=0; grep -aq 'inferzero: does not fit' "$OUT" && DR_NOFIT=1
+  local tg at
+  tg="$(tg_of)"
+  at="$(prof_rows | LC_ALL=C awk -F '\t' '{ t += $2 } $1 == "attention" || $1 == "attn_combine" || $1 == "attn_gate_quant" { s += $2 } END { printf "%.1f %.1f", s + 0, t + 0 }')"
+  DR="${tg:-0} $at"
+  DR_PLAN="$(grep -aoE '\| T 1 -> attn_fa[^|]*\| [^|]*\|' "$OUT" | head -n 1 | sed -E 's/^\| T 1 -> attn_fa[^|]*\| //; s/ *\|$//')"
+  DR_NOTE="$(grep -aoE 'ARC_ATTN_PLAN=[^:]*: .*' "$OUT" | head -n 1 | sed -E 's/^ARC_ATTN_PLAN=[^:]*: //')"
+  DR_FAIL="$(err_of)"
+}
+# A B B A -> DA_A1 DA_B1 DA_B2 DA_A2 ("tg attn total"), DA_OK, DA_DRIFT, DA_WIN, DA_NOFIT, DA_NOTE, DA_PLAN, DA_FAIL
+dec_abba() {  # model sdef s context
+  DA_NOFIT=0; DA_OK=0; DA_WIN=0; DA_DRIFT=0; DA_NOTE=""; DA_PLAN=""; DA_FAIL=""
+  dec_run "$1" "$2" "$4"; DA_A1="$DR"; DA_A1_PLAN="$DR_PLAN"; local f1="$DR_FAIL"
+  [ "$DR_NOFIT" = 1 ] && { DA_NOFIT=1; return 0; }
+  dec_run "$1" "$3" "$4"; DA_B1="$DR"; DA_NOTE="$DR_NOTE"; DA_PLAN="$DR_PLAN"; local f2="$DR_FAIL"
+  dec_run "$1" "$3" "$4"; DA_B2="$DR"; local f3="$DR_FAIL"
+  dec_run "$1" "$2" "$4"; DA_A2="$DR"
+  read -r DA_OK DA_DRIFT DA_WIN <<< "$(LC_ALL=C awk -v a="$DA_A1" -v b="$DA_B1" -v c="$DA_B2" -v d="$DA_A2" 'BEGIN {
+    split(a, A1, " "); split(b, B1, " "); split(c, B2, " "); split(d, A2, " ")
+    ok = A1[1] > 0 && B1[1] > 0 && B2[1] > 0 && A2[1] > 0; dr = ok ? A2[1] / A1[1] - 1 : 0; if (dr < 0) dr = -dr
+    bar = 1 + (dr > 0.005 ? dr : 0.005); w = ok && B1[1] > A1[1] * bar && B2[1] > A2[1] * bar
+    printf "%d %.6f %d", ok, dr, w }')"
+  [ "$DA_OK" = 1 ] || DA_FAIL="$(printf '%s\n' "$f2" "$f3" "$f1" "$DR_FAIL" | grep -m1 .)"
+  return 0
+}
+dec_model() {  # index
+  local i=$1 m="${E_M[$1]}" c x sdef lg go="" hd nofit shown=0; local -a cands=() live=() list=() ctx=(512 4096 32768); declare -A KHS
+  echo; echo "=== A, the attention kit's decode part: ${E_LABEL[$i]}"
+  [ "${E_ROUTE[$i]}" = attn_fa ] || { echo "skipped: not the precise mode's float attention (attn_fa)"; return 0; }
+  [ "${E_FZ[$i]}" = 1 ] || { echo "skipped: the plan line has no fz key (an older build)"; return 0; }
+  [ "${E_H0[$i]}" = nofit ] && { echo "skipped: a 4,096-token context does not fit this GPU (runz --must-fit)"; return 0; }
+  dec_set "${E_BASE[$i]}" ""; sdef="$DS"
+  [ "$QUICK" = 1 ] && ctx=(512 4096)
+  read -r -a cands <<< "${E_DC[$i]}"
+  echo "${#cands[@]} candidates: $(printf '%s  ' "${cands[@]}" | sed 's/  $//')"
+  for x in "${cands[@]}"; do
+    attn_set "${E_BASE[$i]}" "$x"; kit_hash "$m" "$AS"; KHS[$x]="$KH"
+    if [[ "$KH_NOTE" =~ left\ out|not\ known ]]; then echo "$x: left out: $KH_NOTE"; else live+=("$x"); fi
+  done
+  for c in "${ctx[@]}"; do
+    if [ "$c" = 32768 ]; then read -r -a list <<< "$go"; else list=(${live[@]+"${live[@]}"}); fi
+    echo
+    if [ ${#list[@]} = 0 ]; then echo "--- tg128 after $c tokens: $([ "$c" = 32768 ] && echo "no candidate beat the drift at 4K" || echo "no candidate")"; continue; fi
+    echo "--- tg128 after $c tokens: A B B A (--bench-pp $c --n 128 --prof-gen)$([ "$c" = 4096 ] && [ "${#ctx[@]}" = 3 ] && echo "; a candidate goes on to 32K when both pairs beat the drift")"
+    hd=0; nofit=0
+    for x in "${list[@]}"; do
+      dec_set "${E_BASE[$i]}" "$x"
+      dec_abba "$m" "$sdef" "$DS" "$c"
+      [ "$DA_NOFIT" = 1 ] && { nofit=1; break; }
+      [ "$shown" = 0 ] && [ -n "$DA_A1_PLAN" ] && { echo "the defaults' decode plan: $DA_A1_PLAN"; shown=1; }
+      [ "$hd" = 1 ] || { printf '%-34s %8s %8s %8s %8s %9s %7s %9s %4s  %s\n' "plan (tg128 tok/s)" A B B A "B vs A" drift "attn ms" wins "logits at 4K"; hd=1; }
+      if [ "${KHS[$x]}" = "${E_H0[$i]}" ]; then lg=same; elif [ "${KHS[$x]}" = failed ] || [ "${KHS[$x]}" = nofit ]; then lg="${KHS[$x]}"; else lg="differs: needs a KL check"; fi
+      if [ "$DA_OK" != 1 ]; then printf '%-34s failed: %s\n' "$x" "${DA_NOTE:-${DA_FAIL:-no timing}}"; continue; fi
+      LC_ALL=C awk -v x="$x" -v lg="$lg" -v a="$DA_A1" -v b="$DA_B1" -v c="$DA_B2" -v d="$DA_A2" -v dr="$DA_DRIFT" -v w="$DA_WIN" 'BEGIN {
+        split(a, A1, " "); split(b, B1, " "); split(c, B2, " "); split(d, A2, " ")
+        pa = (A1[1] + A2[1]) / 2; pb = (B1[1] + B2[1]) / 2; aa = (A1[2] + A2[2]) / 2; ba = (B1[2] + B2[2]) / 2
+        printf "%-34s %8.2f %8.2f %8.2f %8.2f %9s %7s %9s %4s  %s\n", x, A1[1], B1[1], B2[1], A2[1],
+          (pa > 0 ? sprintf("%+.1f %%", (pb / pa - 1) * 100) : ""), sprintf("%.1f %%", 100 * dr), (aa > 0 ? sprintf("%+.1f %%", (ba / aa - 1) * 100) : ""),
+          (w == 1 ? "yes" : "no"), lg }'
+      printf '%-34s its plan: %s\n' "" "${DA_PLAN:-(no plan line)}"
+      [ "$c" = 4096 ] && [ "$DA_WIN" = 1 ] && go+="$x "
+    done
+    if [ "$nofit" = 1 ]; then echo "$c tokens skipped: the context does not fit this GPU (runz --must-fit)"; [ "$c" = 4096 ] && go=""; continue; fi
+    if [ "$c" = 4096 ] && [ "${#ctx[@]}" = 3 ]; then read -r -a list <<< "$go"; if [ ${#list[@]} -gt 0 ]; then echo "to 32K: $(printf '%s  ' "${list[@]}" | sed 's/  $//')"; else echo "to 32K: none"; fi; fi
+  done
+  return 0
+}
 attn_kit() {  # kind
-  local i j tot per32 nc ok dup; local -a gd=() cs
-  echo; echo "=== A, the attention kit (--attn-kit): GPU kind $1"
+  local i j tot per32 nc ok dup; local -a gd=() cs de=()
+  echo; echo "=== A, the attention kit ($([ "$ATTN_DEC" = 1 ] && echo "--attn-dec, its decode part alone" || echo "--attn-kit")): GPU kind $1"
   phase_start "A kit" 1
-  [ -n "$MODEL" ] && kit_prep "$MODEL" "" "$(basename -- "$MODEL"), the defaults" 0 "$1"
+  [ -n "$MODEL" ] && [ "$ATTN_DEC" != 1 ] && kit_prep "$MODEL" "" "$(basename -- "$MODEL"), the defaults" 0 "$1"
   if [ -n "$MOE_MODEL" ]; then
     kit_prep "$MOE_MODEL" "" "$(basename -- "$MOE_MODEL"), the defaults" 0 "$1"
-    [ "${E_ROUTE[$((E_N - 1))]}" = attn_fa ] && kit_prep "$MOE_MODEL" "ARC_FN_PRECISE=0" "$(basename -- "$MOE_MODEL"), the fast mode (ARC_FN_PRECISE=0)" 1 "$1"
+    [ "${E_ROUTE[$((E_N - 1))]}" = attn_fa ] && [ "$ATTN_DEC" != 1 ] && kit_prep "$MOE_MODEL" "ARC_FN_PRECISE=0" "$(basename -- "$MOE_MODEL"), the fast mode (ARC_FN_PRECISE=0)" 1 "$1"
+  fi
+  for ((i = 0; i < E_N; i++)); do [ "${E_ROUTE[$i]}" = attn_fa ] && [ "${E_QSA[$i]}" = 0 ] && de+=("$i"); done
+  if [ "$ATTN_DEC" = 1 ]; then
+    [ ${#de[@]} -gt 0 ] || { echo "skipped: --attn-dec needs --moe-model with a precise mode (Qwen4 / Flash Next; attn_fa in its plan)"; return 0; }
+    read -r tot per32 <<< "$(for j in "${de[@]}"; do read -r -a cs <<< "${E_DC[$j]}"; echo "${#cs[@]} ${E_EST[$j]}"; done |
+      LC_ALL=C awk '{ L = $2; t4 = $3; g = $4; tot += $1 * (2 * L + 1.25 * t4 + 4 * (2 * L + 1.125 * t4 + 4 * g)); q = 4 * (L + 10 * t4 + 2 * g); if (q > p) p = q }
+        END { printf "%d %d", tot, p }')"
+    echo "expected time: ~$(fmt_t "$tot"), plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"
+    for j in "${de[@]}"; do dec_model "$j"; done
+    return 0
   fi
   # (the GDN epi per DeltaNet model, never in the precise mode: its two-pass activations keep the separate gdn_conv)
   for ((i = 0; i < E_N; i++)); do
@@ -798,15 +900,19 @@ attn_kit() {  # kind
   # 8.4-11.3x); a run's start and its warm-up (a 512 prompt) where a setting is new
   read -r tot per32 nc <<< "$( { for ((i = 0; i < E_N; i++)); do read -r -a cs <<< "${E_CANDS[$i]}"
         echo "${E_ROUTE[$i]:--} ${#cs[@]} ${E_EST[$i]} 0"; done
-      for j in "${gd[@]}"; do echo "gdn 0 ${E_EST[$j]} 1"; done; } |
+      for j in "${gd[@]}"; do echo "gdn 0 ${E_EST[$j]} 1"; done
+      for j in "${de[@]}"; do read -r -a cs <<< "${E_DC[$j]}"; echo "dec ${#cs[@]} ${E_EST[$j]} 2"; done; } |
     LC_ALL=C awk '{ L = $3; t4 = $4; w = L + t4 / 8; r16 = L + 9 * t4; r32 = L + 20 * t4
       if ($6 == 1) { tot += 2 * (2 * w + L + t4 + 4 * (L + t4 + $5)); next }
+      # (the decode part: each candidate 4K logits, then tg128 twice a run (--prof-gen) after 512 and 4K, A B B A)
+      if ($6 == 2) { tot += $2 * (2 * L + 1.25 * t4 + 4 * (2 * L + 1.125 * t4 + 4 * $5)); q = 4 * (L + 10 * t4 + 2 * $5); if (q > p) p = q; nc += $2; next }
       if ($1 == "-") next
       tot += $2 * (w + L + t4 + 4 * r16); if (!$2) tot += 2 * r16; tot += 2 * r32; if (4 * r32 > p) p = 4 * r32; nc += $2 }
       END { printf "%d %d %d", tot, p, nc }')"
   echo "expected time: ~$(fmt_t "$tot") ($nc candidates in $E_N model / mode parts$([ "$nc" -gt 0 ] && echo ", plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"))"
   for ((i = 0; i < E_N; i++)); do kit_model "$i" "$1"; done
   for j in "${gd[@]}"; do kit_gdn "$j" ARC_GDN_CONV_EPI; kit_gdn "$j" ARC_GDN_NORM_EPI; done
+  for j in "${de[@]}"; do dec_model "$j"; done
 }
 attn_avg() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " ")
   printf "%.1f %.1f %.2f", (x[1] + y[1]) / 2, (x[2] + y[2]) / 2, (x[3] + y[3]) / 2 }'; }
