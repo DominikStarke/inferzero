@@ -14,6 +14,16 @@
   the same lines after its "generation:" line. (The line on the GPU's idle time after waits goes to stderr at exit,
   as before.)
 
+
+- **The server: sampled JSON output faster again (#151).** Since `json_object` / `json_schema`
+  output began with the model's own draw, every sampled token read the whole logits row (248,320 values) and ran the
+  full sampler over it, even where the GPU had already compacted the row. zchef2k's two A770s went 54.3 -> 52.9 tok/s.
+  Now the draw uses the compacted row when there is one, and otherwise compacts the full row on the CPU first (about
+  0.5 ms a token instead of 2 ms on the laptop). The tokens and the random draws are the same as before, checked
+  against the old sampler over 9,600 test steps. On the laptop's 4B with sampled `json_object`: 20.41 -> 21.10 tok/s
+  with one slot (the compacted row; 20.88 before 2026.12.10.05). With several slots (the full row, zchef2k's case)
+  20.40 -> ~20.5, still ~2 % below 2026.12.10.03's 20.85: the first draw is checked before the allowed tokens' draw,
+  as llama.cpp's sampler does (#145), which costs a second pass when the model's own token is refused.
 - **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
   last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
   On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->
