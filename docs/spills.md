@@ -105,6 +105,9 @@ lines, 50 kernel and GPU pairs. What it shows:
 - **The B-series' `gemv_mt` (MTP verification, 2-8 rows), 960-2,304 bytes a thread at 128 on a Pro B50 (#154).
   Fixed 2026-12-09:** ocloc 26.40 bmg-g21 spills from rows x tokens 15 on and gives 0 at 256, so the B-series builds
   it at 256 there (before-after). `gemv_mt_v`'s 128-896 bytes on that card: 0 at 128 with 26.40, left to the rebuild.
+  **`gemv_mt_v` too since 2026-12-10:** a Pro B60 on Windows (#121, the 27B GSQ IQ3_S `--mtp`) spilled 22 of its forms
+  at 128 (128-1,920 bytes a thread), all 5 rows at 4-8 tokens; the B-series builds the one-pass form at 256 from rows x
+  tokens 20 on. The fused two-pass form stays at 128 (the item above).
 - **`attn_fx` (HD 256) on Lunar Lake with the Windows driver (a1ex4's 140V, #128, 2026-12-09):** the 27B's
   `-DNT=16 -DNH=2 -DFX_PF -DNO_SG8` spills 2,176 bytes a thread, already at 256 registers. Ocloc 26.40 (lnl-m) gives 0
   for every form, so this driver's compiler alone spills. The narrower forms spill more on it: nh=1 2,240, nt=8 2,240,
