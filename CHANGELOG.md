@@ -8,7 +8,9 @@
   - the sampler now works as llama.cpp's does: it draws from the whole chain (penalties, top-k, top-p, min-p,
     temperature) and checks only the drawn token against the schema; only when that token is refused does it draw
     again from the tokens the schema allows. Greedy output is unchanged. With a fixed seed, sampled tokens can differ
-    from earlier releases, as they would in llama.cpp. `ARC_JSON_FIRST=0` brings back the old order;
+    from earlier releases, as they would in llama.cpp. Tool calls are sampled the same way, and their count of
+    corrected tokens (`constraint_fixed`) now counts drawn tokens the call refused. `ARC_JSON_FIRST=0` brings back the
+    old order for both;
   - inside a string limited only by `minLength` / `maxLength`, a token of plain characters that fits the length still
     allowed is accepted without parsing the answer again (each token's length is counted once). Strings with a
     `pattern` or `format` are checked as before. The bounds are still enforced (`ARC_JSON_FREE=0` turns this part off).

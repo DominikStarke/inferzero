@@ -828,21 +828,28 @@
           t = forced.front();
           forced.erase(forced.begin());
         } else if (tcc && call_from != std::string::npos && (gemma_ || answering)) {  // (Qwen calls only after reasoning)
-          // inside a tool call: the most likely tokens that keep the call valid (a refused first choice is counted)
+          // inside a tool call: a token that keeps the call valid. As the JSON output (#145, 2026-12-10, llama.cpp's
+          // order): the whole chain's draw, then one test of the drawn token; the allowed tokens' draw only when it
+          // is refused (tools/sampler.h sample_first). The first token tested is the drawn one, so the counter is the
+          // drawn tokens refused. ARC_JSON_FIRST=0: the allowed tokens' draw every step, as before (its first token
+          // tested then the most likely one)
           const std::string call = text.substr(call_from);
           bool first = true;
-          int refused = -1;  // (the first choice, when it was refused)
+          int refused = -1;  // (the drawn token, when it was refused)
           // (the step's candidates share the call so far: tools/tool_constraint.h Step; ARC_TOOL_PREFIX=0: every
           //  candidate parsed from the call's start, as before)
           static const bool tool_memo = !getenv("ARC_TOOL_PREFIX") || atoi(getenv("ARC_TOOL_PREFIX")) != 0;
+          static const bool tool_first = !getenv("ARC_JSON_FIRST") || atoi(getenv("ARC_JSON_FIRST")) != 0;
           tcon::Step step(*tcc, call, tool_memo);
-          t = sampler.sample_allowed(full_logits("constrained output"), gen, [&](int tok) {
+          auto call_ok = [&](int tok) {
             const std::string pc = tok_.piece(tok);
             bool ok = !pc.empty() && (!tok_.is_special(tok) || tcc->special_ok(pc)) && step.ok(pc);
             if (first && !ok) { ++n_tool_fixed; refused = tok; }
             first = false;
             return ok;
-          });
+          };
+          t = tool_first ? sampler.sample_first(full_logits("constrained output"), gen, call_ok)
+                         : sampler.sample_allowed(full_logits("constrained output"), gen, call_ok);
           // ARC_DEBUG_TOOLFIX=1: each refused first choice in the log, with the call's last characters and the token
           // taken instead (to see what the constraint refuses)
           static const bool dbg_fix = getenv("ARC_DEBUG_TOOLFIX") != nullptr;
