@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-10 (unreleased)
+## 2026-12-10 to 2026-12-11: released up to 2026.12.11.01
 
 - **B-series cards: the CPU no longer computes missing MoE experts by default, except for Flash Next (#123).** With
   experts streamed from RAM, `ARC_XCPU` had the CPU compute the experts the card's cache missed. On Qwen4 35B-A3B the
