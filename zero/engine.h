@@ -1479,6 +1479,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         forward(w.data(), nmid);
       }
     };
+    // (the expert cache: a token whose layer has both cached and missed experts runs them in two launches with the
+    //  kind's plain row forms (layer_moe ex_for, #123), which a whole layer's launch does not build. One token with
+    //  every layer on those forms (the same results) builds them here, every start as the prompt above)
+    auto warm_split = [&] {
+      if (!xc_ || pos + 2 >= ctx) return;
+      struct Off { bool& f; ~Off() { f = false; } } off{xs_warm_};
+      xs_warm_ = true;
+      forward(&tok, 1);
+    };
     if (!marker.empty() && std::filesystem::exists(marker)) {
       if (prompt) {
         std::vector<int> w(nwarm, tok);
@@ -1486,6 +1495,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       }
       warm_mid();
       forward(&tok, 1);
+      warm_split();
       reset();
       warm_batch();
       dsp_stats_reset();
@@ -1500,6 +1510,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  (26 more) against 8.6; issue #54)
     for (int n = 2; n <= 8 && pos + n + 1 < ctx; ++n) forward(t.data(), n);
     forward(&tok, 1);
+    warm_split();
     // (Gemma 4's drafter too, through the same calls, its code unchanged: an E4B first request after an update
     //  generated at 3.7 tok/s, its drafter and verification kernels compiling, the next ones at 26)
     if (has_mtp) {

@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the expert cache's split launches on the GPU kind's plain row forms (bit for bit, #123)**
+  (`zero/engine_moe.h` layer_moe `ex_for`; `zero/gemm/strategies/expert.h` plan_experts' `*_part`;
+  `zero/gemm/gemm_op.h` ExpertParams; the warm-up's `warm_split`, `zero/engine.h`):
+  - Before: a one-token layer whose experts are part cached and part missed (`ARC_XSPLIT`, on by default) ran its
+    cached and its missed experts in two launches, each with the layer's plan made for all NU experts. On the B-series
+    that plan holds the HC models' `moe_hc_*` row groups (R 4), so a launch of 1-7 experts ran a quarter of the
+    sub-groups. Andr010's B580 (#123, release .05, Qwen4 GSQ IQ3_S precise, `--n 256`): moe_down 335.1 ms with the
+    split, 277.3 with `ARC_XSPLIT=0`, tg256 37.1 / 57.2 tok/s.
+  - After: a launch over fewer than NU experts (the split's hits, its misses, or the hits alone under `ARC_XCPU`) takes
+    the kind's plain rows (`moe_gr_gu`, `moe_rl_gu`, `moe_rl_dn`); whole layers keep the plan's. Switches set by hand
+    (`ARC_MOE_GR_GU`, `ARC_MOE_RL_GU`, `ARC_MOE_RL_DN`) still set both. The warm-up runs one token with every layer
+    on the partial forms (the same results) so a first split does not build them after ready.
+  - Bit for bit, the laptop (whose kind has no `moe_hc_*`, so a build whose partial forms ignore the hand switches
+    stood in for the B-series): Qwen4 35B-A3B UD-IQ4_XS, `ARC_XCACHE_GB=4` (1,508-1,603 of 2,600 layers split), 64
+    tokens' logits, main and that build with `ARC_MOE_GR_GU=4 ARC_MOE_RL_GU=4 ARC_MOE_RL_DN=4` (whole layers R 4,
+    partial launches R 1 in the test build): precise 6CA070F8FECDDBA5 both, fast 0B365FB2967E27FC both; this branch
+    without the switches the same two hashes.
+  - Speed: the B580's own run decides (`ARC_XSPLIT=0` against the default, as above). On the laptop nothing changes
+    (no `moe_hc_*` there).
+  - The laptop's `ARC_XSPLIT` on / off with this branch (`ARC_XCACHE_GB=4`, 256 tokens, A B B A): fast 14.44 / 14.56 /
+    14.50 / 15.30 tok/s, precise 14.05 / 14.17 / 14.22 / 14.86. The split is no loss here (+2 %, with drift); the host
+    waits for the GPU once a layer either way (~1.0-1.1 ms at the routing read).
+  - No extra memory.
+
 - **2026-12-10, `ARC_KV_V4R_WIN=N` (opt-in, with `ARC_KV_V4R=1`, KL-checked): the last N keys' V kept as int8 too**
   (`zero/kernels/ops_attn.cl` -DV4W: attn_prep writes it, attn_decode / attn_dsplit / attn_split / QSA's attn_decode
   read it; `zero/engine_setup.h` kv_v4w, `Layer::vwin`):
