@@ -2,12 +2,18 @@
 
 ## 2026-12-11 (unreleased)
 
+- **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates up to ~3 % faster after long prompts.**
+  The precise mode's attention for one token runs one sub-group a work-group (`fz=1` above) instead of 16: on the
+  laptop's 125H, Qwen4 35B-A3B 14.94 -> 15.33 tok/s after a 32K prompt (the attention 28 % shorter), ~2 % after 4K,
+  no change after 512. The same output bit for bit. `ARC_ATTN_PLAN=fz=16` gives the old form. The Arc 140T and other
+  GPUs: unchanged.
+
 - **Contributors: three opt-in settings for Qwen4 / Flash Next generation's attention, and `gpu_sweep -AttnDec` to
   measure them.** `ARC_ATTN_PLAN=fz=N` (1 / 2 / 4 / 8 / 16) sets how many sub-groups share a work-group,
   `fcomb=1` combines the attention's split parts inside the attention kernel (one launch less a layer), and `fgate=1`
   also gates and quantizes its output there (one more launch less). The output is the same bit for bit; every
-  default is unchanged. On the laptop none is faster by more than 1 % (a smaller `fz` trims the attention ~8 % after
-  a 4K prompt; `fcomb` costs more than the launch it saves there). `bench\gpu_sweep.ps1 -MoeModel <Qwen4> -Phases A
+  default is unchanged. On the laptop `fz=1` is the one that pays: generation 2.7 % faster after a 32K prompt (the
+  attention 28 % shorter), about 2 % after 4K, nothing after 512; `fcomb` costs more than the launch it saves there. `bench\gpu_sweep.ps1 -MoeModel <Qwen4> -Phases A
   -AttnDec` (`--attn-dec` in `gpu_sweep.sh`) times each against the defaults after 512, 4K and 32K tokens, for
   discrete cards where a launch costs more.
 

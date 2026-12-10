@@ -462,7 +462,13 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
   //  combines the GQ heads from the parts as qsa_fa_combine does (the maximum over the non-empty splits, then the
   //  numerator and denominator over the splits in order, then one division a dim: the same sums in the same order),
   //  and sets the count back to 0 for the next launch. No sub-group waits on another. The counts start at 0 when the
-  //  engine makes them (zero/engine_qwen.h)
+  //  engine makes them (zero/engine_qwen.h).
+  //  On the memory model: only lane 0 counts, so its release covers the other lanes' writes of the parts only
+  //  through the sub_group_barrier with CLK_GLOBAL_MEM_FENCE after every lane's own release fence; and the other
+  //  lanes of the last sub-group read the parts after an acquire that is tied to lane 0's atomic only through
+  //  sub_group_broadcast. OpenCL's model does not state either link for sub-groups; on Intel's GPUs a sub-group runs
+  //  as one hardware thread (its lanes are SIMD channels, its fences and atomics issued once for all of them), so
+  //  both hold in practice, and the bit checks agree. Elsewhere this pattern would need a count per lane.
 #ifndef FA_QSA_SPLIT
 #error "FA_FCOMB: only with FA_QSA_SPLIT"
 #endif
