@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the server's warm-up builds the forms a long prompt and a batched step use (#151)** (`zero/engine.h`
+  warm_up_once: with `--slots` > 1 the batched step over 2 .. slots slots; on every start a 64-row chunk (the 9-319 row
+  forms of a long prompt's last chunk); after an update, on QSA models, a prompt past the trained 2,048 keys and 1-8
+  row steps there; the marker "w3" -> "w4"):
+  - The laptop (Core Ultra 5 125H), Qwen4 35B-A3B UD-IQ4_XS, `serverz --slots 2 --ctx 16384 --fast`, `ARC_KLIST=1`:
+    kernel forms first used after the server was ready. Before: 11 in a first 4,300-token prompt, 3 in the first two
+    requests at once. After, first start after an update: 0 and 0 (the warm-up 10.1-10.6 s); later starts: the
+    prompt's 23 forms come from the kernel cache (about 0.1 s in all).
+  - Answers the same: a 4,300-token prompt and two requests at once, greedy, reasoning and answer text equal to
+    main's (the marker path and the full warm-up).
+
 - **2026-12-10, JSON output and tool calls with `top_k` 0: the drawn token checked first, and bounded strings' plain
   tokens without a parse (#145)** (`tools/sampler.h` sample_first, `tools/json_constraint.h` free_room_after,
   `tools/server_chat.h`; `ARC_JSON_FIRST=0` the old order, `ARC_JSON_FREE=0` every candidate parsed):

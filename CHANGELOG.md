@@ -17,6 +17,14 @@
   as UTF-8 (`filename*`) with an ASCII fallback for older clients. Characters that are unsafe in a file name (Windows'
   reserved ones, control characters, invisible and right-to-left marks) and broken UTF-8 still become `_`; a name
   stays within 80 bytes, cut between characters.
+
+- **The server: the first long prompt and the first requests at once no longer build kernels (#151).** The start-up
+  warm-up now also runs a batched step over 2 or more slots (with `--slots` above 1) and a mid-size prompt chunk. After an
+  update, models with trained sparse attention (Qwen4, Flash Next) also warm their steps past 2,048 tokens of context.
+  On a 2 x A770 the first 2-stream step ran at 43.4 tok/s against ~70 once its kernel was built. On the laptop, Qwen4
+  35B now builds no kernel after the server is ready (before: 11 in a first long prompt, 3 in the first two requests
+  at once). The first start after an update takes about 4 s longer there; the answers stay the same.
+
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off

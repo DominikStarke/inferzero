@@ -1434,7 +1434,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // Runs the generation kernels once so that a first request does not wait for their just-in-time compilation: a
   // short prompt and a token, then with MTP / DFlash2 drafts and a verification pass of every row count (DFlash2 and
   // the MTP block each); leaves the engine reset. Only when this model, these options and these kernel sources have
-  // not been warmed before (a marker in the kernel cache, "w3": since the MTP block runs over every row count of its pending drafts too): after an update the first requests took seconds per new
+  // not been warmed before (a marker in the kernel cache, "w4": since a QSA model also warms its steps past the trained key count, #151): after an update the first requests took seconds per new
   // kernel (27B with DFlash2: a 27-token prompt 37 s, then 1-3 tok/s), later starts skip it. Returns true when it ran.
   // A split model (serverz --gpus, 2026-11-27): called on shard 0 / the last stage, its forward and reset calls are
   // mirrored on every GPU (zero/mgpu/tp_mirror.h), so each shard or stage builds its own kernels; split_key names the
@@ -1448,25 +1448,65 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
              (unsigned long long)ClRt::fnv1a(gemm_src_ + "\x01" + ops_.all() + "\x01" + dec_.all() + "\x01" + moe_src_ + "\x01" + f_.path + warm_key_extra() + split_key +
                                              "|" + std::to_string(opt.mtp) + "|" + opt.dflash + (opt.mtp_block ? "" : "|nomtp") +
                                              "|" + std::to_string(opt.mtp_drafts) +
-                                             "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w3" +
-                                             (copy_on() && !has_mtp ? "|copy" : "")));
+                                             "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w4" +
+                                             (copy_on() && !has_mtp ? "|copy" : "") +
+                                             (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string())));
     const std::string marker = dir.empty() || force ? std::string() : dir + PLAT_SEP "warm-" + hex;
     // (every start (prompt = true): a prompt long enough for the large-chunk kernels (moe_rg from 320 rows), then a token: their first
     //  use in a process cost seconds even from the kernel cache; 35B with drafters, a first 1,749-token request 8.6 s
     //  (203 tok/s), the next ones 3.5 s)
     const int nwarm = std::max(1, std::min({prompt ? 512 : 32, max_chunk, ctx - 12}));
+    // (--slots > 1: the server's batched step, one token in each of 2 .. slots slots (forward_batch), whose forms the
+    //  passes over one slot's rows below do not build: zchef2k's 2 x A770 (--split layer, --slots 4) built one more
+    //  kernel in its first 2-stream step, 43.4 tok/s in all against ~70 once built; issue #151, 2026-12-10. Every
+    //  start, as the prompt below: a first use costs even from the kernel cache. Each slot a token first (a batched
+    //  step continues a conversation), all of them reset after)
+    auto warm_batch = [&] {
+      if (!batch_ok()) return;
+      const int nb = std::min({slot_count(), batch_rows(), 8}), s0 = slot_;
+      if (nb < 2 || nb + 2 >= ctx) return;
+      std::vector<int> sl, tk;
+      for (int s = 0; s < nb; ++s) {
+        bind(s);
+        reset();
+        forward(&tok, 1);
+        sl.push_back(s);
+        tk.push_back(tok);
+      }
+      bind(s0);
+      for (int b = 2; b <= nb; ++b)
+        forward_batch(std::vector<int>(sl.begin(), sl.begin() + b), std::vector<int>(tk.begin(), tk.begin() + b));
+      for (int s = 0; s < nb; ++s) {
+        bind(s);
+        reset();
+      }
+      bind(s0);
+    };
+    // (a chunk under moe_rg's 320 rows and over 8: the per-tile expert forms of a long prompt's last chunk (TM 16) and
+    //  the shared expert's and router's chunk forms, which neither the 512-row prompt nor the 2-8 row passes build: a
+    //  4,300-token prompt's 204-token tail built 7 of them; issue #151, 2026-12-10)
+    const int nmid = 64;
+    auto warm_mid = [&] {
+      if (prompt && nmid < max_chunk && pos + nmid + 12 < ctx) {
+        std::vector<int> w(nmid, tok);
+        forward(w.data(), nmid);
+      }
+    };
     if (!marker.empty() && std::filesystem::exists(marker)) {
       if (prompt) {
         std::vector<int> w(nwarm, tok);
         forward(w.data(), nwarm);
       }
+      warm_mid();
       forward(&tok, 1);
       reset();
+      warm_batch();
       dsp_stats_reset();
       return false;
     }
     std::vector<int> t(std::max(nwarm, 8), tok);  // (the 2-8 row passes below read up to 8: a context under 20 made nwarm < 8)
     forward(t.data(), (int)t.size());
+    warm_mid();
     // (2 .. 8 rows: the multi-token GEMVs (TB = 2 / 4 / 7 / 8) of every weight type, which short prompts and the
     //  server's batched steps of several slots run. Without them a Pro B70's serverz, 27B, after an update: a first
     //  22-token request 35 s for 128 tokens (70 kernels compiled) against 3.9 s, the first round of 4 at once 19 s
@@ -1500,6 +1540,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       }
     }
     reset();
+    // (QSA models, after an update only: past the trained key count the attention turns sparse, and its 1-8 row steps
+    //  use the seen tiles' list (QSA_LIST, QLIST): a prompt to qsa_topk + 16 positions, then 1 .. 8 rows there. The
+    //  first long conversation built 4 such forms in its first tokens; the laptop's Qwen4 35B, ~6 s once; #151)
+    if (prompt && hp.n_qsa > 0 && !hp.qsa_off && hp.qsa_topk + 32 < ctx) {
+      std::vector<int> w(std::min(max_chunk, hp.qsa_topk + 16), tok);
+      while (pos < hp.qsa_topk + 16) forward(w.data(), std::min((int)w.size(), hp.qsa_topk + 16 - pos));
+      for (int n = 1; n <= 8 && pos + n + 1 < ctx; ++n) forward(w.data(), n);
+      reset();
+    }
+    warm_batch();
     dsp_stats_reset();  // (DSpark: runz's counts are the run's, not the warm-up's drafts)
     dfl_ema_ = 4.0;
     dfl_wait_ = 0;
