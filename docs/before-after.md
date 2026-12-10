@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, 1-token streamed MoE `ensure()` overlaps copies on the copy engine with hits' kernels (#164)**
+  (`zero/engine_moe.h`, `zero/xcache.h`, `zero/clrt.h`: on discrete GPUs with a dedicated copy engine, flush the
+  `ARC_XSPLIT` hits' recorded batch before `ensure()`, run 1-token `ensure()` demotions and miss H2D copies on
+  `zrt::copy_list()` starting prefetched/RAM-tier/demotion copies ahead of SSD reads, and synchronize via a per-half
+  host-visible/device-wait event; `ARC_XCOPY=0`, iGPUs, and GPUs without a dedicated copy engine stay on `zrt::imm()`):
+  - Arc A770 16 GB (Windows 11, driver 32.0.101.9175, PCIe 4.0 x16 unless noted), `--text-file tests/gemm_golden_prompt.txt --n 128`, `ARC_XWARM=0`, A B B A alternating:
+
+    | Model & setup | Before (A1 / A2, mean) | After (B1 / B2, mean) | Change | Logits |
+    |---|---|---|---|---|
+    | Tiel-Coder 35B-A3B Q4_K_S (`XCACHE=3G, XRAM=8G`, x16) | 17.00 / 17.07 (17.04 tok/s) | 19.01 / 19.02 (19.02 tok/s) | **+11.6 %** (-782 ms) | bit-identical |
+    | Tiel-Coder 35B-A3B Q4_K_S (`XCACHE=3G, XRAM=8G`, x16, `ARC_XSPLIT=0`) | 19.28 / 19.21 (19.25 tok/s) | 21.10 / 21.10 (21.10 tok/s) | **+9.6 %** (-585 ms) | bit-identical |
+    | Qwen4 35B-A3B UD-IQ4_XS precise (`XCACHE=4G, XRAM=8G`, x16) | 24.69 / 24.66 (24.68 tok/s) | 25.83 / 26.03 (25.93 tok/s) | **+5.1 %** (-250 ms) | bit-identical |
+    | Qwen4 35B-A3B UD-IQ4_XS precise (`XCACHE=4G, XRAM=8G`, x16, `ARC_XSPLIT=0`) | 27.98 / 28.14 (28.06 tok/s) | 28.12 / 27.67 (27.90 tok/s) | -0.6 % (flat) | bit-identical |
+    | Qwen4 35B-A3B UD-IQ4_XS fast (`XCACHE=4G, XRAM=8G`, x16) | 26.21 tok/s | 27.50 tok/s | **+4.9 %** (-229 ms) | bit-identical |
+    | Tiel-Coder 35B-A3B Q4_K_S (`XCACHE=3G, XRAM=8G`, PCIe 3.0 x4) | 4.11 / 4.10 (4.11 tok/s) | 4.29 / 4.29 (4.29 tok/s) | **+4.5 %** (-1,330 ms) | bit-identical |
+    | Qwen4 35B-A3B UD-IQ4_XS precise (`XCACHE=4G`, full RAM tier) | 28.25 tok/s | 29.02 tok/s | **+2.7 %** (-120 ms) | bit-identical |
+
+  - `ARC_XSPLIT=1` vs `ARC_XSPLIT=0` (`ARC_XCOPY=0`, A B B A on `68e9e868`): Qwen4 precise 24.97 -> 28.21 tok/s (**+13.0 %**, -589 ms); Tiel-Coder 17.20 -> 19.30 tok/s (**+12.2 %**, -813 ms).
+  - Checks: `ARC_XCOPY=0` keeps today's path; `ARC_REPLAY=1` vs `0` and `ARC_BATCH=0` vs default bit-identical on both RAM-tier and SSD-only (`ARC_XRAM_GB=0`); resident 2-GPU LayerSplit and prompt `prefetch_deep` logits and launch stats unchanged; unsignaled event exits with code 3 and `ARC_GPU_WAIT_S` hang marker; `--spill-scan` unchanged (0 spills on Tiel-Coder and Qwen4).
+
 - **2026-12-10, QSA's single-token attention with `ARC_KV_V4R=1`: one q head a sub-group, no spill (bit for bit)**
   (`zero/engine_qwen.h` qsa_attention):
   - Before: Qwen4's QSA decode form with the 4-bit V cache (`attn_decode -DHPG=8 -DHS=2 -DQSA -DQR=4 -DV4R -DQLIST`)
@@ -159,6 +179,7 @@ That property is what every speed change is held to:
   - Without the switch: `--dump-logits` the same as 2026.12.10.05's bit for bit (27B and 35B-A3B, int8 and V4R).
   - Memory: (128 + 4.25 bytes a dim) x 16 keys a block, ~66 KB a layer and kv head at 256 keys; the 27B's 16 attention
     layers x 4 kv heads 4.2 MB. The memory plan counts it.
+
 - **2026-12-10, the server drafts only while drafting is faster (#127)** (`tools/server.cpp` DraftGuard, its hooks
   in `tools/server_chat.h`; `ARC_MTP_AUTO=0`: off):
   - The laptop (Core Ultra 5 125H), `serverz --mtp --ctx 8192`, two answers of up to 500 tokens per server start,

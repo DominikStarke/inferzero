@@ -176,7 +176,7 @@ struct Dev {
   // (integrated() / xehpc() / hw_threads(), read once: they were a zeDeviceGetProperties each call, ~660 a token per
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
-  int integ = -1, xehpc_dev = -1;
+  int integ = -1, xehpc_dev = -1, has_ce = -1;
   int64_t hw_thr = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
@@ -900,6 +900,27 @@ inline bool integrated() {
     d.integ = zeDeviceGetProperties(d.dev, &dp) == 0 && (dp.flags & 1u) ? 1 : 0;
   }
   return d.integ == 1;
+}
+// this thread's GPU has a dedicated copy-only command queue group (cached once per Dev)
+inline bool has_copy_engine() {
+  Dev& d = D();
+  if (d.has_ce < 0) {
+    uint32_t ng = 0;
+    d.has_ce = 0;
+    if (zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, nullptr) == ZE_RESULT_SUCCESS && ng > 0) {
+      std::vector<ze_command_queue_group_properties_t> gp(ng);
+      for (auto& g : gp) g.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
+      if (zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, gp.data()) == ZE_RESULT_SUCCESS) {
+        for (uint32_t i = 0; i < ng; ++i)
+          if ((gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COPY) &&
+              !(gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE)) {
+            d.has_ce = 1;
+            break;
+          }
+      }
+    }
+  }
+  return d.has_ce == 1;
 }
 // this thread's GPU is a Data Center GPU Max (Ponte Vecchio, Xe-HPC: device IDs 0x0BD0-0x0BDB, the Max 1550 0x0BD5;
 // or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/xe2/engine_xe2.h xehpc_on)

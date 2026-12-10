@@ -2,6 +2,16 @@
 
 ## 2026-12-10 (unreleased)
 
+- **Streamed MoE: one-token expert misses copy on the copy engine while hits compute (#164).** On discrete GPUs with a
+  dedicated copy engine, 1-token streamed MoE layers now flush the cached hits' recorded batch (`ARC_BATCH`) before
+  `ensure()` and run `ensure()`'s demotions and miss H2D copies on `zrt::copy_list()`, starting prefetched, RAM-tier,
+  and demotion copies before blocking on SSD reads. On an Arc A770 16 GB (Windows, driver 32.0.101.9175, cold cache,
+  `--n 128`): Tiel-Coder 35B-A3B (`ARC_XCACHE_GB=3 ARC_XRAM_GB=8`) 17.04 -> 19.02 tok/s (+11.6 %, or 19.25 -> 21.10 tok/s,
+  +9.6 %, under `ARC_XSPLIT=0`); Qwen4 35B-A3B (`ARC_XCACHE_GB=4 ARC_XRAM_GB=8`) 24.68 -> 25.93 tok/s (+5.1 %) precise
+  and 26.21 -> 27.50 (+4.9 %) fast (flat at 28.06 vs 27.90 tok/s under `ARC_XSPLIT=0`); on a PCIe 3.0 x4 card
+  4.11 -> 4.29 tok/s (+4.5 %). Logits are bit-identical. `ARC_XCOPY=0`, iGPUs, and GPUs without a dedicated copy engine
+  keep the immediate-list path unchanged.
+
 - **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
   last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
   On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->

@@ -320,6 +320,8 @@
         experts("moe_gateup", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_gu(L, ex_for(nh), T, Mp, xt_hit_, xtab_l); });
         quant_h();
         experts("moe_down", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_dn(L, ex_for(nh), T, xt_hit_, xtab_l); });
+        // (flush any recorded batch so the hits' kernels start executing on the GPU while ensure() reads/copies misses)
+        if (XCache::copy_overlap_on()) zrt::flush(zrt::D());
         tiles = xt_miss_;
       } else if (!xmiss.empty() && nh + ng > 0) {  // (the GPU's experts are the hits alone, or the copied misses alone)
         write_lists();
