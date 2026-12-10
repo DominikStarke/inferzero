@@ -93,11 +93,19 @@ That property is what every speed change is held to:
 
     `ARC_LAUNCH_STATS` on the B580: the same launches a token (816.5 / 814) and host waits (13.8 ms), but 36 waits
     in "XCPU: tiles read" with the GPU idle 8.86 ms a token, against 41 plain reads and 1.93 ms without.
+  - With the split kept (C: `ARC_XCPU=0` alone), 2026-12-11, Andr010's Pro B60 (#121, Qwen4, tg256, A default /
+    B `OMP_WAIT_POLICY=PASSIVE` / C `ARC_XCPU=0`, A B C C B A): 51.40 / 52.92 / 53.62 / 56.83 / 48.71 / 54.28 tok/s;
+    the median step A 17.8 / 17.7, B 17.9 / 18.2, C 17.5 / 17.4 ms. With XCPU on, ~0.3 ms more a step in the median
+    and more slow steps. OpenMP's passive wait does not recover it: its CPU experts got slower (0.26-0.33 ms an
+    expert, the threads woken each layer).
+  - On main after fix/xcpu-gap (the hits queued before the CPU's misses), their B580 (#123), XCPU on in both, A
+    default / B `ARC_XSPLIT=0`: 47.96 / 47.26 / 48.27 tok/s. Up from 41.3 before the fix, still under 56.9 with XCPU
+    off (on .05).
   - Kept for Flash Next: a Pro B60 on PCIe 3.0 x8, Flash Next IQ3_S, 22.5 -> 26.3 tok/s with it (11-20).
+  - Why a default per model and not per run: a choice made from timing would let the timing decide which experts the
+    CPU computes, and the CPU's sums differ from the GPU's, so the same prompt at temperature 0 could give other text.
   - Bit for bit wherever the default does not change (iGPUs, Alchemist, Flash Next). Elsewhere the results are those of
     `ARC_XCPU=0`, the GPU's own experts (KL-checked when XCPU came in: it was the CPU's share that moved the logits).
-  - To confirm before merging: Andr010's A / B / C on the B60 (C: `ARC_XCPU=0` with the split kept), and a B60 Flash
-    Next A B with today's code (#121).
 
 - **2026-12-10, `ARC_XCPU` without the split (bit for bit)** (`zero/engine_moe.h` layer_moe):
   - Before: layer_moe took its split branch, where the CPU's experts are, only with `ARC_XSPLIT` on; `ARC_XSPLIT=0`
