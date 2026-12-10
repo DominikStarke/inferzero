@@ -194,6 +194,12 @@ class Engine {
   friend struct TpMirror;
 
  public:
+  int mtp_global_argmax(float local_max, int local_id, bool reduced);
+  const std::vector<float>& spec_rows_host() const { return spec_logits_host_; }  // (verify()'s rows, n_logits() each)
+  bool last_draft_copied() const { return copy_used_; }
+  bool mtp_split_on_ = false;  // (a split: GPU 0 holds the MTP layer, set on every shard after the load)
+  void mtp_row_exchange(bool publish);  // (zero/mgpu/engine_tp.h: GPU 0's MTP row to every shard)
+  bool mtp_stop_agree(float local_max, double local_den);  // (the same stop / continue on every shard)
   Hparams hp;
   EngineOptions opt;
   int ctx = 0, max_chunk = 0, pos = 0;
@@ -1919,7 +1925,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
   // the longest row written into aq_ (the shared expert's input, and the MTP head's 2 * n_embd, count too)
   int aq_max_k() const {
-    return std::max({hp.n_embd, 2 * hp.n_embd, hp.n_ff, hp.ssm_d_inner, hp.n_head * hp.head_dim, hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp});
+    return std::max({hp.n_embd, 2 * hp.n_embd, std::max(hp.n_ff, mtp_g_ff_), hp.ssm_d_inner, std::max(hp.n_head, mtp_g_nh_) * hp.head_dim, hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp});
   }
   void matmul(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32,
               const std::source_location plan_loc = std::source_location::current()) {

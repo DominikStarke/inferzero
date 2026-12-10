@@ -49,6 +49,7 @@
     if (!tp_part_) tp_part_ = buf((size_t)max_chunk * hp.n_embd * 4);
     if (!tp_h_) tp_h_ = buf((size_t)max_chunk * hp.n_embd * 2);
   }
+  bool mtp_placed() const { return mtp_block_; }  // (the MTP layer is loaded here: on a split, GPU 0 only)
   int n_logits() const { return lm_head_.N; }  // this engine's logits per row (its vocabulary rows when split)
   const std::vector<float>& logits_host() const { return logits_host_; }
   const std::vector<float>& batch_logits_host() const { return batch_logits_host_; }  // (rows of n_logits())
@@ -165,7 +166,79 @@
   //  GPU and meets the others at a barrier, so it starts as without the switch; tp_reduce_at)
   bool tp_ev_live_ = false;
   cl_mem tp_part_ = nullptr;                                // (the partial output of a projection, [max_chunk][E])
-  bool tp_on() const { return opt.tp_size > 1; }
+  bool mtp_tp_local_ = false;  // the replicated nextn block has whole weights and no tensor-parallel sums
+  bool tp_on() const { return opt.tp_size > 1 && !mtp_tp_local_; }
+  // The MTP layer on a split lives on GPU 0 only, whole (no tensor-parallel sums). Within this scope the shard's hp holds
+  // the model's own head / FFN counts, so the layer's weights, KV cache and kernels see the unsplit shapes.
+  bool mtp_pin_ = false;                       // (split MoE: the MTP layer's experts all pinned on GPU 0, not in the expert file)
+  int mtp_g_nh_ = 0, mtp_g_nkv_ = 0, mtp_g_ff_ = 0;  // (GPU 0 with --mtp: the global counts the scratch buffers must hold)
+  struct MtpDims {
+    Engine& e;
+    bool sw, was;
+    int nh, nkv, ff, nk, nv, di;
+    explicit MtpDims(Engine& x)
+        : e(x), sw(x.opt.tp_size > 1 && !x.mtp_tp_local_), was(x.mtp_tp_local_), nh(x.hp.n_head), nkv(x.hp.n_head_kv),
+          ff(x.hp.n_ff), nk(x.hp.ssm_nk), nv(x.hp.ssm_nv), di(x.hp.ssm_d_inner) {
+      if (!sw) return;
+      e.mtp_tp_local_ = true;
+      e.hp.n_head = e.tpg_.nh;
+      e.hp.n_head_kv = e.tpg_.nkv;
+      e.hp.n_ff = e.tpg_.ff;
+      e.hp.ssm_nk = e.tpg_.nk;
+      e.hp.ssm_nv = e.tpg_.nv;
+      e.hp.ssm_d_inner = e.tpg_.nv * e.hp.ssm_d_state;
+    }
+    ~MtpDims() {
+      if (!sw) return;
+      e.mtp_tp_local_ = was;
+      e.hp.n_head = nh;
+      e.hp.n_head_kv = nkv;
+      e.hp.n_ff = ff;
+      e.hp.ssm_nk = nk;
+      e.hp.ssm_nv = nv;
+      e.hp.ssm_d_inner = di;
+    }
+    MtpDims(const MtpDims&) = delete;
+    MtpDims& operator=(const MtpDims&) = delete;
+  };
+  // --gpus N --mtp, at the MTP layer's load: true when this shard loads it. Only GPU 0 does, and only when its memory
+  // plan holds the layer's weights, its KV cache and the working buffers; a miss turns MTP off with one warning
+  // (copy drafting is unaffected). The other shards load the output-norm weight only (a few KB): they apply their
+  // vocabulary slice of the head to the row GPU 0 publishes.
+  bool mtp_split_place(const std::string& mp) {
+    const double GiB = 1073741824.0;
+    if (opt.tp_rank != 0) {
+      if (!hp.hc && f_.find(mp + "nextn.shared_head_norm.weight"))
+        shnorm_ = load_f32(mp + "nextn.shared_head_norm.weight");
+      if (!opt.dry && mtp_trace_on()) zlog::eprintf("MTP_PLACEMENT rank=%d bytes=0 (not loaded here: the MTP layer is on rank 0)\n", opt.tp_rank);
+      return false;
+    }
+    if (hp.hc) {
+      if (!opt.dry) LOG_WRN("--mtp with --gpus %d: the MTP head of this model (hyper-connection streams) is not used on a split: MTP is off (copy drafting still works)\n", opt.tp_size);
+      opt.mtp = false;
+      return false;
+    }
+    double w = 0;
+    for (const GgufTensor& t : f_.tensors)
+      if (t.name.compare(0, mp.size(), mp) == 0 && t.name.find("_exps.") == std::string::npos) w += (double)stored_bytes(t);
+    if (mtp_pin_) w += (double)pin_bytes(hp.n_layer);
+    const double kv = (double)tpg_.nkv * (double)((ctx + 15) / 16 * 16) * (double)kv_pos_bytes();
+    const double scratch = (double)max_chunk * ((double)hp.n_embd * 48 + (double)tpg_.ff * 24) + 0.12 * GiB;
+    const double sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0 ? (double)opt.tp_size : 1.0;
+    const double left = (double)device_mem() / sim - driver_slack() - (double)gpu_bytes;
+    const bool fit = w + kv + scratch <= left;
+    if (!opt.dry && mtp_trace_on())
+      zlog::eprintf("MTP_PLACEMENT rank=0 bytes=%.0f (weights %.0f, kv %.0f, scratch %.0f) left=%.0f fit=%d\n", w + kv + scratch, w,
+                    kv, scratch, left, fit ? 1 : 0);
+    if (fit) return true;
+    if (!opt.dry)
+      LOG_WRN("--mtp with --gpus %d: the MTP head needs %.2f GiB on GPU 0 (weights %.2f, KV cache %.2f, buffers %.2f) but %.2f GiB are left there: "
+              "MTP is off for this run (copy drafting still works)\n", opt.tp_size, (w + kv + scratch) / GiB, w / GiB, kv / GiB, scratch / GiB,
+              std::max(0.0, left) / GiB);
+    opt.mtp = false;
+    mtp_g_nh_ = mtp_g_nkv_ = mtp_g_ff_ = 0;
+    return false;
+  }
 
   // This shard's dimensions in hp (the global ones in tpg_); everything sized from hp is then this shard's.
   void tp_setup() {
@@ -260,15 +333,16 @@
     hp.n_head_kv = (int)(tpkv_.second - tpkv_.first);
     hp.n_head = tp_att_qsplit_ ? (int)(tpq_.second - tpq_.first) : hp.n_head_kv * hpg;
     hp.n_ff = (int)(tpf_.second - tpf_.first);
-    // Split models leave ordinary MTP / DFlash disabled. Copy drafting needs the MTP verification block, but its
-    // generated drafts are still the context copies selected by mtp_draft (the mirrored rows verify them).
-    if ((opt.mtp && !opt.copy_draft) || !opt.dflash.empty()) {
+    mtp_pin_ = moe && opt.mtp;
+    if (r == 0 && opt.mtp) mtp_g_nh_ = tpg_.nh, mtp_g_nkv_ = tpg_.nkv, mtp_g_ff_ = tpg_.ff;
+    // DFlash2 remains unavailable on a tensor split. The MTP block follows the main layers tensor ranges,
+    // while each shard keeps its own continuation state.
+    if (!opt.dflash.empty()) {
       static std::once_flag said;
       std::call_once(said, [] {
-        zlog::eprintf("inferzero: MTP / drafting is not used on a split model yet (--gpus 2 or more): plain decoding\n");
+        zlog::eprintf("inferzero: DFlash2 drafting is not used on a split model yet (--gpus 2 or more)\n");
       });
     }
-    if (!opt.copy_draft) opt.mtp = false;
     opt.dflash.clear();
     opt.npu = 0;  // (slots stay: batched decoding over a split model, TpEngine::forward_batch)
     if (moe)
@@ -365,7 +439,7 @@
     if (auto it = tp_cut_.find(name); it != tp_cut_.end()) return it->second;
     const size_t dot = name.find('.', 4);
     const int il = atoi(name.c_str() + 4);
-    if (dot == std::string::npos || il < 0 || il > hp.n_layer) return t;  // ("blk.-1." or no layer: not a split tensor, MG7)
+    if (dot == std::string::npos || il < 0 || il >= hp.n_layer) return t;  // MTP layer stays whole on every shard
     const std::string s = name.substr(dot + 1);
     const int64_t D = hp.ssm_d_state, hd = hp.head_dim;
     if (il < hp.n_layer && !hp.ds41 && hp.recurrent(il)) {
@@ -379,7 +453,7 @@
       if (s == "ssm_alpha.weight" || s == "ssm_beta.weight") return tp_slice(t, tp_vheads(1), {});
       if (s == "ssm_a" || s == "ssm_dt.bias") return tp_slice(t, {}, tp_vheads(1));
       if (s == "ssm_out.weight") return tp_slice(t, {}, tp_vheads(D));
-    } else if (il < hp.n_layer && !tp_att_whole_) {
+    } else if (il <= hp.n_layer && !tp_att_whole_) {
       const int64_t hpg = tpg_.nh / tpg_.nkv, g0 = tpkv_.first, g1 = tpkv_.second;
       const int64_t q0 = tp_att_qsplit_ ? tpq_.first : g0 * hpg, q1 = tp_att_qsplit_ ? tpq_.second : g1 * hpg;
       if (s == "attn_q.weight") {  // (each head's rows: query then gate, 2 * head_dim)
@@ -389,7 +463,7 @@
       if (s == "attn_k.weight" || s == "attn_v.weight") return tp_slice(t, {{g0 * hd, g1 * hd}}, {});
       if (s == "attn_output.weight") return tp_slice(t, {}, {{q0 * hd, q1 * hd}});
     }
-    if (il < hp.n_layer && !hp.moe) {
+    if (il <= hp.n_layer && !hp.moe) {
       const int64_t f0 = tpf_.first, f1 = tpf_.second;
       if (s == "ffn_gate.weight" || s == "ffn_up.weight") return tp_slice(t, {{f0, f1}}, {});
       if (s == "ffn_down.weight") return tp_slice(t, {}, {{f0, f1}});
@@ -423,7 +497,7 @@
       }
       return (double)largest / (double)total;
     };
-    if (!hp.ds41 && hp.recurrent(il)) {  // (rows or columns by k-head, and the v-heads that read them: all in the k-heads' share)
+    if (il < hp.n_layer && !hp.ds41 && hp.recurrent(il)) {  // (rows or columns by k-head, and the v-heads that read them: all in the k-heads' share)
       if (s == "attn_qkv.weight" || s == "ssm_conv1d.weight" || s == "attn_gate.weight" || s == "ssm_alpha.weight" ||
           s == "ssm_beta.weight" || s == "ssm_out.weight")
         return part(tpg_.nk, 2);

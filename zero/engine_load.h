@@ -1128,7 +1128,10 @@
     const std::string mp = "blk." + std::to_string(hp.n_layer) + ".";
     const size_t g_mtp = gpu_bytes;
     struct MtpBytes { Engine& e; size_t g0; ~MtpBytes() { e.mem_mtp_ += e.gpu_bytes - g0; } } mtp_bytes{*this, g_mtp};
-    if (opt.mtp && opt.mtp_block && pp_last() && f_.find(mp + "nextn.eh_proj.weight")) {
+    bool mtp_here = opt.mtp && opt.mtp_block && pp_last() && f_.find(mp + "nextn.eh_proj.weight");
+    if (mtp_here && opt.tp_size > 1) mtp_here = mtp_split_place(mp);  // (a split: GPU 0 only, if it fits)
+    if (mtp_here) {
+      MtpDims mtp_dims(*this);
       has_mtp = mtp_block_ = true;
       mtp_.il = hp.n_layer;
       if (hp.hc) {  // (Flash Next, QUEUE F34: a layer as its others, with the mixers; no PLE)
@@ -1146,7 +1149,7 @@
       if (hp.moe) {
         const uint64_t sb0 = stream_bytes_;
         load_moe(mtp_, mp);
-        if (mtp_ext_ && stream_) {  // (not in the model's expert file: all of them on the GPU)
+        if ((mtp_ext_ || mtp_pin_) && stream_) {  // (not in the model's expert file: all of them on the GPU)
           stream_bytes_ = sb0;
           if (!opt.dry) pin_mtp_experts(mtp_);
           else gpu_bytes += pin_bytes(mtp_.il);
@@ -1179,7 +1182,9 @@
               "decoding)\n");
     // (--mtp on a file without the MTP block and no drafter: said, not plain decoding in silence. Unsloth's
     //  Qwen3.6-35B-A3B-UD-Q4_K_M.gguf has none: a B390 owner saw --mtp run at plain speed with no MTP line, issue #75)
-    if (opt.mtp && opt.mtp_block && pp_last() && !has_mtp && !opt.dry && !opt.copy_draft) {
+    // (a split: the block is on GPU 0 only, so the other shards say nothing; the file decides: it says it when it has no block)
+    if (opt.mtp && opt.mtp_block && pp_last() && !has_mtp && !opt.dry && !opt.copy_draft &&
+        !(opt.tp_size > 1 && f_.find(mp + "nextn.eh_proj.weight"))) {
       static std::once_flag said;
       std::call_once(said, [] {
         LOG_WRN("--mtp: this model file has no MTP block (no blk.N.nextn tensors) and no drafter: plain decoding. A "

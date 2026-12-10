@@ -54,6 +54,15 @@ struct TpComm {
   std::vector<char*> inbox;
   size_t half_b = 0;
   std::vector<int> half;   // per shard: the half its next part goes to
+  std::vector<float> mtp_max;
+  std::vector<int> mtp_id, vocab_start;
+  // The split MTP draft step (Engine::mtp_draft_split): GPU 0 runs the MTP layer and publishes its last row here
+  // (n_embd floats, host memory); every shard applies its slice of the head, then the per-shard max / id / sum of
+  // exponentials meet in mtp_max / mtp_id / mtp_den and GPU 0 publishes stop / continue in mtp_ctl.
+  std::vector<double> mtp_den;
+  std::vector<float> mtp_row;
+  int mtp_ctl = 0;
+  bool mtp_on = false;  // (GPU 0 loaded the MTP layer: set once after the load; false = copy drafting only)
   std::atomic<int> arrived{0}, gen{0};
   // GPU-side sums (ARC_TP_DEVSYNC=1, 2026-11-18; direct sums of a generated token, tp_reduce_at): no host wait and no
   // host barrier per sum. Every GPU k holds sem[k][s], one 64-byte slot per sender s in its own memory: the number of the
@@ -855,6 +864,54 @@ inline void Engine::tpo_abandon() {
   } catch (...) {  // (a destructor's caller: the pass's own error goes on)
   }
 }
+// The MTP row GPU 0 made, in mtp_row_scratch_ (n_embd floats), to every shard's scratch through TpComm's host memory.
+inline void Engine::mtp_row_exchange(bool publish) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank;
+  if (publish) memcpy(c.mtp_row.data(), mtp_row_scratch_.data(), (size_t)hp.n_embd * 4);
+  c.barrier(r);
+  if (!publish) memcpy(mtp_row_scratch_.data(), c.mtp_row.data(), (size_t)hp.n_embd * 4);
+  c.barrier(r);  // (GPU 0 writes the next row only after every shard copied this one)
+}
+// Called right after mtp_global_argmax (c.mtp_max[r] is this slice's max). Every shard publishes its slice's sum of
+// exponentials; GPU 0 combines them into the chosen token's global probability and publishes stop (1) or continue (0).
+inline bool Engine::mtp_stop_agree(float local_max, double local_den) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank;
+  c.mtp_max[r] = local_max;
+  c.mtp_den[r] = local_den;
+  c.barrier(r);
+  if (r == 0) {
+    float gmax = -INFINITY;
+    for (int j = 0; j < c.n; ++j) gmax = std::max(gmax, c.mtp_max[j]);
+    double Z = 0;
+    for (int j = 0; j < c.n; ++j) Z += c.mtp_den[j] * std::exp((double)c.mtp_max[j] - (double)gmax);
+    c.mtp_ctl = 1.0 / Z < opt.mtp_min_p ? 1 : 0;  // (the chosen token's probability: its logit is the global max)
+  }
+  c.barrier(r);
+  const bool stop = c.mtp_ctl != 0;
+  c.barrier(r);  // (GPU 0 sets the flag again only after every shard read it)
+  return stop;
+}
+inline int Engine::mtp_global_argmax(float local_max, int local_id, bool reduced) {
+  if (!tp_on() || opt.tp_size <= 1 || !tp_) return local_id;
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank;
+  const int id = local_id + (reduced ? 0 : c.vocab_start[r]);
+  c.mtp_max[r] = local_max;
+  c.mtp_id[r] = id;
+  c.barrier(r);
+  float best = -INFINITY;
+  int token = -1;
+  for (int k = 0; k < c.n; ++k) {
+    const float value = c.mtp_max[k];
+    const int candidate = c.mtp_id[k];
+    if (value > best || (value == best && (token < 0 || candidate < token))) best = value, token = candidate;
+  }
+  c.barrier(r);
+  return token;
+}
+
 inline void Engine::tpo_loop() {
   TpOverlap& o = *tpo_;
   TpComm& c = *tp_;
@@ -1088,6 +1145,52 @@ class TpEngine {
   int batch_rows() const { return shards_[0]->batch_rows(); }
   bool batch_ok() const { return shards_[0]->batch_ok(); }
   void bind(int s) { run_all([&](int r) { shards_[r]->bind(s); }); }
+  // One drafting step on every shard (runz --spill-scan): a token forwarded, mtp_draft, the verification pass of the
+  // drafts, verify_done(0). Every shard makes the same calls, as they meet at the barriers. Only when GPU 0 placed the
+  // MTP layer (mtp_drafting()); returns the number of drafts made.
+  bool mtp_drafting() const { return comm_.mtp_on; }
+  // runz --gpus N --mtp: one speculative step. Every shard drafts (the same drafts: GPU 0's MTP row, the head slices'
+  // agreed tokens, or copy drafting from `hist`) and runs the verification pass of [tok, drafts]. Returns the T = 1 +
+  // drafts rows of the full vocabulary's logits, each shard's slice in rank order (as TpMirror joins them).
+  const std::vector<float>& draft_verify(int tok, int max_drafts, const std::vector<int>* hist, std::vector<int>& drafts,
+                                         bool& copied) {
+    std::vector<std::vector<int>> d(n_);
+    run_all([&](int r) {
+      Engine& s = *shards_[r];
+      d[r] = s.mtp_draft(tok, max_drafts, hist);
+      s.verify(tok, d[r]);  // (no drafts: the one row of the token itself, as the one-GPU loop)
+    });
+    for (int r = 1; r < n_; ++r)
+      if (d[r] != d[0]) throw std::runtime_error("--gpus: the shards drafted different tokens");
+    drafts = d[0];
+    copied = shards_[0]->last_draft_copied();
+    const size_t V = logits_.size(), T = 1 + drafts.size();
+    if (batch_logits_.size() < V * T) batch_logits_.resize(V * T);
+    size_t at = 0;
+    for (int r = 0; r < n_; ++r) {
+      const size_t per = (size_t)shards_[r]->n_logits();
+      const std::vector<float>& l = shards_[r]->spec_rows_host();
+      for (size_t b = 0; b < T; ++b) std::copy(l.begin() + b * per, l.begin() + (b + 1) * per, batch_logits_.begin() + b * V + at);
+      at += per;
+    }
+    return batch_logits_;
+  }
+  void verify_done_all(int accepted) {
+    run_all([&](int r) { shards_[r]->verify_done(accepted); });
+  }
+  int draft_step(int tok, int max_drafts) {
+    std::vector<int> n(n_, 0);
+    run_all([&](int r) {
+      Engine& s = *shards_[r];
+      s.forward(&tok, 1);
+      const std::vector<int> d = s.mtp_draft(tok, max_drafts);
+      n[r] = (int)d.size();
+      if (d.empty()) return;
+      s.verify(tok, d);
+      s.verify_done(0);
+    });
+    return n[0];
+  }
   // One generation step of several slots (row b: the next token of slots[b]), as Engine::forward_batch: a step's sums
   // carry B rows for the latency of one. Returns B rows of the full vocabulary's logits.
   const std::vector<float>& forward_batch(const std::vector<int>& slots, const std::vector<int>& toks) {
@@ -1119,6 +1222,10 @@ class TpEngine {
     zlog::eprintf("inferzero: %d GPUs%s\n", n, sim ? " (ARC_TP_SIM: all on GPU 0)" : "");
     comm_.n = n;
     comm_.half.assign(n, 0);
+    comm_.mtp_max.assign(n, -INFINITY);
+    comm_.mtp_id.assign(n, -1);
+    comm_.mtp_den.assign(n, 0.0);
+    comm_.vocab_start.assign(n, 0);
     comm_.wait_ms.assign(n, 0.0);
     comm_.reduces.assign(n, 0);
     // (5 s to an hour: a huge value made the nanoseconds' cast below undefined, self audit MG5)
@@ -1187,6 +1294,11 @@ class TpEngine {
                                  (shards_[r]->w8_resident ? "resident" : "just-in-time") + ", chunk " +
                                  std::to_string(shards_[r]->max_chunk) + ", ctx " + std::to_string(shards_[r]->ctx) +
                                  "): give --budget, --chunk and --ctx");
+    for (int r = 1; r < n; ++r) comm_.vocab_start[r] = comm_.vocab_start[r - 1] + shards_[r - 1]->n_logits();
+    comm_.mtp_on = e0.mtp_placed();
+    for (int r = 0; r < n; ++r) shards_[r]->mtp_split_on_ = comm_.mtp_on;
+    comm_.mtp_row.assign((size_t)e0.hp.n_embd, 0.0f);
+    if (o.mtp) zlog::eprintf("inferzero: MTP drafting on the split: %s\n", comm_.mtp_on ? "on (the MTP layer is on GPU 0)" : "off (copy drafting only)");
     comm_.slot_floats = (size_t)e0.max_chunk * e0.hp.n_embd;
     zrt::oom_throws = true;
     try {
