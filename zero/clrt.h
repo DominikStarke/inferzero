@@ -268,11 +268,20 @@ inline bool opt_prefix(const std::string& o, const std::string& t) {
 //    TP). ocloc 26.40 mtl-h / arl-h / dg2-g10 at 256: 15 scratch messages -> 0, 1,793 / 1,792 instructions; a 140T's
 //    driver 26.44 spilled it 288 bytes a thread (tof06, #127). The laptop's driver (32.0.101.9175) does not spill it,
 //    and there TP 8 was faster anyway: the 27B --act256 pp4096 A B B A 111.5 / 137.6 / 127.0 / 109.4 tok/s (2026-12-09)
+//  - moe_rg, the DP4a form's 16-slot tile in two halves of 8 (-DRG_TH=8, decode_moe.cl; ARC_MOE_RG_TH=8's form: half
+//    the sums live, the weights decoded twice, each slot's steps in the same order). zchef2k's A770 (#125, Linux,
+//    compute runtime 26.05 / IGC 2.28.4) spilled the whole tile at 256 registers: Q4_K (-DQT=12 -DXCACHE) 896 bytes a
+//    thread, Q5_K (-DQT=13) 288. ocloc 26.40 dg2-g10 builds both forms of QT 12 / 13 / 21 / 23 with -DXCACHE at 256
+//    without a spill, so only a driver whose compiler spills the whole tile takes it. Not the XMX form (-DRG_XMX, its
+//    8-lane -DRG_SG8, its 32 / 64-slot tiles), nor a form that sets RG_TH already (2026-12-10)
 // The defines to add to kernel `name` built with o, or nullptr; an empty name: any kernel (build() keeps the source)
 inline const char* narrow_form(const std::string& name, const std::string& o) {
   if ((name.empty() || name == "gemm") && opt_has(o, "-DQTYPE=101") && !opt_has(o, "-DACT32") &&
       !opt_prefix(o, "-DTP=") && !opt_prefix(o, "-DTM=") && !opt_has(o, "-DXMX") && !opt_has(o, "-DMOE_TILES"))
     return "-DTP=8";
+  if ((name.empty() || name == "moe_rg") && opt_has(o, "-DMOE_RG") && !opt_prefix(o, "-DRG_TH=") &&
+      !opt_prefix(o, "-DRG_TM=") && !opt_has(o, "-DRG_XMX") && !opt_has(o, "-DRG_SG8"))
+    return "-DRG_TH=8";
   return nullptr;
 }
 // (runz --spill-scan --spill-dry: the passes' kernels are made, which records their forms, but not run: a form's spill

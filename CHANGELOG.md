@@ -22,6 +22,13 @@
     `pattern` or `format` are checked as before. The bounds are still enforced (`ARC_JSON_FREE=0` turns this part off).
 
   On the laptop (Qwen4 35B-A3B), `top_k` 0 with a bounded string went from 1.8 to 15.5 tok/s, and without bounds from 8.6 to 15.5; `top_k` 40 is unchanged. The B580 is still to measure.
+- **Alchemist on older drivers: the prompt's expert kernel `moe_rg` no longer spills where the driver's compiler
+  spilled it (#125).** zchef2k's A770 on Linux (compute runtime 26.05) printed `moe_rg` spilling at 256 registers,
+  896 bytes a thread for Q4_K experts and 288 for Q5_K. When a driver says so, the engine now builds that kernel again
+  with its tile in two halves (the form `ARC_MOE_RG_TH=8` asks for), half the sums live, and uses it if it spills less.
+  The results are the same bit for bit. Drivers that don't spill it (Intel's 26.40 compiler, the Windows driver) keep
+  the whole tile. On zchef2k's A770 (Qwen4 35B-A3B Q4_K_M, 4K prompt, measured A B B A) the prompt went from 703.7 to
+  721.7 tok/s (+2.6 %), with the narrower form logged for both spilling forms (#151).
 - **B-series cards: no more spills in MTP verification's `gemv_mt_v` (#121).** A Pro B60 on Windows printed 22
   forms of it spilling up to 1,920 bytes a thread in `runz --mtp --spill-scan`, all at 5 rows and 4-8 tokens. Those forms now get 256
   registers on Battlemage cards from the start, as `gemv_mt` got in .10. Normal runs already rebuilt them at 256 once
