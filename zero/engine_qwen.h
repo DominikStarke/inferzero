@@ -341,7 +341,11 @@
       run("attention", k, 2, gws, lws);
       return;
     }
-    const int hs = attn_hs_for(hpg), nsp = hpg / hs;
+    // (2026-12-10: with ARC_KV_V4R one q head a sub-group. Its QSA form at 2 (-DQSA -DV4R -DQLIST, the 35B's 8 q heads
+    //  a kv head) spilled 384 bytes a thread with the laptop's driver (32.0.101.9175, runz --spill-scan), at 1 none.
+    //  The key splits stay those of the usual heads a sub-group (nsp_s), so every partial sum and its combination are
+    //  the same: bit for bit. Qwen4 35B fast mode, 8K prompt, tg64 18.03 -> 18.24 tok/s)
+    const int hs = kv_v4r() ? 1 : attn_hs_for(hpg), nsp = hpg / hs, nsp_s = hpg / attn_hs_for(hpg);
     // (the plan's qsl: the split over the row's seen tiles, qsa_tl_, toward dec_sg sub-groups, at most apart_'s 512
     //  splits; 0: the earlier key ranges, 32-256 keys a split toward 512 sub-groups)
     const bool qlist = qsa_listed_;
@@ -353,10 +357,10 @@
     for (int t = 0; t < T; ++t) {
       const int p = pos0 + t;
       int S = 256;
-      while (S > 32 && (p / S + 1) * nkv * nsp < 512) S /= 2;
+      while (S > 32 && (p / S + 1) * nkv * nsp_s < 512) S /= 2;
       int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
       if (qlist) {
-        const int tiles = std::min(p / 16 + 1, hp.qsa_topk / std::max(1, L.qr) + 2), gs = nkv * nsp;  // (as attn_fa's)
+        const int tiles = std::min(p / 16 + 1, hp.qsa_topk / std::max(1, L.qr) + 2), gs = nkv * nsp_s;  // (as attn_fa's)
         ns = std::clamp((qsa_dec_sg() + gs - 1) / gs, 1, std::max(1, std::min(512, tiles / 2)));  // (2 tiles a split at least)
       }
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
