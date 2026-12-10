@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `moe_rg`'s tile in two halves when the driver says the whole tile spills, bit for bit** (`zero/clrt.h`
+  the rebuild on spill's narrower forms; #125, #151):
+  - Before: zchef2k's A770 on Linux (compute runtime 26.05) built the 16-slot `moe_rg` at 256 registers with spills:
+    896 bytes a thread for Q4_K experts (QT 12), 288 for Q5_K (QT 13). The rebuild on spill had no narrower form of it.
+  - After: the rebuild's second step lists `-DRG_TH=8` (the tile in two halves, `ARC_MOE_RG_TH=8`'s form) for the
+    DP4a `moe_rg`, used when it spills less. Not for the XMX forms or a form with `RG_TH` already set. ocloc 26.40
+    (dg2-g10, QT 12 / 13 / 21 / 23, with and without XCACHE) spills in neither form, so the users' compiler and the
+    Windows driver keep the whole tile.
+  - Speed, the owner's A770 (#151, zchef2k, Qwen4 35B-A3B Q4_K_M, `--gpus 1`, pp4096, a6630b07, A B B A):
+    `ARC_SPILL_REBUILD=0` (the whole tile, spilling) 697.6 / 705.4 and 705.3 / 706.4, mean 703.7 tok/s; the default
+    (halves for QT 12 / 13, both logged) 721.8 / 721.6 and 721.1 / 722.3, mean 721.7: **+2.6 %**, runs within 1 tok/s
+    of each other on each side.
+  - Results: bit for bit by construction (the same sums in the same order per slot, as the opt-in switch's goldens
+    showed on 2026-12-08).
+  - Memory: none.
+
 - **2026-12-10, the B-series' verification GEMV `gemv_mt_v` at 256 registers from rows x tokens 20 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_v_grf256_from, `strategies/gemv.h` plan_gemv_mt; #121):
   - manoreken2's Pro B60 (Windows, .10.01, the 27B GSQ IQ3_S `--mtp --spill-scan`) printed 22 `gemv_mt_v` forms
