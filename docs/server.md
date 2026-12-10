@@ -213,6 +213,13 @@
   base model's `.gguf` (since 2026-11-21). The block is taken only when it matches the model, and otherwise refused
   with a message.
   After a model switch, a head that does not belong to the loaded model is skipped with a line in the log.
+  Drafting only while it is faster (since 2026-12-10): per slot, the server times its drafted steps and, now and
+  then, a few plain ones, as milliseconds per token produced. When drafting costs more than plain decoding plus
+  5 %, over at least 24 drafted steps, that slot decodes without drafts for 256 steps, then tries drafting again;
+  each try that loses again doubles the wait (up to 4,096 steps). A new conversation in the slot drafts again. The
+  log says when drafting goes off or on again, and each request's line how many steps ran without drafts. Which
+  steps draft is all that changes: drafts are verified as before, so the answers are the same. `ARC_MTP_AUTO=0`
+  drafts at every step, as before.
 - `--dflash DIR` (inferzero: `serverz`, `runz`): speculative decoding with a DFlash2 block drafter, `DIR` being
   the folder with its `config.json` and `model.safetensors` (the snapshot folder of `hf download
   z-lab/Qwen3.8-27B-DFlash2` for the 27B, `hf download incoai/Qwen3.6-35B-A3B-DFlash2` for the 35B). It drafts a

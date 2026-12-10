@@ -758,6 +758,12 @@
     size_t acc = 0;           // how many of them matched so far
     std::vector<float> vrows; // logits of the verification rows
     int n_drafts = 0, n_accepted = 0;
+    // (the last step's start, the tokens generated before it, whether it drafted / was batched: its time per token for
+    //  the slot's DraftGuard, taken when the next step starts; n_plain_auto: steps DraftGuard ran plain, for the log)
+    bool dg_have = false, dg_drafted = false;
+    clk::time_point dg_t0;
+    size_t dg_g0 = 0;
+    int n_plain_auto = 0;
     // (per drafter for the log: [0] the MTP block / Gemma drafter, [1] DFlash2; steps, drafts, accepted)
     int dr_steps[2] = {0, 0}, dr_drafts[2] = {0, 0}, dr_acc[2] = {0, 0}, dr_cur = 0;
     size_t call_from = std::string::npos;  // where the open tool call's text starts (after <|tool_call>)
@@ -1044,12 +1050,31 @@
         else logits.assign(vrows.begin() + acc * V, vrows.begin() + (acc + 1) * V);
         continue;
       }
+      const clk::time_point dg_t1 = clk::now();  // (the last step's tokens are out: its end, before any wait for turns)
       take_turns(lock, my_slot);  // (--slots; the drafts are settled here)
       eng_.cancel = nullptr;      // (another request's prompt may have set its own)
       GenStep st;
       st.slot = my_slot;
       st.tok = t;
       st.max_drafts = spec && (int)cached_.size() + 4 < eng_.ctx && i + 1 < max_tokens ? std::min(eng_.opt.mtp_drafts, max_tokens - i - 1) : 0;
+      DraftGuard& dg = slots_[my_slot].dg;
+      if (spec) {  // (the last step measured to now; drafting off for this step while it loses: DraftGuard)
+        if (dg_have) {
+          const int ch = dg.add(dg_drafted, std::chrono::duration<double, std::milli>(dg_t1 - dg_t0).count(), gen.size() - dg_g0);
+          if (ch == 1)
+            LOG_INF("[%s] slot %d: drafting off (%.1f ms a token drafted, %.1f plain); tried again in %d steps "
+                    "(ARC_MTP_AUTO=0: always drafts)\n", id.c_str(), my_slot, dg.d_per(), dg.p_per(), dg.plain_left);
+          if (ch == 2) LOG_INF("[%s] slot %d: drafting on again (%.1f ms a token plain)\n", id.c_str(), my_slot, dg.p_per());
+        }
+        dg_have = false;
+        if (st.max_drafts > 0 && !dg.draft_now()) {
+          st.max_drafts = 0;
+          ++n_plain_auto;
+        }
+        dg_t0 = clk::now();
+        dg_g0 = gen.size();
+        dg_drafted = st.max_drafts > 0;
+      }
       if (compact) {
         // (the cut holds the logits the draw needs beyond the touched ones: 2 for greedy, top_k + 1 for a top k (256
         //  when 0); no top k: every logit within 40 temperatures, the sampler's candidates)
@@ -1064,6 +1089,7 @@
       crow = -1;
       gen_step(lock, st, my_slot);
       n_batched += st.batched ? 1 : 0;
+      dg_have = spec && !st.batched && gen_active_ <= 1;  // (alone: a step batched with or waiting for other requests is not measured)
       cached_.push_back(t);
       if (!st.crows.empty()) {
         crows = std::move(st.crows);
@@ -1155,6 +1181,9 @@
     if (dr_steps[1])  // (DFlash2 drafted at least once: both drafters, each with its steps and accepted drafts)
       zlog::eprintf(" | DFlash2 %d steps, %d/%d drafts accepted | MTP %d steps, %d/%d", dr_steps[1], dr_acc[1],
               dr_drafts[1], dr_steps[0], dr_acc[0], dr_drafts[0]);
+    if (n_plain_auto)  // (DraftGuard: plain decoding's probes and the steps while drafting was slower)
+      zlog::eprintf(" | %d steps without drafts (%s)", n_plain_auto,
+                    slots_[my_slot].dg.off ? "drafting slower than plain: off" : "plain measured");
     if (n_tool_fixed) zlog::eprintf(" | tool call: %d of %d tokens corrected", n_tool_fixed, n_tool_tok);
     if (n_batched) zlog::eprintf(" | %d steps batched with other slots", n_batched);
     if (ckpt_n > 0) zlog::eprintf(" | %d prompt checkpoints (%.0f MiB)", ckpt_n, ckpt_mib);
