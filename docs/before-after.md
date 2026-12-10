@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, QSA's single-token attention with `ARC_KV_V4R=1`: one q head a sub-group, no spill (bit for bit)**
+  (`zero/engine_qwen.h` qsa_attention):
+  - Before: Qwen4's QSA decode form with the 4-bit V cache (`attn_decode -DHPG=8 -DHS=2 -DQSA -DQR=4 -DV4R -DQLIST`)
+    spilled 384 bytes a thread with the laptop's driver (32.0.101.9175; `runz --spill-scan`, the only one of 113
+    forms). Offline builds of the same source (ocloc 26.40, and the driver's own compiler through
+    `tools\kernel_isa.ps1 -DriverIgc`, every Meteor Lake name) showed none: only the runtime build spills.
+  - After: with `ARC_KV_V4R=1` the form takes 1 q head a sub-group (HS 1): 0 bytes. The key splits are still sized for
+    the usual 2 heads a sub-group, so each partial sum and their combination are unchanged. Without `ARC_KV_V4R` nothing
+    changes.
+  - Bit for bit, Qwen4 35B-A3B UD-IQ4_XS, `--dump-logits` of a 3,949-token prompt and 64 generated tokens, main / this:
+    fast FC98BDEF4F4441DB both, precise B7AA1B01286CEA17 both, fast + `ARC_KV_V4R_WIN=256` 9F6F489C1DA2C64E both. (A
+    first try that sized the splits for 1 head a sub-group changed the fast mode's logits: halving the splits changes
+    the combined sums.)
+  - Speed, the laptop's 125H, fast mode, `--bench-pp 8192 --n 64`, A B B A: tg64 16.83 / 18.21 / 18.24 / 18.03 tok/s
+    (the first run cold). With the window, tg128 17.56 and 18.16 against 18.13 without.
+  - No extra memory.
+
 - **2026-12-10, `ARC_KV_V4R_WIN=N` (opt-in, with `ARC_KV_V4R=1`, KL-checked): the last N keys' V kept as int8 too**
   (`zero/kernels/ops_attn.cl` -DV4W: attn_prep writes it, attn_decode / attn_dsplit / attn_split / QSA's attn_decode
   read it; `zero/engine_setup.h` kv_v4w, `Layer::vwin`):
