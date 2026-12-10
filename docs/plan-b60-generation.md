@@ -47,9 +47,9 @@ A token takes ~1,000 launches. The small kernels between the products take 3-15 
 2. **MoE: every expert's rows in one launch, spread by the GPU's thread count.** moe_down gets swiglu_quant in its
    prologue and moe_combine in its epilogue. Each expert's sums keep their order (bit for bit where it can). The
    router as Q8 rows only with KL checked in both modes. Expected: ~2 ms a token instead of 4.6.
-3. **(b) f32 HC mixers stored as Q8_0 where they don't come back exact.** Opt-in in precise mode whatever the KL
-   says. In fast mode, the default if its KL passes on the GSQ-RCO file: ~0.05, the same top token >= 98 % without
-   near-ties. The before-after row states the bytes saved (1.04 GB of weights a token).
+3. **(b) f32 HC mixers stored as Q8_0 where they don't come back exact: measured, not taken (2026-12-11, below).**
+   Fast mode already loads every mixer as Q8_0 (`engine_load.h` `load_hc_down` / `hc_mixer_weight` keep f32 / BF16
+   rows only in precise mode), so only a precise-mode opt-in was left.
 
 For each step:
 - the launch budget must not go OVER;
@@ -65,6 +65,24 @@ For each step:
   check on such a model runs with `ARC_XCPU=0`; `bench/gpu_sweep` does so for its logits checks since 2026-12-10.
 
 ## Dropped or set aside
+
+- **Step 3b, precise mode's mixers requantized to Q8_0 (`ARC_HC_Q8REQ=1`, built, not merged): parked.**
+  - The setting changes nothing on the laptop's HC models: the Qwen4 35B UD-IQ4_XS mixers are already exact Q8
+    (82 Q8_0, 80 Q8 with Q6_K's scales), and Flash Next's are BF16. The 160 f32 mixers are in the GSQ-RCO file.
+  - So the measurement is a **proxy, not the GSQ answer**: on the UD file, the 80 Q6_K up projections requantized to
+    Q8_0 per 32 (half the mixers; the down projections stayed exact), precise mode, 480 positions against the f32
+    reference. KL mean (max), the same top token without near-ties:
+
+    | Text | Prompt, as now | Prompt, requantized | Token by token, as now | Token by token, requantized |
+    |---|---|---|---|---|
+    | Prose | 0.00350 (0.191), 99.8 % | 0.01526 (0.492), 96.8 % | 0.00367 (0.129), 99.1 % | 0.01578 (0.540), 96.3 % |
+    | USAGE.md | 0.00560 (0.130), 97.8 % | 0.01124 (0.311), 97.6 % | 0.00293 (0.091), 98.1 % | 0.01139 (0.300), 97.6 % |
+    | Code | 0.00524 (0.455), 98.9 % | 0.02186 (1.251), 96.0 % | 0.00458 (0.127), 98.9 % | 0.02263 (1.298), 95.1 % |
+
+  - Half the mixers, requantized, take precise mode from 0.003-0.006 to 0.011-0.023 and 95-97 % of the same top
+    token: over 0.015 on prose and code. The residual stream goes through the mixers in every layer. The GSQ file
+    would requantize all 160 of them, so expect worse, about fast mode's accuracy (0.0185 / 0.0189 on the 12-08
+    sets), and fast mode already has the Q8_0 mixers and its other savings.
 
 - **ARC_HC_UPQ=0 as the B-series default (3a): dropped.** Andr010's A B B A showed it as a wash on the wall clock:
   plain steps 18.19 / 18.31 ms fused against 18.49 / 17.92 separate.
