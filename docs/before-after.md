@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_XCPU`: a split layer's hits queued right after the routing read when the CPU takes every miss
+  (bit for bit)** (`zero/engine_moe.h` layer_moe, `hits_early`; #123):
+  - Before: with every miss on the CPU (no miss copied to the GPU), the hits' kernels waited for ensure, the misses'
+    table copy and the checks ("misses read first" in the split layers' line). After: right after the routing read,
+    as when the GPU also has misses; no later GPU launch and no table copy when no GPU miss is left.
+  - Andr010's B580 (#123, Qwen4 GSQ IQ3_S, streamed experts, `ARC_LAUNCH_STATS`): the GPU idle 8.86 ms a token after
+    XCPU's 36 routing reads, against 1.93 ms without XCPU; its effect there is to be measured.
+  - The laptop, Qwen4 35B UD-IQ4_XS, `ARC_XCPU=1 ARC_XCPU_GGUF=1 ARC_XCACHE_GB=4 ARC_XWARM=0`, prompt + 64 tokens,
+    main / after / after / main: `--dump-logits` equal (fast D224DA3BEADEB513, precise 285B47922BC84FFD). The split
+    layers (2,600 reads, fast): hits and misses 0 / misses read first 2,338 (0.019-0.022 ms each) before, 2,294 /
+    44 (0.015-0.017 ms) after. tg64 the same (fast 16.11 / 16.14-16.33, precise 14.17 / 14.10 tok/s, warm runs): the
+    laptop's gap was already ~0.02 ms, and its GGUF test misses fill no cache.
+
 - **2026-12-10, the expert cache's one-token copies on the copy engine (`ARC_XCOPY`, on by default on discrete cards
   with a copy engine, #165 by lact-lab)** (`zero/xcache.h` ensure, `zero/engine_moe.h`, `zero/clrt.h`):
   - Before: a step's misses (from the RAM tier or the SSD) and the evictions to the tier copied on the compute queue.

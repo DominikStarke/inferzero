@@ -2,6 +2,10 @@
 
 ## 2026-12-10 (unreleased)
 
+- **Streamed MoE models with `ARC_XCPU` (the B-series default): a layer's cached experts start sooner when the CPU
+  computes all of its missing ones (#123).** They waited for bookkeeping that only the GPU's own misses need. The
+  same output bit for bit; on the laptop no change in speed (its wait there was already short), on B-series cards
+  to be measured.
 - **Discrete cards: MoE generation with experts streamed from RAM copies them on the copy engine (#165 by
   lact-lab).** On a one-token step, the expert cache now moves its misses and evictions on the GPU's copy engine,
   starting the copies from RAM before it waits on the SSD, while the GPU computes. On an Arc A770 with the split off
