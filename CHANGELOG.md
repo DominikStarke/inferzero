@@ -2,6 +2,16 @@
 
 ## 2026-12-10 (unreleased)
 
+- **`ARC_XCPU` works with `ARC_XSPLIT=0` (#123, #165).** The CPU's share of a token's missing MoE experts used to
+  run only inside the expert cache's split (cached experts first, the rest after their reads), so turning the split
+  off also turned the CPU's experts off. Now they are separate: with the split off, the card runs all of its own
+  experts in one launch while the CPU computes the others. The same output bit for bit. No default changes yet; this
+  lets each GPU kind choose the split and the CPU's experts on their own measurements.
+
+- **Streamed MoE models with `ARC_XCPU` (the B-series default): a layer's cached experts start sooner when the CPU
+  computes all of its missing ones (#123).** They waited for bookkeeping that only the GPU's own misses need. The
+  same output bit for bit; on the laptop no change in speed (its wait there was already short), on B-series cards
+  to be measured.
 - **Discrete cards: MoE generation with experts streamed from RAM copies them on the copy engine (#165 by
   lact-lab).** On a one-token step, the expert cache now moves its misses and evictions on the GPU's copy engine,
   starting the copies from RAM before it waits on the SSD, while the GPU computes. On an Arc A770 with the split off

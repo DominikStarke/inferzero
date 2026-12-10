@@ -236,9 +236,15 @@
       if (skip_x) xc_->skip_layer(L.il, NU);
     }
     std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
+    bool hits_early = false;  // (the split's hits queued right after the routing read, below)
     gap_on_ = false;  // (set by the split path's read below; not left over from a layer that threw)
     if (skip_x) {
-    } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && xsplit && !q2g && (!tp_moe() || xsplit_tp())) {
+    // (2026-12-10, #123 / #165: the branch also without the split where ARC_XCPU takes the layer: its read, the CPU's
+    //  misses and the GPU's experts in one list, one launch for gate / up and one for down, as ARC_XSPLIT=0 runs them.
+    //  The split (the hits' kernels first) only with xsplit; XCPU no longer needs it, so a GPU kind can turn the split
+    //  off and keep the CPU's experts)
+    } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && (xsplit || xcpu_layer_ok(L)) && !q2g &&
+               (!tp_moe() || xsplit_tp())) {
       tl1.resize(1 + 3 * (size_t)NU);
       const bool xcpu = xcpu_layer_ok(L);
       const auto tr = hclk::now();
@@ -279,6 +285,15 @@
         v.insert(v.end(), tl1.begin() + 1 + 3 * t, tl1.begin() + 4 + 3 * t);
         ++v[0];
       }
+      if (!xsplit && !xmiss.empty() && xt_hit_h_[0] > 0) {
+        // (without the split: every GPU expert in one list, one launch after ensure; the hits first, then the misses,
+        //  so ensure sees them in the split's order: the same cache state after it, the same experts on the CPU later)
+        std::vector<int> all(xt_hit_h_);
+        all.insert(all.end(), xt_miss_h_.begin() + 1, xt_miss_h_.end());
+        all[0] += xt_miss_h_[0];
+        xt_miss_h_.swap(all);
+        xt_hit_h_.assign(1, 0);
+      }
       const int nh = xt_hit_h_[0], ng = xt_miss_h_[0];
       // (2026-11-22, #57: the two lists through host memory of their own, copied without a wait. Each blocking write
       //  waited twice (clrt.h's shared bounce buffer), four host waits a split layer: with ARC_XCPU=1 on a B60, ~2 s of
@@ -314,23 +329,28 @@
         ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), xt_miss_->ptr, h + nb, xt_miss_h_.size() * 4, nullptr, 0,
                                                nullptr));
       };
-      if (nh > 0 && ng > 0) {
+      // (2026-12-10, #123: with ARC_XCPU the hits first also when the CPU takes every miss (ng 0). Before, such a
+      //  layer queued its hits only after ensure, the misses' table and the checks: Andr010's B580 had the GPU idle
+      //  8.86 ms a token after XCPU's routing reads, 1.93 without. The same kernels on the same rows: bit for bit)
+      if (nh > 0 && (ng > 0 || !xmiss.empty())) {
         write_lists();
-        gap_end(0);  // (the hits' kernels before the misses' reads)
+        gap_end(0);  // (the hits' kernels before the misses' reads, or the CPU's)
         experts("moe_gateup", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_gu(L, ex_for(nh), T, Mp, xt_hit_, xtab_l); });
         quant_h();
         experts("moe_down", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_dn(L, ex_for(nh), T, xt_hit_, xtab_l); });
         // (flush any recorded batch so the hits' kernels start executing on the GPU while ensure() reads/copies misses)
         if (XCache::copy_overlap_on()) zrt::flush(zrt::D());
         tiles = xt_miss_;
-      } else if (!xmiss.empty() && nh + ng > 0) {  // (the GPU's experts are the hits alone, or the copied misses alone)
+        hits_early = true;
+      } else if (!xmiss.empty() && ng > 0) {  // (the GPU's experts: the copied misses alone, or all of them unsplit)
         write_lists();
-        tiles = nh > 0 ? xt_hit_ : xt_miss_;
+        tiles = xt_miss_;
       }
     }
     // (decode + GEMM decodes every expert of a group: the layer's experts all resident first)
     // (ARC_XCPU: the GPU's experts, hits and the misses not in the RAM tier, through ensure; the CPU's are not copied)
-    const bool xgpu = xmiss.empty() || xt_hit_h_[0] + xt_miss_h_[0] > 0;
+    // (none left for the launches below when the hits went first and the CPU takes every miss)
+    const bool xgpu = xmiss.empty() || (hits_early ? xt_miss_h_[0] : xt_hit_h_[0] + xt_miss_h_[0]) > 0;
     if (!xmiss.empty()) {
       std::vector<int> ids;
       for (const auto* v : {&xt_hit_h_, &xt_miss_h_})
@@ -349,7 +369,7 @@
     //      Linux showed the same race (issue #74: Flash Next with a cold cache, KL against f32 0.88 mean / 10.3 max,
     //      10 of 13 top tokens; with 1: 0.0075 / 0.026, 13 of 13, as ARC_XSPLIT=0). Nothing in it is Alchemist's: the
     //      read is the same on every GPU. (Also no longer computed from the first engine's GPU for all of a split)
-    if (tiles == xt_miss_ && xt_miss_) {
+    if (tiles == xt_miss_ && xt_miss_ && xgpu) {  // (no GPU misses left: no kernel reads the table)
       static const int xs_tab = getenv("ARC_XSPLIT_TAB") ? atoi(getenv("ARC_XSPLIT_TAB")) : 1;
       if (xs_tab == 1) {
         const size_t nb = (size_t)hp.n_expert * 8;
