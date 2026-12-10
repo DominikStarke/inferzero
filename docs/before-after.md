@@ -99,6 +99,24 @@ That property is what every speed change is held to:
     much as those that commit four; the greedy 35B-A3B went off, 18-20 tok/s), a decision after 12 drafted steps at
     a 3 % margin (its first answer went off at 21.0-21.4), probes of 3 steps every 32 (the 27B 3-5 % slower).
 
+- **2026-12-10, the B-series' one-token experts on the HC models (#121)** (`zero/gemm/kind_defaults.h`
+  moe_hc_rl_dn / moe_hc_gr_gu_2p / moe_hc_rl_gu_1p, read in `zero/gemm/strategies/expert.h` plan_experts; Qwen4 and
+  Flash Next only, one token only):
+  - Before: gate / up 1 row a sub-group, row groups of 1; after: precise (two passes) gate / up 4 rows a sub-group,
+    down row groups of 4 (`ARC_MOE_GR_GU=4` + `ARC_MOE_RL_DN=4`); fast (one pass) gate / up and down row groups of 4
+    (`ARC_MOE_RL_GU=4` + `ARC_MOE_RL_DN=4`). The fast mode does not take 4 gate / up rows: its one-pass form spilled at
+    128 registers on the B60.
+  - Measured by the owners: three Pro B60s agree on the forms; metalchef1's A B B A of the combination, Qwen4
+    UD-IQ4_XS precise, generation +1.6 %.
+  - Answers the same: the laptop (Core Ultra 5 125H), `runz --tokens-file` (480 code tokens) `--n 16 --dump-logits`,
+    `ARC_XCPU=0`, SHA256 equal to the defaults' with each switch alone and both combinations: Qwen4 UD-IQ4_XS fast
+    `23CF312ACFC758F6` (6 of 6), precise `9E40D2857928E24F` (the combinations and RL_DN alone), Qwen3.6 35B-A3B
+    `51FC2C2A1565D0D9` (6 of 6).
+  - Spills: ocloc 26.40 bmg-g21, at 128 registers, moe_gateup_q / moe_down_q with these forms and today's, IQ4_XS /
+    Q4_K / Q5_K / Q6_K, with and without the expert cache: 0 scratch lines in all 96. (The laptop's mtl builds spill at
+    128 even with today's forms, and GR_GU=4 more: there the kernels run at 256 as before; this default is the
+    B-series' only.)
+
 - **2026-12-10, the server's warm-up builds the forms a long prompt and a batched step use (#151)** (`zero/engine.h`
   warm_up_once: with `--slots` > 1 the batched step over 2 .. slots slots; on every start a 64-row chunk (the 9-319 row
   forms of a long prompt's last chunk); after an update, on QSA models, a prompt past the trained 2,048 keys and 1-8

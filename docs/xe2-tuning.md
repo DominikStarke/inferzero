@@ -63,7 +63,7 @@ All the switches (environment variables; each is read once per process):
 | `ARC_GEMM_GRF=256` | 128 on GPUs with 16-lane XMX (discrete cards, Lunar / Panther Lake) | the dense prompt GEMM's register file | 1 |
 | `ARC_MOE_GRF=128` / `256` | 128 on discrete cards with 16-lane XMX since 2026-11-16 (a Pro B70's 35B 8K prompt 5,377 -> 5,612 tok/s, issue #27; a B60 neutral), 256 elsewhere | the MoE expert GEMMs' register file (the same logits) | 1 |
 | `ARC_MOE_CG` / `ARC_MOE_WY` | 1 / 1 | sub-groups per work-group of the MoE expert GEMM (prompt chunks of 1,280+ tokens): along a tile's columns (its activation rows shared through L1) / along the tiles, mostly one expert's (its weights shared). Bit-identical at every shape. A B60's 35B 16K prompt spent 1.55 s of 5.08 in these GEMMs (+0.26 s `decode_w8`), about 21 TOPS against ~50 for the dense GEMMs; laptop: no gain (2026-11-07) | 1 |
-| `ARC_MOE_RL_GU` / `ARC_MOE_RL_DN` = 1..8 | 1 / 1 on every kind | one token's experts (`moe_gateup_q` / `moe_down_q` at TM 1): a sub-group takes R groups of its rows in turn, so the grid is R times smaller and a work-group stages its decode tables once for R times the rows. Bit-identical (the 35B, Qwen4 both modes, Inkling). The laptop, 2026-12-06: the kernels ~7 % faster in `moe_bench` at R 4, but tg256 at 4K / 32K within the drift (the 35B +0.4 / -1.2 %, Qwen4 precise +4.5 / +0.5 %, fast +1.5 / 0 %), so it stays off. Not for NVFP4 down rows (Inkling's form spilled 32 bytes on Meteor Lake). A discrete card to measure | – |
+| `ARC_MOE_RL_GU` / `ARC_MOE_RL_DN` = 1..8 | 1 / 1 on every kind, but the B-series on Qwen4 / Flash Next (2026-12-10, #121, three B60s): down 4 in both modes, gate / up 4 in the fast mode; the precise mode's gate / up takes 4 rows a sub-group instead (`ARC_MOE_GR_GU` 4, one token only); precise generation +1.6 % on a B60 | one token's experts (`moe_gateup_q` / `moe_down_q` at TM 1): a sub-group takes R groups of its rows in turn, so the grid is R times smaller and a work-group stages its decode tables once for R times the rows. Bit-identical (the 35B, Qwen4 both modes, Inkling). The laptop, 2026-12-06: the kernels ~7 % faster in `moe_bench` at R 4, but tg256 at 4K / 32K within the drift (the 35B +0.4 / -1.2 %, Qwen4 precise +4.5 / +0.5 %, fast +1.5 / 0 %), so it stays off. Not for NVFP4 down rows (Inkling's form spilled 32 bytes on Meteor Lake). A discrete card to measure | – |
 | `ARC_MOE_DN_QIN=1` | off on every kind | one token's `moe_down_q` quantizes its f32 input itself, each lane its 32-value block, and the `moe_quant` launch goes (one fewer a MoE layer). Bit-identical (the 35B). Vector-decoder down rows only, not padded experts or two passes; Q6_K's form at 256 registers (it spilled at 128 on Meteor Lake). The laptop, 2026-12-10: the 35B's kernels +0.10 ms a token for 40 fewer launches, tg within the drift. A discrete card to measure (`--prof-gen` A B B A) | – |
 | `ARC_GEMM_TM` / `_RG` / `_WGY` / `_SPLIT` / `_CG` | 16 / 4 / 8 / 17 / 1 | the int8 prompt GEMM's tiles | 1 |
 | `ARC_NO_XMX=1` | XMX where the GPU has it | DP4a only | 1 |
@@ -775,7 +775,9 @@ The levers, largest first:
   command lists, so the list is recorded once. Not built yet.
 - **The IQ3_S GEMV.** It goes through a local window with two barriers a step: `ARC_GV_IQ3S=1` (gemv_v) to measure.
   `ARC_GEMV_PF=1` gave +3 % (22.39 -> 23.11).
-- **The MoE per-tile GEMVs:** their rows per sub-group (`ARC_MOE_GR_GU` / `_DN`), unmeasured on a B60.
+- **The MoE per-tile GEMVs:** their rows per sub-group (`ARC_MOE_GR_GU` / `_DN`): one token on Qwen4 / Flash Next
+  measured on three B60s and the default since 2026-12-10 (#121, with `ARC_MOE_RL_GU` / `_DN`); prompts and the other
+  models unmeasured on a B60.
 - `bench\decode_try.ps1` now ends with a `--prof-gen` table per model, the first such profile from a B60.
 
 **Generation (2026-11-09, package 2c132a9, `decode_try.ps1`, 256 tokens, best of 2).** One B60 (of four in the
