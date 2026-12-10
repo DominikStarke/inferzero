@@ -25,6 +25,13 @@
   35B now builds no kernel after the server is ready (before: 11 in a first long prompt, 3 in the first two requests
   at once). The first start after an update takes about 4 s longer there; the answers stay the same.
 
+- **Alchemist (Arc A770): Qwen4's precise prompts ~19 % faster, generation ~3 % faster.** Two settings other Intel
+  GPUs already use by default now apply to Alchemist too: the HC mixers run as int8 products (`ARC_HC_W8`) and precise
+  mode's long chunks' gate / up go through decode + GEMM (`ARC_MOE_Q2_GEMM`). An owner's A770 with Qwen4 35B-A3B
+  UD-IQ4_XS: a 4K prompt 809.8 -> 959.1 tok/s (+18.7 %). The one-token expert tile also takes 128 registers where it
+  fits (`ARC_MOE_Q2F_GRF=fit`): generation 34.6 -> 36.7 tok/s. The answers are checked as on the other kinds (the
+  register change bit for bit, the int8 mixers KL-checked against f32). `ARC_HC_W8=0`, `ARC_MOE_Q2_GEMM=0` and
+  `ARC_MOE_Q2F_GRF=256` turn them back.
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off

@@ -91,6 +91,24 @@ That property is what every speed change is held to:
   - Answers the same: a 4,300-token prompt and two requests at once, greedy, reasoning and answer text equal to
     main's (the marker path and the full warm-up).
 
+- **2026-12-10, Alchemist (XeHPG): `ARC_HC_W8`, `ARC_MOE_Q2_GEMM` and `ARC_MOE_Q2F_GRF=fit` by default, owner-measured**
+  (`zero/gemm/kind_defaults.h` kind_entry's XeHPG row):
+  - Before: all three off on Alchemist (`ARC_MOE_RG_KQ` on there since 2026-12-07); on by default on Xe-LPG /
+    Xe-LPG+ / the 140T, Xe2-LPG (HC_W8 and fit), the B-series and Xe3-LPG.
+  - After: all three on for Alchemist. HC_W8 and Q2_GEMM move the logits the way they do on the other kinds
+    (KL-checked as theirs); Q2F at 128 is bit for bit, the register file only.
+  - Measured by an owner, an A770 16 GB (#125, Windows 11, driver 32.0.101.9175, PCI 0x56a0), Qwen4 35B-A3B
+    UD-IQ4_XS precise on dab6c2ea:
+    - HC_W8, pp4096 A B B A: 809.8 / 809.9 -> 846.9 / 848.4 tok/s (+4.7 %), the mixers 654 -> 432 ms; KL-checked as on
+      the other kinds.
+    - Q2_GEMM, pp4096 A B B A: 810.4 / 809.3 -> 912.7 / 911.8 tok/s (+12.6 %), `moe_gateup` 1,569 -> 733 ms plus
+      `decode_w8` 18.5 -> 317 ms; bit-identical SHA256 on a 1,998-token prompt. Both together: 809.8 / 808.5 ->
+      959.1 / 961.6 tok/s (+18.7 %). 0 spills everywhere.
+    - Q2F=fit, `--bench-pp 512 --n 128 --prof-gen` A B B A: tg128 34.64 / 35.44 -> 36.72 / 36.15 tok/s (+4.0 % mean,
+      +2.8 % against the warm A2), `moe_gateup` 251.5 -> 225.5 / 222.7 ms (-10.9 %); bit-identical SHA256, 0 spills.
+      `gpu_sweep -Grf`: `moe_gateup_q` -12.1 % at 128, 0 spills.
+  - `ARC_HC_W8=0`, `ARC_MOE_Q2_GEMM=0` and `ARC_MOE_Q2F_GRF=256` turn them back. The other kinds unchanged.
+
 - **2026-12-10, JSON output and tool calls with `top_k` 0: the drawn token checked first, and bounded strings' plain
   tokens without a parse (#145)** (`tools/sampler.h` sample_first, `tools/json_constraint.h` free_room_after,
   `tools/server_chat.h`; `ARC_JSON_FIRST=0` the old order, `ARC_JSON_FREE=0` every candidate parsed):
@@ -414,7 +432,6 @@ That property is what every speed change is held to:
   only a MoE tile differed. The per-device cache keyed by whether they ran: a MoE model after a dense one in a server
   checks its tiles (before, any second model took the first one's result). Not measured: the laptop has no XMX, the
   check never runs there; the start-up times and the "XMX on" line to come from a B580 / B60 log.
-
 - **2026-12-09, the 140T preset's `gemm_x8` at 256 registers but for H8R: its spills removed, bit for
   bit** (`zero/engine_setup.h` p140_g128):
   - The 140T preset's XMX form (`gemm_x8.cl`, 32 tokens, 2 column groups) was built at 128 registers for every layout;
