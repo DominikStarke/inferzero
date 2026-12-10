@@ -14,6 +14,13 @@
   of two and builds without a spill. The output is bit for bit the same; on the laptop, Qwen4 35B-A3B fast mode after
   an 8K prompt, generation 18.0 -> 18.2 tok/s. Without `ARC_KV_V4R` nothing changes.
 
+- **B-series cards: MoE generation with experts streamed from the SSD / RAM is no longer held back by the split
+  launches (#123).** When a token's layer has some experts in the GPU's cache and some not, it runs them in two
+  launches. Those launches used the rows tuned for a whole layer's experts, which on a B580 left most of the GPU idle
+  for a handful of experts: Qwen4's precise mode ran at 37.1 tok/s with the split and 57.2 without it. The two
+  launches now take the plain rows, and the warm-up builds them. The output is bit for bit the same; other GPUs are
+  unchanged (they have no separate whole-layer rows).
+
 ## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
 - **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
