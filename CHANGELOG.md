@@ -2,6 +2,13 @@
 
 ## 2026-12-07 (unreleased)
 
+- **B-series cards: Qwen4 and Flash Next generate a little faster (#121).** One token's experts now group their
+  rows as three B60 owners measured fastest: in the precise mode 4 gate / up rows a sub-group and the down rows in
+  groups of 4; in the fast mode gate / up and down rows in groups of 4. On a B60, Qwen4 UD-IQ4_XS precise, generation
+  +1.6 % (A B B A). The output is bit for bit the same. The other B-series cards (B580, B570, Pro B50, B65, B70) get
+  the same forms, not measured there yet; other models and GPUs are unchanged. `ARC_MOE_GR_GU`, `ARC_MOE_RL_GU` and
+  `ARC_MOE_RL_DN` still set them.
+
 - **Removed: AutoRound support (`setup -Models flash-ar4`).** Flash Next with Intel's AutoRound INT4 experts, imported
   into a package, is gone: less code to keep (the importers, the AR4_128 expert type and its kernels, the setup and
   launcher entries). Use a GGUF of Flash Next instead (`setup -Models flash`). A package imported before is listed as
