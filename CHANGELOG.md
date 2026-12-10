@@ -8,6 +8,12 @@
   lose at 3 drafts (Ornith 35B-A3B: -12 to -15 %; +18 % at `--mtp-drafts 1` on a code edit). Without `--mtp` the
   logits are unchanged bit for bit. Checked on the laptop with `ARC_TP_SIM=1` over 2, 3 and 4 shards: the plain
   dumps equal main's, and the greedy text with `--mtp` equals the text without it, drafting on every split.
+
+- **runz: `ARC_LAUNCH_STATS=1` also for plain generation.** The launches, host waits and their causes per token
+  were printed only after `--bench-pp`'s tg run; `runz <model> "<prompt>" --n N` printed none of them. Now it prints
+  the same lines after its "generation:" line. (The line on the GPU's idle time after waits goes to stderr at exit,
+  as before.)
+
 - **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
   last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
   On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->
