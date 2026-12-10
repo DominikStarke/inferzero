@@ -93,6 +93,27 @@ That property is what every speed change is held to:
     kernel's creation, cached builds included) already ran these forms at 256 on that card: the change saves the
     second build of each form and makes the scan clean. No speed change expected.
   - The register file changes no result. The other kinds unchanged (the rule reads 0 there). No extra memory.
+- **2026-12-10, the Arc 140T / 130T: HC mixer rows that no Q8 form holds exactly load as Q8_0, not f32 (#127)**
+  (`zero/engine_load.h` hc_f32_rows_refused / hc_mixer_weight, `zero/engine.h` the load's line):
+  - pengsolaris's 140T (Linux, Qwen4 UD-Q4_K_XL, fast mode, `--bench-pp 4096 --n 64 --mtp`, `ARC_ZE_SYNC_EACH=1
+    ARC_GPU_WAIT_S=10`): "kernel hc_gemm_f32 did not finish within 10 s". Without `--mtp` no hang, fast or precise.
+  - The cause: the UD files' MTP block has Q5_K mixers (blk.40.hc_attn / hc_ffn up and down_inject,
+    nextn.hc_head_down / up: 6 matrices). Neither exact Q8 form holds them, so they loaded as f32 rows even where
+    12-08's rule refuses ARC_HC_Q8EXACT=0's f32 rows. With `--mtp` the MTP block's mixers run over every prompt chunk
+    in `hc_gemm_f32 -DHC_F32`, the form that lost that card's GPU on 12-08. The laptop's load: "6 as f32".
+  - Now on the 140T / 130T such a matrix is requantized to Q8_0, with a line in the load's log. The main layers of
+    this file are Q8_0 / Q6_K and stay exact.
+  - Laptop, Qwen4 UD-IQ4_XS, the rule forced (a test hook, not committed), the golden prompt `--n 128 --mtp`: tokens
+    and `--dump-logits` the same bit for bit in both modes; MTP acceptance fast 50.0 -> 48.7 %, precise 56.2 -> 57.3 %;
+    the MTP block takes the int8 mixers, so no `hc_gemm_f32` runs; the owner's bench line runs clean.
+  - Which files the rule could reach beyond the MTP block: those whose main layers' mixers are neither Q8_0 nor Q6_K
+    nor BF16 (Q5_K, Q4_K or IQ mixers in a lower quant). Emulated on the laptop by passing Qwen4's mixers through
+    Q5_0 rounding, KL against the f32 reference (480 tokens): f32 rows 0.093 / 0.116 (precise / fast), requantized
+    0.107 / 0.097, the file as is 0.0056 / 0.029. Such a file loses far more to its own mixers' rounding than to the
+    requantization.
+  - The other GPU kinds unchanged (the rule reads false there). Memory: a requantized matrix takes a quarter of its
+    f32 bytes (the MTP block's 6, about 12.6 M values: ~50 MB as f32, ~13 MB as Q8_0, ~37 MB less on the 140T).
+
 - **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
   (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):
   - Before: the q-head split needed the GPU count to be a multiple of the kv-heads, so Qwen4 over 3 kept its attention

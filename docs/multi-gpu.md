@@ -146,6 +146,13 @@ laptop, 1,687-token prompt + 8 tokens, KL against one GPU): 27B mean 0.0016-0.00
 greedy text the same; 35B within the split's own noise (f16 vs f32 sums at the same split 0.0025-0.019 at the prompt's
 last position, 2 vs 4 GPUs with f32 sums 0.0168).
 
+The margin to f16's range (2026-12-10, Qwen4 35B-A3B UD-IQ4_XS over 2 under ARC_TP_SIM, 480 tokens of USAGE.md and 16
+generated, every split sum's partial in both modes): the largest value was 19.3 in the DeltaNet sums, 18.4 in the
+experts', 5.8 in the attention's. The failsafe's limit per part over 2 GPUs is ~32,700, so the partials stay ~1,700x
+below it. Values under f16's normal range (6.1e-5) were at most 0.6 % of the nonzero ones, against an rms of
+0.2-1.4. Over 2 GPUs the model's KL against its f32 reference matches one GPU's in both modes: precise 0.0064 prompt
+path / 0.0040 token by token, against 0.0056 on one GPU.
+
 All GPUs compute the same float sum, so their residual streams stay identical. Host memory is used because Arc B60s on
 Windows have no peer access to each other: `mgpu_probe` on 4× B60 showed every direct copy failing, and copies through
 host memory taking ~16 µs for 20 KB.

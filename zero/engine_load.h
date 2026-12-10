@@ -844,7 +844,16 @@
     return true;
   }
   // (a whole matrix falls back to f32 if one value does not come back: the load's log line says how many did)
-  int hc_rows_n_[4] = {0, 0, 0, 0};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32)
+  int hc_rows_n_[5] = {0, 0, 0, 0, 0};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32 / Q8_0 not exact)
+  // (the Arc 140T / 130T: no f32 mixer rows at all, hc_q8exact below. A matrix neither Q8 form holds exactly, such as
+  //  Qwen4 UD files' Q5_K MTP block (blk.40.hc_*, nextn.hc_head_*: 6 matrices), loads as Q8_0 requantized there: with
+  //  f32 rows, --mtp brought hc_gemm_f32 -DHC_F32 back into the prompt (the MTP block's mixers over the chunk's rows)
+  //  and pengsolaris's 140T lost the GPU in it, fast mode, --bench-pp 4096 --mtp (#127, 2026-12-10). The MTP block's
+  //  mixers shape the drafts only: the verified tokens are the same. A file whose main layers' mixers are neither
+  //  Q8_0 nor Q6_K (nor BF16) would be requantized too: Qwen4's mixers through Q5_0 rounding, emulated on the laptop,
+  //  KL against f32 0.093 / 0.116 (precise / fast) as f32 rows and 0.107 / 0.097 requantized, against the file's
+  //  0.0056 / 0.029: such a file loses far more to its own rounding than to this)
+  bool hc_f32_rows_refused() const { return gemm_kind() == gemm::Kind::XeLPGPlus; }
   // The exact Q8 rows: ARC_HC_Q8EXACT's, except on the Arc 140T / 130T, where the f32 rows are refused (#127,
   // 2026-12-08): Qwen4 35B-A3B with ARC_HC_Q8EXACT=0 lost the GPU in hc_gemm_f32 twice on a 140T (Linux, driver
   // 26.44.40734), at layer 33 of a 4,096-token chunk and at layer 1 of a later 512-token chunk, while the Q8 rows run
@@ -881,6 +890,10 @@
         w.raw = buf(q8s.size() + kRawSlack, nullptr);
         if (w.raw) CL_CHECK(clEnqueueWriteBuffer(cl_.queue, w.raw, CL_TRUE, 0, q8s.size(), q8s.data(), 0, nullptr, nullptr));
         return w;
+      }
+      if (hc_f32_rows_refused()) {  // (the 140T: Q8_0 requantized, not f32; above)
+        ++hc_rows_n_[4];
+        return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, K);
       }
     }
     ++hc_rows_n_[exact16 ? 2 : 3];
