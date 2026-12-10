@@ -2,6 +2,16 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
+  than plain decoding: on an Arc 140T, Flash Next `--fast` on Chinese prompts with thinking ran 15.2-16.8 tok/s with
+  `--mtp` against 17.3-17.7 without. The server now times, per slot, its drafted steps against a few plain ones and
+  decodes without drafts while drafting costs more than plain decoding plus 5 %, trying again after 256 steps (each
+  try that loses again waits twice as long, up to 4,096). Where drafting wins, nothing changes. Answers are the same
+  either way: drafts are verified as before. On the laptop, Qwen3.6 35B-A3B at temperature 1.3 (most drafts refused):
+  10.0-11.6 tok/s drafting at every step, 14.8-15.0 plain, 13.5-14.2 now; greedy, where drafting wins, within 1 % of
+  before on the 35B-A3B (25.8 / 32.9 tok/s) and the 27B (9.3 / 13.7). `ARC_MTP_AUTO=0`: drafting at every step, as
+  before.
+
 - **Removed: AutoRound support (`setup -Models flash-ar4`).** Flash Next with Intel's AutoRound INT4 experts, imported
   into a package, is gone: less code to keep (the importers, the AR4_128 expert type and its kernels, the setup and
   launcher entries). Use a GGUF of Flash Next instead (`setup -Models flash`). A package imported before is listed as

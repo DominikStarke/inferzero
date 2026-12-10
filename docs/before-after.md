@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the server drafts only while drafting is faster (#127)** (`tools/server.cpp` DraftGuard, its hooks
+  in `tools/server_chat.h`; `ARC_MTP_AUTO=0`: off):
+  - The laptop (Core Ultra 5 125H), `serverz --mtp --ctx 8192`, two answers of up to 500 tokens per server start,
+    thinking off, A B B A (each a fresh server); tok/s of the first / second answer:
+
+    | | drafting at every step (before) | plain (no `--mtp`) | the guard (after) |
+    |---|---|---|---|
+    | Qwen3.6 35B-A3B UD-IQ4_XS, temperature 1.3, `--mtp-drafts 7` (most drafts refused) | 10.0-10.2 / 11.4-11.6 | 14.8-14.9 / 14.8-15.0 | **13.5-13.8 / 14.0-14.2** |
+    | Qwen3.6 35B-A3B, greedy | 25.8 / 32.9 | 21.1 / 21.2-21.4 | **25.3-25.7 / 33.0-33.1** |
+    | Qwen3.8 27B GSQ-RCO IQ3_S, greedy | 9.2-9.3 / 13.7-13.8 | 4.6-4.8 / 4.6-4.9 | **9.2-9.6 / 13.3-13.9** |
+
+  - Where drafting loses, the guard ends 5-6 % below plain: the drafted steps before each decision and the tries
+    after 256, 512 and 1,024 steps. Where it wins, the probes' cost is within the noise (±1 %).
+  - Answers the same: in every row the reasoning and answer text were equal across the three modes (the sampled ones
+    with a fixed seed).
+  - Tried first and dropped: the average of each step's ms per token (steps whose drafts were all refused weighed as
+    much as those that commit four; the greedy 35B-A3B went off, 18-20 tok/s), a decision after 12 drafted steps at
+    a 3 % margin (its first answer went off at 21.0-21.4), probes of 3 steps every 32 (the 27B 3-5 % slower).
+
 - **2026-12-10, the server's warm-up builds the forms a long prompt and a batched step use (#151)** (`zero/engine.h`
   warm_up_once: with `--slots` > 1 the batched step over 2 .. slots slots; on every start a 64-row chunk (the 9-319 row
   forms of a long prompt's last chunk); after an update, on QSA models, a prompt past the trained 2,048 keys and 1-8
