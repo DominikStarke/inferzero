@@ -251,6 +251,17 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #ifndef GQ
 #define GQ 4
 #endif
+// (-DFA_HP=2, 2026-12-10, the rebuild on spill's narrower form (zero/clrt.h narrow_form): the sub-group's GQ heads in
+//  FA_HP passes of GQL = GQ / FA_HP, each pass reading the tiles' keys and values again; the grid, each head's sums
+//  and their order unchanged, so bit for bit. cbetti's B580 (#123, Linux, compute runtime 26.05) spilled the Linux
+//  B-series' GQ 8 QSA forms 3,392 / 4,288 bytes a thread at 256 even with FA_U1; the laptop driver's compiler for
+//  bmg-g21 (32.0.101.9175) 192 / 207 scratch messages, GQ 4 0, ocloc 26.40 0 at GQ 8)
+#ifdef FA_HP
+#define GQL (GQ / FA_HP)
+#else
+#define FA_HP 1
+#define GQL GQ
+#endif
 #define BC16(x, i) intel_sub_group_shuffle((x), (i))
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa(__global const float* q, __global const half* kc, __global const half* vc, int ctx, int nh,
@@ -274,13 +285,19 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
 #endif
   if (m >= M_valid) return;
   const int pos = pos0 + m, g = (hg * GQ) / (nh / nkv);
-  __global const float* qp = q + ((size_t)m * nh + hg * GQ) * 256;
+#if FA_HP > 1
+#pragma unroll 1
+  for (int hp = 0; hp < FA_HP; ++hp) {  // (-DFA_HP=2: the sub-group's GQ heads in passes of GQL, above)
+#else
+  { const int hp = 0;
+#endif
+  __global const float* qp = q + ((size_t)m * nh + hg * GQ + hp * GQL) * 256;
   __global const half* kb = kc + (size_t)g * ctx * 256;
   __global const half* vb = vc + (size_t)g * ctx * 256;
-  float16 o[GQ];
-  float mx[GQ], lp[GQ];
+  float16 o[GQL];
+  float mx[GQL], lp[GQL];
 #pragma unroll
-  for (int r = 0; r < GQ; ++r) { o[r] = 0.0f; mx[r] = -INFINITY; lp[r] = 0.0f; }
+  for (int r = 0; r < GQL; ++r) { o[r] = 0.0f; mx[r] = -INFINITY; lp[r] = 0.0f; }
 
   const int nblk = pos / 16 + 1;
 #ifdef FA_QLIST
@@ -308,9 +325,9 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
       selected = selected && ((qmask[(size_t)m * qmw + (key / qr) / 32] >> ((key / qr) & 31)) & 1u);
     if (!sub_group_any(selected)) continue;  // Do not read K/V for an entirely excluded tile.
 #endif
-    float s[GQ];
+    float s[GQL];
 #pragma unroll
-    for (int r = 0; r < GQ; ++r) s[r] = 0.0f;
+    for (int r = 0; r < GQL; ++r) s[r] = 0.0f;
     __global const half* krow = kb + (size_t)(t0 + lane) * 256;
 #ifdef FA_U1
 #pragma unroll 1
@@ -320,7 +337,7 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
     for (int c = 0; c < 16; ++c) {
       const float16 kv = vload_half16(0, krow + 16 * c);
 #pragma unroll
-      for (int r = 0; r < GQ; ++r) {
+      for (int r = 0; r < GQL; ++r) {
         const float qc = as_float(intel_sub_group_block_read((__global const uint*)(qp + r * 256 + 16 * c)));
         float a = s[r];
         a = fma(BC16(qc, 0), kv.s0, a);  a = fma(BC16(qc, 1), kv.s1, a);
@@ -339,7 +356,7 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
     valid = selected;
 #endif
 #pragma unroll
-    for (int r = 0; r < GQ; ++r) {
+    for (int r = 0; r < GQL; ++r) {
       const float sv = valid ? s[r] : -INFINITY;
       const float mn = fmax(mx[r], sub_group_reduce_max(sv));
 #ifdef FA_QSA
@@ -371,31 +388,32 @@ __kernel void attn_fa(__global const float* q, __global const half* kc, __global
       const float16 vv = vload_half16(0, vb + (size_t)(t0 + j) * 256 + 16 * lane);
 #endif
 #pragma unroll
-      for (int r = 0; r < GQ; ++r) o[r] = fma((float16)sub_group_broadcast(s[r], j), vv, o[r]);
+      for (int r = 0; r < GQL; ++r) o[r] = fma((float16)sub_group_broadcast(s[r], j), vv, o[r]);
     }
   }
 #pragma unroll
-  for (int r = 0; r < GQ; ++r) {
+  for (int r = 0; r < GQL; ++r) {
     const float L = sub_group_reduce_add(lp[r]);
 #ifdef FA_QSA_SPLIT
 #ifdef FA_VB
 #error "FA_VB: not with FA_QSA_SPLIT"
 #endif
-    const size_t at = (((size_t)m * nh + hg * GQ + r) * nsplits + split) * 258;
+    const size_t at = (((size_t)m * nh + hg * GQ + hp * GQL + r) * nsplits + split) * 258;
     vstore16(o[r], 0, parts + at + 16 * lane);
     if (lane == 0) { parts[at + 256] = mx[r]; parts[at + 257] = L; }
 #else
     // (a row that saw no key, QSA: 0, not 0 / 0; audit 2026-11-18)
 #ifdef FA_VB
     const float16 ov = L > 0.0f ? o[r] / L : (float16)(0.0f);
-    __global uint* orow = (__global uint*)(out + ((size_t)m * nh + hg * GQ + r) * 256);
+    __global uint* orow = (__global uint*)(out + ((size_t)m * nh + hg * GQ + hp * GQL + r) * 256);
     intel_sub_group_block_write8(orow, as_uint8(ov.lo));
     intel_sub_group_block_write8(orow + 128, as_uint8(ov.hi));
 #else
-    vstore16(L > 0.0f ? o[r] / L : (float16)(0.0f), 0, out + ((size_t)m * nh + hg * GQ + r) * 256 + 16 * lane);
+    vstore16(L > 0.0f ? o[r] / L : (float16)(0.0f), 0, out + ((size_t)m * nh + hg * GQ + hp * GQL + r) * 256 + 16 * lane);
 #endif
 #endif
   }
+  }  // (FA_HP: the next pass's heads)
 }
 
 #ifdef FA_QSA_SPLIT
