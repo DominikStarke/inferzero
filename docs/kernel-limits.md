@@ -122,6 +122,8 @@ Pro B60's and a B580's drivers (26.40) printed the same forms spilling, 768-4,28
 27B prompt went faster with the GEMMs at 256: pp4096 2,015 -> 2,064 (+2.4 %) and 1,995 -> 2,032 (+1.9 %), generation
 unchanged. So these forms now build at 256 (`xmx_fits128`, `zero/gemm/layer.h`; a layout not in the table takes 256 too);
 the rest keep 128. `ARC_GEMM_GRF=128` / `ARC_MOE_GRF=128`, or an `ARC_GRF` entry, still decide by hand.
+Since 2026-12-10 the B-series' tiles of 8 (Q8_0) build at 256 too: a Pro B60's Windows driver spilled
+`-DACT32 -DMOE_TILES -DQTYPE=8` 4,544 bytes a thread at 128 (#121), where ocloc 26.40 gives 0.
 
 How the tables were made: every `GPU time by kernel` table in the logs attached to issues #121-#131 (212 tables), per
 card, model and phase (generation or prompt), the median over tables of each kernel's share of GPU time, % of
