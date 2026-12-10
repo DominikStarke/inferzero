@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_XCPU` without the split (bit for bit)** (`zero/engine_moe.h` layer_moe):
+  - Before: layer_moe took its split branch, where the CPU's experts are, only with `ARC_XSPLIT` on; `ARC_XSPLIT=0`
+    turned `ARC_XCPU` off too (Andr010's B580 / B60 numbers for `XSPLIT=0` were both at once). After: the branch is
+    taken where the split is on or `ARC_XCPU` takes the layer. Without the split, the GPU's experts (hits and the
+    misses copied over) go in one list, the hits first so ensure sees them in the split's order: one gate / up and
+    one down launch after ensure, the CPU's misses beside them.
+  - The laptop, Qwen4 35B UD-IQ4_XS, `ARC_XCPU=1 ARC_XCPU_GGUF=1 ARC_XCACHE_GB=4 ARC_XWARM=0`, prompt + 64 tokens:
+    main (split on), the branch with `ARC_XSPLIT=0` (twice) and `=1`, and fix/xcpu-gap: `--dump-logits` all equal
+    (fast D224DA3BEADEB513, precise 285B47922BC84FFD), 6,869 / 6,826 experts on the CPU in each. tg64 the same
+    (fast 16.32-16.43, precise 14.22-14.33 tok/s). With the split off the split layers' line reads "misses read first
+    2,338" (one launch after ensure), with it on "hits and misses 2,294".
+  - No default changes: the B-series question is now one A B on a card, `ARC_XSPLIT=0` with `ARC_XCPU` on against the
+    default.
+
 - **2026-12-10, `ARC_XCPU`: a split layer's hits queued right after the routing read when the CPU takes every miss
   (bit for bit)** (`zero/engine_moe.h` layer_moe, `hits_early`; #123):
   - Before: with every miss on the CPU (no miss copied to the GPU), the hits' kernels waited for ensure, the misses'

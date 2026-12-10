@@ -239,7 +239,12 @@
     bool hits_early = false;  // (the split's hits queued right after the routing read, below)
     gap_on_ = false;  // (set by the split path's read below; not left over from a layer that threw)
     if (skip_x) {
-    } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && xsplit && !q2g && (!tp_moe() || xsplit_tp())) {
+    // (2026-12-10, #123 / #165: the branch also without the split where ARC_XCPU takes the layer: its read, the CPU's
+    //  misses and the GPU's experts in one list, one launch for gate / up and one for down, as ARC_XSPLIT=0 runs them.
+    //  The split (the hits' kernels first) only with xsplit; XCPU no longer needs it, so a GPU kind can turn the split
+    //  off and keep the CPU's experts)
+    } else if (xc_ && T == 1 && !ex.use_gemm && hp.moe_std && (xsplit || xcpu_layer_ok(L)) && !q2g &&
+               (!tp_moe() || xsplit_tp())) {
       tl1.resize(1 + 3 * (size_t)NU);
       const bool xcpu = xcpu_layer_ok(L);
       const auto tr = hclk::now();
@@ -279,6 +284,15 @@
         auto& v = hit ? xt_hit_h_ : xt_miss_h_;
         v.insert(v.end(), tl1.begin() + 1 + 3 * t, tl1.begin() + 4 + 3 * t);
         ++v[0];
+      }
+      if (!xsplit && !xmiss.empty() && xt_hit_h_[0] > 0) {
+        // (without the split: every GPU expert in one list, one launch after ensure; the hits first, then the misses,
+        //  so ensure sees them in the split's order: the same cache state after it, the same experts on the CPU later)
+        std::vector<int> all(xt_hit_h_);
+        all.insert(all.end(), xt_miss_h_.begin() + 1, xt_miss_h_.end());
+        all[0] += xt_miss_h_[0];
+        xt_miss_h_.swap(all);
+        xt_hit_h_.assign(1, 0);
       }
       const int nh = xt_hit_h_[0], ng = xt_miss_h_[0];
       // (2026-11-22, #57: the two lists through host memory of their own, copied without a wait. Each blocking write
@@ -328,7 +342,7 @@
         if (XCache::copy_overlap_on()) zrt::flush(zrt::D());
         tiles = xt_miss_;
         hits_early = true;
-      } else if (!xmiss.empty() && ng > 0) {  // (the GPU's experts are the copied misses alone)
+      } else if (!xmiss.empty() && ng > 0) {  // (the GPU's experts: the copied misses alone, or all of them unsplit)
         write_lists();
         tiles = xt_miss_;
       }
