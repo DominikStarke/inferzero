@@ -833,8 +833,10 @@
       }
     }
     // On a split, copy drafting is the only drafter enabled here. In particular, do not fall through to ordinary
-    // MTP (or DFlash) when the context has no reusable continuation.
-    if (tp_on() && opt.copy_draft) return {};
+    // MTP (or DFlash) when the context has no reusable continuation. Nor without a drafter loaded (--copy-draft
+    // without --mtp: copy drafting alone; it fell through to the MTP block's null buffers, a crash at the first
+    // request, issue #127, 2026-12-10): no drafts, the caller decodes the token alone
+    if ((tp_on() && opt.copy_draft) || !has_mtp) return {};
     dfl_used_ = dfl_ && (!mtp_block_ || dfl_pick());
     if (dfl_used_) {
       if (mtp_block_) mtp_sync_rows(tok);

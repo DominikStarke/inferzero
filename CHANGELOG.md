@@ -2,6 +2,11 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The server: `--copy-draft` works without `--mtp` (#127).** Started with `--copy-draft` alone, the server crashed
+  at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
+  loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts
+  what followed them there; elsewhere the token decodes alone, as without drafting. This is useful on cards where MTP
+  drafting is slower than plain decoding. With `--mtp` nothing changes.
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off
