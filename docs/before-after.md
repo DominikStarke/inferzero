@@ -94,8 +94,9 @@ That property is what every speed change is held to:
     - split on: Tiel-Coder 17.00 / 17.07 -> 19.01 / 19.02 (+11.6 %); Qwen4 precise 24.69 / 24.66 -> 25.83 / 26.03
       (+5.1 %), fast 26.21 -> 27.50 (+4.9 %); Tiel-Coder on a PCIe 3.0 x4 card 4.11 -> 4.29 (+4.5 %).
   - Checks by the author: `ARC_REPLAY` and `ARC_BATCH` on / off bit-identical, with and without the RAM tier; a 2-GPU
-    layer split unchanged; `ARC_XVERIFY=1` 0 mismatches over 19,213 tier evictions. On the laptop: see the merge's
-    check below.
+    layer split unchanged; `ARC_XVERIFY=1` 0 mismatches over 19,213 tier evictions. On the laptop (an iGPU: the old path),
+    Qwen4 35B-A3B UD-IQ4_XS with `ARC_XCPU=1 ARC_XCPU_GGUF=1 ARC_XCACHE_GB=4 ARC_XWARM=0`, 64 tokens: the logits equal
+    main's, fast D224DA3BEADEB513, precise 285B47922BC84FFD; the launch budget clean.
 
 - **2026-12-10, `ARC_XSPLIT` off by default on Alchemist (bit for bit)** (`zero/xe2/engine_xe2.h` `xe2_xsplit`,
   `zero/engine_moe.h`):
