@@ -2609,6 +2609,8 @@ static int run_main(int argc, char** argv) {
     std::vector<int> gen;
     int tok = tk[0].first;
     const uint64_t rb0 = eng.rd_bytes;
+    const uint64_t g_ln0 = zrt::launch_n, g_lt0 = zrt::launch_ns, g_sa0 = zrt::setarg_ns, g_sy0 = zrt::sync_n;  // (ARC_LAUNCH_STATS)
+    const std::vector<zrt::WhySnap> g_why0 = zrt::why_snap();
     auto t1 = std::chrono::steady_clock::now();
     int steps = 0, accepted = 0, drafted = 0, copy_steps = 0, copy_drafted = 0, copy_accepted = 0;
     double mtp_draft_ms = 0, mtp_verify_ms = 0, mtp_done_ms = 0;  // (where an MTP step's time goes, 2026-11-18)
@@ -2673,6 +2675,16 @@ static int run_main(int argc, char** argv) {
     printf("\ngreedy:");
     for (int id : gen) printf(" %d", id);
     printf("\ngeneration: %zu tokens in %.1f ms (%.2f t/s)\n", gen.size(), gms, gen.size() / gms * 1000.0);
+    // (ARC_LAUNCH_STATS=1: the same lines as --bench-pp's tg, per generated token; plain generation printed none,
+    //  2026-12-10. With --mtp a step makes more than one token: per token still)
+    if (zrt::launch_stats && !gen.empty()) {
+      const double ng = (double)gen.size();
+      printf("launches: %.0f per token, host waits %.1f; host %.2f ms appending + %.2f ms setting arguments per token (%.1f us per launch)\n",
+             (double)(zrt::launch_n - g_ln0) / ng, (double)(zrt::sync_n - g_sy0) / ng, (zrt::launch_ns - g_lt0) / 1e6 / ng,
+             (zrt::setarg_ns - g_sa0) / 1e6 / ng,
+             (zrt::launch_ns - g_lt0 + zrt::setarg_ns - g_sa0) / 1e3 / std::max<uint64_t>(1, zrt::launch_n - g_ln0));
+      print_step_waits(g_why0, (int)gen.size());
+    }
     if (!eng.expert_stats().empty()) printf("%s\n", eng.expert_stats().c_str());
     {
       const double gb = (eng.rd_bytes - rb0) / 1e9;
