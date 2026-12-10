@@ -1448,7 +1448,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
              (unsigned long long)ClRt::fnv1a(gemm_src_ + "\x01" + ops_.all() + "\x01" + dec_.all() + "\x01" + moe_src_ + "\x01" + f_.path + warm_key_extra() + split_key +
                                              "|" + std::to_string(opt.mtp) + "|" + opt.dflash + (opt.mtp_block ? "" : "|nomtp") +
                                              "|" + std::to_string(opt.mtp_drafts) +
-                                             "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w3"));
+                                             "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w3" +
+                                             (copy_on() && !has_mtp ? "|copy" : "")));
     const std::string marker = dir.empty() || force ? std::string() : dir + PLAT_SEP "warm-" + hex;
     // (every start (prompt = true): a prompt long enough for the large-chunk kernels (moe_rg from 320 rows), then a token: their first
     //  use in a process cost seconds even from the kernel cache; 35B with drafters, a first 1,749-token request 8.6 s
@@ -1490,6 +1491,13 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       //  its own experts) compiled its 2-8 row kernels in the first real generation: a Pro B70, 11 kernels, drafting
       //  18 s of a 20 s, 96-token answer (4.8 tok/s, 52.8 once built); issue #27, 2026-11-19)
       if (pos + 2 < ctx) mtp_draft(tok, 1);
+    } else if (copy_on() && !hp.gemma) {
+      // (copy drafting without a drafter (--copy-draft alone, #127): its verification passes of 2 .. max_drafts + 1
+      //  rows, built here and not in the first answer: the laptop's 4B, a first code edit 4.5 tok/s, 19.1 once built)
+      for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
+        verify(tok, std::vector<int>(k, tok));
+        verify_done(k);
+      }
     }
     reset();
     dsp_stats_reset();  // (DSpark: runz's counts are the run's, not the warm-up's drafts)

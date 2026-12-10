@@ -6,7 +6,10 @@
   at the first chat request (the copy found nothing to reuse and the step fell through to an MTP drafter that was never
   loaded). Copy drafting now stands on its own: where the last tokens appeared earlier in the conversation it drafts
   what followed them there; elsewhere the token decodes alone, as without drafting. This is useful on cards where MTP
-  drafting is slower than plain decoding. With `--mtp` nothing changes.
+  drafting is slower than plain decoding. With `--mtp` nothing changes. The launcher offers Copy drafting with
+  Drafting off too, and the start-up warm-up builds its verification kernels, so the first answer doesn't pay for
+  them (the laptop's Qwen3.5 4B, no kernel cache: 4.5 tok/s before, 18.5 after). On the laptop, a code edit with copy
+  drafting alone: the 4B 19.1 tok/s; Qwen4 35B-A3B 17.7 precise, 21.0 fast.
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off
