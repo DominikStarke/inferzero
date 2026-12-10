@@ -92,19 +92,21 @@ That property is what every speed change is held to:
   - The laptop's sweep (`gpu_sweep -Phases A -AttnDec -Quick`, `ARC_XCPU=0`, tg128 A B B A, tok/s B vs A /
     attention ms):
 
-    | Plan | after 512 | after 4,096 |
-    |---|---|---|
-    | `fz=1` | +1.5 % (drift 4.0 %) / -15.2 % | +3.6 % (drift 3.5 %) / -28.5 % |
-    | `fz=2` | -0.9 % / +0.9 % | +0.7 % / -8.4 % |
-    | `fz=4` | -1.0 % / -0.8 % | +0.6 % / -8.2 % |
-    | `fz=8` | -0.5 % / -3.2 % | +0.6 % / -8.4 % |
-    | `fcomb=1` | -1.4 % / +9.5 % | -1.2 % / +14.4 % |
-    | `fgate=1` | -1.1 % / -0.2 % | +0.0 % / -0.1 % |
-    | `fcomb=1,fgate=1` | -1.6 % / +19.2 % | -1.3 % / +16.7 % |
+    | Plan | after 512 | after 4,096 | after 32,768 |
+    |---|---|---|---|
+    | `fz=1` | +1.5 % (drift 4.0 %) / -15.2 % | +3.6 % (drift 3.5 %) / -28.5 % | +2.7 % (drift 0.3 %) / -28.1 % |
+    | `fz=2` | -0.9 % / +0.9 % | +0.7 % / -8.4 % | +0.9 % (drift 0.1 %) / -8.4 % |
+    | `fz=4` | -1.0 % / -0.8 % | +0.6 % / -8.2 % | – |
+    | `fz=8` | -0.5 % / -3.2 % | +0.6 % / -8.4 % | – |
+    | `fcomb=1` | -1.4 % / +9.5 % | -1.2 % / +14.4 % | – |
+    | `fgate=1` | -1.1 % / -0.2 % | +0.0 % / -0.1 % | – |
+    | `fcomb=1,fgate=1` | -1.6 % / +19.2 % | -1.3 % / +16.7 % | – |
 
-    At 512 each row's first B ran ~0.35 tok/s under its second (a first run's cost, not the plan's). The iGPU keeps
-    the defaults: a smaller `fz` trims the attention ~8 % at 4K but under 1 % of a token; the last split's combine
-    costs more than the launch it saves. Discrete cards, where a launch costs more, to be measured with the sweep.
+    At 512 each row's first B ran ~0.35 tok/s under its second (a first run's cost, not the plan's). At 32K (fz=2 /
+    fz=1 only, `runz --bench-pp 32768 --n 128 --prof-gen`, A B B A 14.89 / 15.00 / 15.07 / 14.90 and 14.92 / 15.30 /
+    15.35 / 14.96 tok/s; attention 797 -> 730 and 791 -> 568 ms over 128 tokens): `fz=1` gains more the longer the context, and is the candidate for the laptop's
+    default (bit for bit; a default change to decide on its own). `fcomb` costs more than the launch it saves here.
+    Discrete cards, where a launch costs more, to be measured with the sweep.
 
 - **2026-12-10, `ARC_XCPU`'s default on discrete 16-lane cards: Flash Next only** (`zero/cpu/engine_xcpu.h`
   `xcpu_on`: `hp.hc && !hp.qwen4`; `scripts/options.tsv`):
