@@ -798,6 +798,10 @@
       }
       return logits;
     };
+    // (constrained output's full row, read only when sample_first needs it: tools/sampler.h, #151)
+    const std::function<const std::vector<float>&()> full_cons = [&]() -> const std::vector<float>& {
+      return full_logits("constrained output");
+    };
     ++gen_active_;
     struct GenLeave {  // (requests waiting for this one to lead their steps run them themselves)
       Server& s;
@@ -854,7 +858,7 @@
             first = false;
             return ok;
           };
-          t = tool_first ? sampler.sample_first(full_logits("constrained output"), gen, call_ok)
+          t = tool_first ? sampler.sample_first(crow >= 0 ? &sp_row : nullptr, full_cons, gen, call_ok)
                          : sampler.sample_allowed(full_logits("constrained output"), gen, call_ok);
           // ARC_DEBUG_TOOLFIX=1: each refused first choice in the log, with the call's last characters and the token
           // taken instead (to see what the constraint refuses)
@@ -961,7 +965,7 @@
               if (first < 0) { first = tok; first_ok = ok; }
               return ok;
             };
-            t = first_on ? sampler.sample_first(full_logits("constrained output"), gen, allowed)
+            t = first_on ? sampler.sample_first(crow >= 0 ? &sp_row : nullptr, full_cons, gen, allowed)
                          : sampler.sample_allowed(full_logits("constrained output"), gen, allowed);
             if (dbg_json && first >= 0 && !first_ok)
               LOG_DBG("json: ...%s | [%s] refused, [%s] taken\n", ans.substr(ans.size() > 40 ? ans.size() - 40 : 0).c_str(),

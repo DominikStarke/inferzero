@@ -80,6 +80,34 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, sampled constrained output (#151): the first draw from a compacted row** (`tools/sampler.h`
+  `sample_first` with a `SparseRow`, `compact_row`; `tools/server_chat.h` reads the full row only when needed):
+  - Before (2026.12.10.05): every sampled `json_object` / `json_schema` token read the full row and ran `sample()`
+    over it (adjusted()'s copy, the max, the 40 T window, the top k). After: the GPU's compacted row when the server
+    has one (one slot, no logprobs); else the full row compacted on the CPU (the m = k + 1 + touched largest logits
+    in a small heap, the 40 T window's cut raised to the m-th, every token at or above it), then `sample_sparse`.
+  - Same tokens and random draws: `tests/test_sampler.cpp` against `sample()` and the old `sample_first`, 2 x 2,400
+    steps with ties, NaN rows, penalties and bias, 0 differ; rows with ties in the top k + 1 fall back to `sample()`.
+  - CPU, 248,320 logits (laptop, 200 rows), `sample()` / `compact_row` + `sample_sparse`, ms a token: top k 20, top
+    p 0.95, T 0.7: 2.35 / 0.65; with presence 1.0 and 200 recent tokens 2.46 / 0.85; the widest cut it takes, top k 0
+    (256), top p 1.0, T 1.5: 2.11 / 0.82, with presence 2.43 / 0.91. No top k (`top_k` -1): its 40 T window held the
+    whole vocabulary (32.9 against 30.2 ms), so it keeps `sample()` on the full row. `test_sampler` checks the first
+    two cases are no slower than `sample()`.
+  - The laptop's 4B, `serverz --slots 1`, sampled `json_object` at zchef2k's settings, 5 timed requests per server, the
+    reverse pass (tok/s):
+
+    | Row | .03's order (`ARC_JSON_FIRST=0`) | 2026.12.10.05 | after |
+    |---|---|---|---|
+    | compacted on the GPU | 20.88 | 20.41 | 21.10 |
+    | full (`ARC_LOGITS_FULL=1`, zchef2k's `--slots 4`) | 20.95 / 20.96 | 20.40 / 20.41 | 20.50 (stable requests 20.45-20.68) |
+
+    The full row's "after" in a second run (a warm server first, then the configs forward and reverse): its forward
+    pass was disturbed (requests at 14-18 tok/s), so the stable requests: .03's order 20.79-20.90, .05 20.37-20.42,
+    after 20.45-20.68 (5 in a row; the reverse pass fell from 20.57 to 18.00 within one server), the compacted row
+    21.08-21.10. The full row keeps ~2 % against .03's order: `compact_row`, the first draw's check and, when the
+    model's own draw is refused, `sample_allowed` over the row as well. That order is #145's (llama.cpp's: draw from the
+    whole chain, then check the token; json_schema length bounds at top k 0), so it stays.
+
 - **2026-12-10, QSA's single-token attention with `ARC_KV_V4R=1`: one q head a sub-group, no spill (bit for bit)**
   (`zero/engine_qwen.h` qsa_attention):
   - Before: Qwen4's QSA decode form with the 4-bit V cache (`attn_decode -DHPG=8 -DHS=2 -DQSA -DQR=4 -DV4R -DQLIST`)

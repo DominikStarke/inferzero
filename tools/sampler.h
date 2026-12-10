@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <random>
 #include <unordered_map>
 #include <unordered_set>
@@ -193,6 +194,59 @@ class Sampler {
     out = draw(c, k);
     return true;
   }
+  // A full row compacted on the CPU (#151), in the GPU's form: every token at or above a cut, and the touched()
+  // tokens' raw logits. sample_sparse() then gives sample()'s token and draws, or says it can't, for any cut. The cut:
+  // the largest raw logit of the tokens adjusted() leaves alone, less 40 T (sample()'s threshold is at or above it:
+  // the adjusted best is at least that maximum), raised with a top k to the (k + 1 + touched)-th largest raw logit,
+  // so at least k + 1 untouched tokens stay above it for sample_sparse's top-k rule. At T 0.7 the 40 T window alone
+  // held nearly the whole vocabulary (4.9 ms a token against sample()'s 2.3 on 248,320 tokens). Two passes reading
+  // the row (the first keeps the m largest in a small heap), without adjusted()'s copy. A NaN: incomplete. No top k
+  // (top_k < 0): incomplete at once, sample() on the full row as before (its window is the 40 T one, nearly the whole
+  // vocabulary: 32.9 against sample()'s 30.2 ms at T 1.5). Timed on the laptop, 248,320 logits, sample() / this +
+  // sample_sparse: top k 20, T 0.7 2.35 / 0.65 ms; top k 0 (256), top p 1.0, T 1.5 2.11 / 0.82 ms, with presence 1.0
+  // and 200 recent tokens 2.43 / 0.91 ms
+  void compact_row(const std::vector<float>& raw, const std::vector<int>& recent, SparseRow& s) {
+    const int V = (int)raw.size();
+    s.V = V;
+    s.cand.clear();
+    s.extra.clear();
+    s.complete = false;
+    if (V <= 0 || p_.temperature <= 0.0f || p_.top_k < 0) return;
+    const std::vector<int> tch = touched(recent, V);
+    const int k = p_.top_k > 0 ? std::min(p_.top_k, V) : std::min(256, V);
+    const size_t m = (size_t)k + 1 + tch.size();
+    std::vector<float>& h = cut_heap_;  // (a min-heap of the m largest raw logits)
+    h.clear();
+    float mu = -std::numeric_limits<float>::infinity();
+    bool nan = false, any = false;
+    size_t j = 0;
+    for (int i = 0; i < V; ++i) {
+      const float v = raw[(size_t)i];
+      if (m && (h.size() < m || v > h.front())) {
+        if (h.size() == m) {
+          std::pop_heap(h.begin(), h.end(), std::greater<float>());
+          h.back() = v;
+        } else {
+          h.push_back(v);
+        }
+        std::push_heap(h.begin(), h.end(), std::greater<float>());
+      }
+      if (j < tch.size() && tch[j] == i) { ++j; continue; }
+      nan = nan || std::isnan(v);
+      if (v > mu) mu = v;
+      any = true;
+    }
+    if (nan || !any || !std::isfinite(mu)) return;
+    s.cut = mu - 40.0f * p_.temperature;
+    if (m && h.size() == m && h.front() > s.cut) s.cut = h.front();
+    for (int i = 0; i < V; ++i)
+      if (raw[(size_t)i] >= s.cut) s.cand.push_back({i, raw[(size_t)i]});
+    for (int t : tch) {
+      if (std::isnan(raw[(size_t)t])) return;
+      s.extra.push_back({t, raw[(size_t)t]});
+    }
+    s.complete = true;
+  }
   float temperature() const { return p_.temperature; }
   // a penalty may change some recent token's logit (touched() then names recent tokens, not the bias's alone)
   bool penalizes() const { return p_.frequency_penalty != 0.0f || p_.presence_penalty != 0.0f || rp_on(); }
@@ -340,6 +394,8 @@ class Sampler {
   std::vector<uint32_t> wk_, wt_;  // draw_wide: the keys, a radix pass's output
   std::vector<float> wv_;          // draw_wide: the values, descending
   std::vector<double> wp_;         // draw_wide: their terms, then probabilities
+  SparseRow cpu_row_;              // sample_first: a full row compacted on the CPU (compact_row, #151)
+  std::vector<float> cut_heap_;    // compact_row: the m largest raw logits
 
  public:
   // A token the predicate allows, in llama.cpp's order (#145, 2026-12-10): the whole chain's draw as sample() makes
@@ -348,13 +404,27 @@ class Sampler {
   // its order: the same tokens as before). A seeded draw can differ from sample_allowed()'s, as llama.cpp's grammar
   // sampling does. -1 when no token is allowed
   int sample_first(const std::vector<float>& raw, const std::vector<int>& recent, const std::function<bool(int)>& ok) {
-    if (p_.temperature <= 0.0f) return sample_allowed(raw, recent, ok);
-    const int t = sample(raw, recent);
+    return sample_first(nullptr, [&]() -> const std::vector<float>& { return raw; }, recent, ok);
+  }
+  // (#151, 2026-12-10: the same with the step's compacted row, sp, when there is one: the whole chain's draw from it
+  //  where sample_sparse() can make it (the same token and the same random draws as sample() on the full row), the
+  //  full row (full(), read from the GPU then) only for sample() when it cannot, or for sample_allowed() when the
+  //  drawn token is refused. zchef2k's 2x A770, sampled json_object: 54.3 -> 52.9 tok/s from .03 to .05, every step
+  //  then reading the full row and running sample() over all of it before the allowed tokens' draw. The same tokens)
+  int sample_first(const SparseRow* sp, const std::function<const std::vector<float>&()>& full,
+                   const std::vector<int>& recent, const std::function<bool(int)>& ok) {
+    if (p_.temperature <= 0.0f) return sample_allowed(full(), recent, ok);
+    int t = -1;
+    if (!sp) {  // (no compacted row: the full row compacted here, compact_row, then the same draw)
+      compact_row(full(), recent, cpu_row_);
+      sp = &cpu_row_;
+    }
+    if (!sample_sparse(*sp, recent, t)) t = sample(full(), recent);
     bool banned = false;  // (sample() draws a banned token only when nothing else is left; never kept here)
     if (bans_)
       for (const auto& [bt, b] : p_.logit_bias) banned = banned || (bt == t && b <= -100.0f);
     if (t >= 0 && !banned && ok(t)) return t;
-    return sample_allowed(raw, recent, ok);
+    return sample_allowed(full(), recent, ok);
   }
   // A token the predicate allows (constrained output), drawn like sample() from the allowed ones: candidates are
   // tested from the most likely down until top_k (1 when greedy) are found. -1 when no token is allowed. Banned
