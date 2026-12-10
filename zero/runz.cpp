@@ -94,6 +94,10 @@ static std::vector<float> read_kl_ref(const std::string& path, size_t V) {
 //  kl_flip tallies it for every position, kl_ties() prints it and starts again)
 struct KlTies { size_t n = 0, ok = 0; };
 static KlTies g_kl_ties;
+// (the decode path's second half apart, positions from g_kl_tail_from: a change that acts on the last keys only, as
+//  ARC_KV_V4R_WIN's window, covers every key of the early positions; 2026-12-10)
+static KlTies g_kl_tail;
+static size_t g_kl_tail_from = (size_t)-1;
 static double kl_tie_margin() {
   static const double m = getenv("ARC_KL_TIE") ? atof(getenv("ARC_KL_TIE")) : 0.08;
   return m;
@@ -114,6 +118,10 @@ static void kl_flip(size_t pos, const float* l, const float* rr, size_t V) {
   if ((double)rr[t1] - rr[t2] >= kl_tie_margin()) {
     ++g_kl_ties.n;
     g_kl_ties.ok += te == t1 ? 1 : 0;
+    if (pos >= g_kl_tail_from) {
+      ++g_kl_tail.n;
+      g_kl_tail.ok += te == t1 ? 1 : 0;
+    }
   }
   if (!on || te == t1) return;
   printf("flip pos %zu: ref top %zu (p %.4f), 2nd %zu (p %.4f), margin %.4f | inferzero top %zu (ref p %.4f)\n", pos, t1,
@@ -704,6 +712,11 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
       sum = mxk = 0;
       agree = 0;
     }
+    const size_t half = prompt.size() / 2;
+    double sum_t = 0, mxk_t = 0;
+    int agree_t = 0;
+    g_kl_tail_from = half;
+    g_kl_tail = KlTies();
     for (size_t r = 0; r < prompt.size(); ++r) {
       const auto& l = tp.forward(&prompt[r], 1);
       const double mx = *std::max_element(l.begin(), l.end());
@@ -716,10 +729,22 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
       kl += kl_tail(l.data(), rr);  // (a compact reference's rest, read_kl_ref)
       sum += kl;
       mxk = std::max(mxk, kl);
-      agree += (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr); kl_flip(r, l.data(), rr, V);
+      const bool same = (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr);
+      agree += same;
+      kl_flip(r, l.data(), rr, V);
+      if (r >= half) {
+        sum_t += kl;
+        mxk_t = std::max(mxk_t, kl);
+        agree_t += same;
+      }
     }
     printf("KL decode path (ref || inferzero) = %.5f (mean over %zu positions, max %.5f), top-1 agreement %d/%zu%s\n",
            sum / prompt.size(), prompt.size(), mxk, agree, prompt.size(), kl_ties().c_str());
+    if (prompt.size() > half)
+      printf("KL decode tail, positions %zu-%zu = %.5f (max %.5f), top-1 agreement %d/%zu, without near-ties: %zu / %zu (%.1f %%)\n",
+             half, prompt.size() - 1, sum_t / (double)(prompt.size() - half), mxk_t, agree_t, prompt.size() - half,
+             g_kl_tail.ok, g_kl_tail.n, g_kl_tail.n ? 100.0 * (double)g_kl_tail.ok / (double)g_kl_tail.n : 0.0);
+    g_kl_tail_from = (size_t)-1;
     return 0;
   }
   tp.forward(prompt.data(), std::min((int)prompt.size(), 64));  // warm-up (kernels, page-in)
@@ -2403,8 +2428,11 @@ static int run_main(int argc, char** argv) {
       //  in as a prompt, the rest one by one)
       const size_t from = getenv("ARC_KL_FROM") ? std::min<size_t>(atoi(getenv("ARC_KL_FROM")), toks.size() - 1) : 0;
       if (got != ref.size() || ref.size() != V * (toks.size() - from)) { zlog::eprintf("reference must hold every position\n"); return 1; }
-      double sum = 0, mxk = 0;
-      int agree = 0;
+      double sum = 0, mxk = 0, sum_t = 0, mxk_t = 0;
+      int agree = 0, agree_t = 0;
+      const size_t half = from + (toks.size() - from) / 2;  // (the second half apart, as run_tp's)
+      g_kl_tail_from = half;
+      g_kl_tail = KlTies();
       if (from > 0) eng.forward(toks.data(), (int)from);
       for (size_t r = from; r < toks.size(); ++r) {
         const auto& l = eng.forward(&toks[r], 1);
@@ -2425,11 +2453,23 @@ static int run_main(int argc, char** argv) {
           printf("pos %zu KL %.3f, ref top-2 margin %.4f\n", r, kl, (double)rr[t1] - s2);
         }
         mxk = std::max(mxk, kl);
-        agree += (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr); kl_flip(r, l.data(), rr, V);
+        const bool same = (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr);
+        agree += same;
+        kl_flip(r, l.data(), rr, V);
+        if (r >= half) {
+          sum_t += kl;
+          mxk_t = std::max(mxk_t, kl);
+          agree_t += same;
+        }
       }
       const size_t n = toks.size() - from;
       printf("KL decode path (ref || inferzero) = %.5f (mean over %zu positions, max %.5f), top-1 agreement %d/%zu%s\n",
              sum / n, n, mxk, agree, n, kl_ties().c_str());
+      if (toks.size() > half)
+        printf("KL decode tail, positions %zu-%zu = %.5f (max %.5f), top-1 agreement %d/%zu, without near-ties: %zu / %zu (%.1f %%)\n",
+               half, toks.size() - 1, sum_t / (double)(toks.size() - half), mxk_t, agree_t, toks.size() - half,
+               g_kl_tail.ok, g_kl_tail.n, g_kl_tail.n ? 100.0 * (double)g_kl_tail.ok / (double)g_kl_tail.n : 0.0);
+      g_kl_tail_from = (size_t)-1;
       return 0;
     }
     // warm-up so kernel compilation is not counted in the time to first token

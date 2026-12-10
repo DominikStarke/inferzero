@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-10 (unreleased)
+
+- **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
+  last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
+  On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->
+  0.0010 (8-bit: 0.0010), the 27B 0.0031 -> 0.0009 (0.0007), Qwen3.6 35B-A3B 0.0092 -> 0.0045 (0.0048), with the same
+  generation speed at 8K and 32K on the 27B. It costs ~66 KB a layer and kv head at 256 keys (the 27B: 4 MB). Saved
+  sessions keep the 4-bit layout only; their loaded keys are read in 4 bits.
+
 ## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
 - **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
