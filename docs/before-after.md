@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, `ARC_XSPLIT` off by default on Alchemist (bit for bit)** (`zero/xe2/engine_xe2.h` `xe2_xsplit`,
+  `zero/engine_moe.h`):
+  - Before: a one-token MoE layer with cached and missed experts ran the cached ones, then read and ran the others
+    (two launches each for gate / up and down). After, on Alchemist: the misses read first, then one launch for all.
+    Kept on where `ARC_XCPU` is on (its CPU experts are in the split path) and on the B-series and iGPUs.
+  - lact-lab's A770 (#165), Windows, PCIe 4.0 x16, the golden prompt + 128 tokens, A B B A, the logits bit for bit
+    (tok/s):
+
+    | Model | `ARC_XSPLIT=1` (the old default) | `=0` |
+    |---|---|---|
+    | Qwen4 35B-A3B precise, `ARC_XCACHE_GB=4`, `ARC_XRAM_GB=8`, 87 % hits | 24.97 | 28.21 (+13.0 %) |
+    | Tiel-Coder 35B-A3B, 67 % hits | 17.20 | 19.30 (+12.2 %) |
+
+  - The laptop (iGPU) keeps it: its A B (the Qwen4 35B, `ARC_XCACHE_GB=4`) was within its drift.
+
 - **2026-12-10, MTP drafting on the tensor split (`--gpus N --mtp`, #160 by catduckgnaf)** (`zero/engine_drafters.h`
   mtp_draft_split, `zero/mgpu/engine_tp.h`, `zero/mgpu/engine_tp_shard.h`):
   - Before: drafting off on every split model; `--mtp` with `--gpus N` generated plainly.

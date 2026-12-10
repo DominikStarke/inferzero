@@ -211,8 +211,8 @@
     // One token whose experts are partly not cached: the cached ones' gate / up and down run while stream_layer reads
     // the others from the SSD, then the others' (the same kernels on per-slot rows: bit-identical). The victims of
     // the reads are never experts of this layer, so the running kernels' experts stay put. Flash Next (22 % cached,
-    // 84.5 % hits): 6.6 -> 7.3 tok/s. ARC_XSPLIT=0: all after the reads.
-    static const bool xsplit = !getenv("ARC_XSPLIT") || atoi(getenv("ARC_XSPLIT")) != 0;
+    // 84.5 % hits): 6.6 -> 7.3 tok/s. ARC_XSPLIT=0: all after the reads (the default on Alchemist since 2026-12-10).
+    const bool xsplit = xe2_xsplit();  // (its default per GPU kind: zero/xe2/engine_xe2.h, off on Alchemist)
     cl_mem tiles = mtiles_;
     std::vector<int> tl1;
     // (a batched step of 2 Flash Next slots split the same way: the same tok/s, 2026-10-27: not kept)
