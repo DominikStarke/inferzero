@@ -312,6 +312,6 @@ DeepSeek-V4.1), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split.
 
-Not yet on a split model: MTP / DFlash2, images, and the prompt and session caches on disk. A model that cannot be
+Not yet on a split model: DFlash2 (MTP drafting works on the tensor split since 2026-12-10), images, and the prompt and session caches on disk. A model that cannot be
 split loads on one GPU. A GPU that hangs makes `/health` answer 503 until a restart. Details and failsafes:
 [docs/multi-gpu.md](multi-gpu.md). `ARC_TP_SIM=1` runs the split on one GPU (a correctness test).

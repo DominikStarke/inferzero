@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, MTP drafting on the tensor split (`--gpus N --mtp`, #160 by catduckgnaf)** (`zero/engine_drafters.h`
+  mtp_draft_split, `zero/mgpu/engine_tp.h`, `zero/mgpu/engine_tp_shard.h`):
+  - Before: drafting off on every split model; `--mtp` with `--gpus N` generated plainly.
+  - After: GPU 0 runs the MTP layer, every shard applies its slice of the output head and agrees on the draft.
+  - 3 x Arc Pro B50, Linux, compute runtime 26.44, a fresh `serverz -c 16384 --slots 1 --gpus 3` per run, A B B A
+    (A plain, B `--mtp --mtp-drafts 3`), measured by the author:
+    - Qwen3.8 27B IQ3_S, code edit: 29.14 / 42.10 / 41.71 / 29.07 tok/s (+43.7 %); summary 28.76 / 40.28 / 40.08 /
+      29.01 (+39.5 %).
+    - Ornith 35B-A3B Q4_K_M, code edit: 81.67 / 73.37 / 66.16 / 81.48 (-14.5 %); summary -11.8 %. With
+      `--mtp-drafts 1`: code edit 82.0 -> 96.6 (+18 %), summary +4 %, chat -2 %.
+  - Same greedy text with drafting on and off, both models. Without `--mtp` the logits are unchanged bit for bit
+    (the author's 1- and 3-GPU dumps against .04; the laptop's `ARC_TP_SIM=1` dumps over 1-4 shards equal main's).
+  - Laptop check, Qwen3.8 27B IQ3_S, `ARC_TP_SIM=1`, golden prompt + 64 tokens: the greedy text with `--mtp` equals
+    the text without it at 1, 2, 3 and 4 shards, accepting 62 / 85 / 66 / 62 % of the drafts.
+
 - **2026-12-10, QSA's single-token attention with `ARC_KV_V4R=1`: one q head a sub-group, no spill (bit for bit)**
   (`zero/engine_qwen.h` qsa_attention):
   - Before: Qwen4's QSA decode form with the 4-bit V cache (`attn_decode -DHPG=8 -DHS=2 -DQSA -DQR=4 -DV4R -DQLIST`)

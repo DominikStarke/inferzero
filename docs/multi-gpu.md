@@ -279,7 +279,16 @@ The limits:
 - N at most half the k-heads, at most the kv-heads, at most the FFN width / 256;
 - 2 to 4 GPUs for the 27B and 4B.
 
-MTP / DFlash2 drafting and the NPU are off in a split model. Copy drafting (`serverz --mtp --copy-draft`) works on
+**MTP drafting on the tensor split (`--gpus N --mtp`, 2026-12-10, #160 by catduckgnaf).** GPU 0 loads the model's
+MTP layer and runs it; the other GPUs load none of it. Each draft's last row goes to every shard, each applies its
+slice of the output head, and all agree on one token, so every shard verifies the same drafts. If the layer doesn't
+fit in what is left of GPU 0's share, the run goes on without drafting and says so. Without `--mtp` nothing changes
+(the logits bit for bit). Three Pro B50s, a fresh server per run, A B B A, 3 drafts: the 27B +43.7 % on a code edit
+(29.1 -> 41.9 tok/s) and +39.5 % on a summary; the text the same with and without drafting. On a MoE model the
+verify pass routes to more experts per row: Ornith 35B-A3B lost 12-15 % at 3 drafts and gained up to 18 % at 1
+(`--mtp-drafts 1`). `ARC_MTP_TRACE=1` prints the placement and the draft ids per shard.
+
+DFlash2 drafting and the NPU are off in a split model. Copy drafting (`serverz --mtp --copy-draft`) works on
 the tensor split since 2026-12-10 (#140 by catduckgnaf): the drafts come from the context, so no drafter runs, and
 the split only verifies them. Three Pro B50s, a fresh server per run, A B B A: the 27B's code edit 29.5 -> 33.8
 tok/s (+14.5 %), Ornith 35B-A3B and the summaries unchanged, the text the same with and without it. Slots (batched decoding) work since 2026-11-02 (see
@@ -742,7 +751,7 @@ at once, and their logits are joined into shard 0's, so the server sees the whol
 is one pointer test (logits bit-identical to the build before). A request's cancel (the web UI's stop) is asked on
 shard 0 and its answer shared, so every shard stops at the same point.
 
-Not with `--gpus` yet: MTP / DFlash2, images, the prompt and session caches on disk, the warm-up.
+Not with `--gpus` yet: DFlash2 (MTP works on the tensor split since 2026-12-10), images, the prompt and session caches on disk, the warm-up.
 
 **The sums in pieces by default (2026-11-12):** measured faster on every machine that ran it (27B 4K prompt: 2 Pro
 B60s 1,298.9 -> 1,368.8 tok/s, 4 Pro B60s 1,629.6 -> 1,734.0; a 27B IQ4_XS 32K prompt over two Arcs, the second
@@ -948,7 +957,7 @@ and 2: the parts of a sum are added in another order, and the second token is a 
   both GPUs work at once. Generation would run the GPUs one after the other: about one GPU's speed, against the tensor
   split's two. So the engine would choose it at load, from the links timed above, only when the link is too slow.
 
-- The launcher (a choice of which GPUs), and with `serverz --gpus`: MTP / DFlash2, images, the prompt and session
+- The launcher (a choice of which GPUs), and with `serverz --gpus`: DFlash2, images, the prompt and session
   caches on disk.
 - MoE models: Gemma 4 26B; the 35B and Flash Next are split and measured over B60s (above).
 - Fewer host round trips per sum: **built 2026-11-18 for generation's sums, opt-in `ARC_TP_EVSUM=1`** (each GPU

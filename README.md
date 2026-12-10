@@ -212,7 +212,7 @@ engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never t
   - A GPU that hangs makes the request fail and `/health` answer 503; the server itself stays up.
   - A model that cannot be split loads on one GPU.
 
-Not built yet: MTP / DFlash2 drafting on a split model (off there).
+Not built yet: DFlash2 drafting on a split model (off there). MTP drafting works on the tensor split since 2026-12-10.
 
 How to measure on such a card, and every switch: [docs/xe2-tuning.md](docs/xe2-tuning.md). The split model and
 its failsafes: [docs/multi-gpu.md](docs/multi-gpu.md). The plan: QUEUE.md, F31.

@@ -2,6 +2,12 @@
 
 ## 2026-12-10 (unreleased)
 
+- **New: MTP drafting on a split model (`--gpus N --mtp`, #160 by catduckgnaf).** GPU 0 holds and runs the MTP
+  layer; every shard applies its part of the output head to the draft and verifies the same tokens. On three Pro
+  B50s the 27B generates 40-44 % faster with 3 drafts, the same text as without drafting. MoE models gain less, or
+  lose at 3 drafts (Ornith 35B-A3B: -12 to -15 %; +18 % at `--mtp-drafts 1` on a code edit). Without `--mtp` the
+  logits are unchanged bit for bit. Checked on the laptop with `ARC_TP_SIM=1` over 2, 3 and 4 shards: the plain
+  dumps equal main's, and the greedy text with `--mtp` equals the text without it, drafting on every split.
 - **New, opt-in: the 4-bit V cache as accurate as the 8-bit one (`ARC_KV_V4R_WIN=256` with `ARC_KV_V4R=1`).** The
   last N keys' values are also kept in 8 bits, and generation reads those from the 8-bit copy, older ones in 4 bits.
   On the laptop the 4-bit cache's KL against an f32 reference went back to the 8-bit cache's level: the 4B 0.0052 ->
