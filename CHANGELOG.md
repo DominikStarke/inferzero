@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-10 (unreleased)
+
+- **Multi-GPU by layers (`--split layer`): automatic layer split by cross-process free VRAM (#163).** When
+  `--tensor-split` is omitted, `PpEngine` now queries each GPU's cross-process free local VRAM via Level Zero Sysman
+  (`zesMemoryGetState`, enabling `ZES_ENABLE_SYSMAN=1` before `zeInit` unless already set by the user) and divides
+  layers in proportion to free VRAM, logging `(auto VRAM x/y GiB)`. Where Sysman is unavailable on any GPU (or under
+  `ARC_TP_SIM=1`), the split falls back to equal shares. On 2× Arc A770 with a second server occupying ~9.3 GiB on one
+  card (`auto VRAM 15.9/6.6 GiB`), equal 20/20 splitting overcommitted the occupied card (`10.00 GiB`) and triggered a
+  GPU TDR (`0x70000001`), whereas Sysman auto VRAM split `12/28` layers (`6.32 / 14.29 GiB`) and ran cleanly at up to
+  62.8 tok/s (`--n 64`, bit-identical logits).
+
 ## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
 - **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower

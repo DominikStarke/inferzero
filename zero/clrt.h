@@ -2222,6 +2222,15 @@ struct ClRt {
     //  on the card that hung included: a call that blocks there ends the process with code 3, as the marker would have)
     if (!gpufail::pending_probe.empty()) probe_watchdog(true);
     if (!ze_load()) { zlog::eprintf("cannot load ze_loader.dll (Level Zero)\n"); return false; }
+    // (enable Level Zero Sysman before zeInit so zesMemoryGetState can report cross-process free VRAM;
+    //  leave an explicit user ZES_ENABLE_SYSMAN setting untouched)
+    if (!getenv("ZES_ENABLE_SYSMAN")) {
+#ifdef _WIN32
+      _putenv_s("ZES_ENABLE_SYSMAN", "1");
+#else
+      setenv("ZES_ENABLE_SYSMAN", "1", 0);
+#endif
+    }
     ZE_CHECK(zeInit(1));
     // the first driver whose device is a GPU (zeInit(1) lists GPU drivers only; after a zeInit(0) of the NPU
     // experiment, ARC_NPU=1, the NPU's driver is listed too and could come first)
