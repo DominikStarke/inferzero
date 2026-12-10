@@ -845,6 +845,7 @@
   }
   // (a whole matrix falls back to f32 if one value does not come back: the load's log line says how many did)
   int hc_rows_n_[5] = {0, 0, 0, 0, 0};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32 / Q8_0 not exact)
+  int ple_file_n_ = 0;  // (precise mode's PLE matrices loaded as the file's weights, not f32 rows: load_exact)
   // (the Arc 140T / 130T: no f32 mixer rows at all, hc_q8exact below. A matrix neither Q8 form holds exactly, such as
   //  Qwen4 UD files' Q5_K MTP block (blk.40.hc_*, nextn.hc_head_*: 6 matrices), loads as Q8_0 requantized there: with
   //  f32 rows, --mtp brought hc_gemm_f32 -DHC_F32 back into the prompt (the MTP block's mixers over the chunk's rows)
@@ -928,6 +929,24 @@
     std::vector<float> v((size_t)N * K);
     dequant_row(t.type, t.data, (int64_t)N * K, v.data());
     return hc_exact_weight(v, N, K);
+  }
+  // (precise mode's PLE pair on the Arc 140T / 130T, hc_f32_rows_refused: a matrix whose values BF16 does not hold
+  //  exactly would be f32 rows, which the PLE block runs in hc_gemm_f32 -DHC_F32 from 9 rows, the form that lost that
+  //  GPU (#127). There both load as the file's own weights instead (load_w: the fast mode's PLE path; ple_block picks
+  //  its path from the key's type, so the pair goes together); a BF16-exact pair stays BF16 rows)
+  bool ple_exact_ok(const std::string& key, const std::string& value) {
+    if (!hc_f32_rows_refused()) return true;
+    for (const std::string* n : {&key, &value}) {
+      const GgufTensor& t = f_.get(*n);
+      const int64_t cnt = (int64_t)t.dims[0] * (t.dims.size() > 1 ? (int64_t)t.dims[1] : 1);
+      std::vector<float> v((size_t)cnt);
+      dequant_row(t.type, t.data, cnt, v.data());
+      if (!hc_bf16_exact(v)) {
+        ple_file_n_ = 2;
+        return false;
+      }
+    }
+    return true;
   }
   int hc_lr_pad() const { return padded_k(hp.hc_lr); }
   // Flash Next mixer up projection [HCE][hc_lr], its K padded with zeros to a multiple of 256
@@ -1052,8 +1071,9 @@
         }
         if (il == hp.ple_layer) {
           // (precise mode: the file's BF16 rows, exact, for hc_gemm_f32 on f32 inputs; else Q8_0 for the int8 GEMMs)
-          L.ple_key = fn_precise() ? load_exact(p + "ple_key.weight") : load_w(p + "ple_key.weight");
-          L.ple_value = fn_precise() ? load_exact(p + "ple_value.weight") : load_w(p + "ple_value.weight");
+          const bool exact = fn_precise() && ple_exact_ok(p + "ple_key.weight", p + "ple_value.weight");  // (140T)
+          L.ple_key = exact ? load_exact(p + "ple_key.weight") : load_w(p + "ple_key.weight");
+          L.ple_value = exact ? load_exact(p + "ple_value.weight") : load_w(p + "ple_value.weight");
           L.ple_nk = load_f32(p + "ple_norm_key.weight");
           L.ple_nq = load_f32(p + "ple_norm_query.weight");
           L.ple_nc = load_f32(p + "ple_norm_conv.weight");

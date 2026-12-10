@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, the Arc 140T / 130T: Flash Next precise mode's PLE pair as the file's weights when BF16 does not hold
+  them (#127)** (`zero/engine_load.h` ple_exact_ok, `zero/engine.h` the load's line):
+  - Precise mode loads the PLE key and value as exact rows (`load_exact`): BF16 where the values are BF16, else f32.
+    The PLE block runs those in `hc_gemm_f32` from 9 rows, and f32 rows mean `-DHC_F32`, the form that lost the 140T's
+    GPU (the mixers' rows, the item below). A Flash Next file whose PLE matrices are quantized reaches it there in
+    every prompt.
+  - On the 140T / 130T such a pair now loads as the file's own weights, the fast mode's PLE path (the int8 GEMMs),
+    with a line in the load's log; a BF16-exact pair stays as it was. The pair goes together: `ple_block` picks its
+    path from the key's type.
+  - Cost there: the PLE block as in fast mode, 0.15 % (key) and 0.45 % (value) off the two-pass reference on 83
+    tokens (2026-11-22's measurement of Q8_0 rows); the rest of precise mode unchanged.
+  - Not run: no Flash Next file fits on the laptop's drive now. The other kinds unchanged (the rule reads false), so
+    their logits are the same by construction; runz and serverz build. No extra memory (less on the 140T).
 - **2026-12-10, the Arc 140T / 130T: HC mixer rows that no Q8 form holds exactly load as Q8_0, not f32 (#127)**
   (`zero/engine_load.h` hc_f32_rows_refused / hc_mixer_weight, `zero/engine.h` the load's line):
   - pengsolaris's 140T (Linux, Qwen4 UD-Q4_K_XL, fast mode, `--bench-pp 4096 --n 64 --mtp`, `ARC_ZE_SYNC_EACH=1
