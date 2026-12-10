@@ -313,6 +313,23 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   const bool dn_lpg = !small_e && gemm_kind() == gemm::Kind::XeLPG && dn_k35 && !xc_;
   x.dn_grf256 = !dn_t128 && (dn_q2f256 || (tm >= 8 && moe_grf256) || (s256 && (tm >= 4 || (dn_kq && tm >= 2) || dn_k35)) ||
                              dn_lpg);
+  // (ARC_MOE_DN_QIN=1, 2026-12-10, plan-b60-generation step 2: one token's down kernel reads the slot's f32 h and each
+  //  lane quantizes the 32-value block it reads, moe_quant's steps, so the moe_quant launch goes: a launch less a MoE
+  //  layer, bit for bit. Only on moe_down_q's one-token vector path (decode_moe.cl MOE_T1: the types with a vector
+  //  decoder, the codebook types included), not with the down through decode + GEMM's mins (q2dn, which needs
+  //  moe_quant's sums), padded expert rows (-DFV's packed tail) or two passes (q2f: no model here reaches it with
+  //  vector-decoder down rows to check bit for bit). Opt-in: see docs/before-after.md for its numbers)
+  {
+    static const bool qin_env = getenv("ARC_MOE_DN_QIN") && atoi(getenv("ARC_MOE_DN_QIN")) != 0;
+    const int qt = L.ex_type[2];
+    const bool vb = qt == GGML_Q4_0 || qt == GGML_Q8_0 || qt == GGML_IQ4_NL || qt == GGML_IQ4_XS || qt == GGML_Q6_K ||
+                    qt == GGML_MXFP4 || qt == GGML_IQ2_XXS || qt == GGML_IQ2_XS || qt == GGML_IQ2_S ||
+                    qt == GGML_IQ3_XXS || qt == GGML_IQ3_S || qt == GGML_IQ1_S;
+    x.dn_qin = qin_env && tm == 1 && x.dn == gemm::Route::ExpertSmall && !x.q2dn && !x.q2f && vb && hp.n_ff_exp_pad == hp.n_ff_exp;
+    // (Q6_K's form with it spilled 64 bytes a thread at 128 on the laptop's Meteor Lake (--spill-scan, 4 rows): 256,
+    //  the register file changing no result; the fit list above was measured without it)
+    if (x.dn_qin && qt == GGML_Q6_K) x.dn_grf256 = true;
+  }
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
   static const bool rg_imul = getenv("ARC_RG_IMUL") && atoi(getenv("ARC_RG_IMUL")) != 0;
@@ -463,13 +480,15 @@ void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_m
                                      " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) +
                                      (x.dn_rl > 1 ? " -DDN_RL=" + std::to_string(x.dn_rl) : std::string()) + expert_xdefs(x) +
                                      (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) + expert_q2f_defs(x) +
-                                     expert_nv_defs(x, L.ex_type[2]),
+                                     expert_nv_defs(x, L.ex_type[2]) +
+                                     (x.dn_qin ? " -DDN_QIN" : ""),
                        "moe_down_q");
   int NN = E, K = Fp, S = slots_;
+  cl_mem hin = x.dn_qin ? mh_ : mhq_;  // (-DDN_QIN: the f32 h, quantized in the kernel; mhsc_ then unread)
   if (xc_)
-    set_args(k, 0, xtab, NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_, xtab, xoff(L, 2));
+    set_args(k, 0, xtab, NN, K, tabs_, hin, mhsc_, S, tiles, swt_, my_, xtab, xoff(L, 2));
   else
-    set_args(k, 0, L.ex_q[2], NN, K, tabs_, mhq_, mhsc_, S, tiles, swt_, my_);
+    set_args(k, 0, L.ex_q[2], NN, K, tabs_, hin, mhsc_, S, tiles, swt_, my_);
   const size_t sgs = ((size_t)(E + grows - 1) / grows + x.dn_rl - 1) / x.dn_rl;  // (sub-groups: DN_RL row groups each)
   size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' down rows, their int8 h rows and scales,

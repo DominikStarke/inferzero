@@ -177,6 +177,7 @@ struct ExpertParams {
   int dn_rows = 4;           // ... and down at this chunk's rows (ARC_MOE_GR_DN one token, _DN_S 2-8 rows, 1 prompts)
   int gu_rl = 1;             // one token: groups of those rows a sub-group takes in turn, gate / up (ARC_MOE_RL_GU) ...
   int dn_rl = 1;             // ... and down (ARC_MOE_RL_DN); the grid that many times smaller (-DGU_RL / -DDN_RL)
+  bool dn_qin = false;       // one token: the down kernel quantizes h itself, no moe_quant launch (ARC_MOE_DN_QIN)
   bool asct = false;         // the activation scales transposed first (prompt tiles, ARC_MOE_ASCT)
   bool gu2 = false;          // gate then up in passes over K (-DGU_TWO, ARC_MOE_GU2) ...
   int gu_mc = 0;             // ... with this many slots a pass (-DGU_MC, ARC_MOE_GU_MC; 0 the kernel's 4)
