@@ -459,6 +459,19 @@ int main() {
                               : got == fc0 && notes.find("fcomb=2 left out") != std::string::npos);
     }
     check(fc_ok, std::string("attn_fa's fcomb, ") + hw.what);
+    // (attn_gate_quant's work in attn_fa, 1c: off by default on every kind; fgate=0 / 1 taken, 2 left out)
+    const bool fg0 = gemm::plan_attention(in, env_of(Sw{})).fa_fgate;
+    bool fg_ok = fg0 == gemm::kind_entry(in.kind).attn.fa_fgate && !fg0;
+    for (int v : {0, 1, 2}) {
+      Sw s;
+      const std::string pl = "fgate=" + std::to_string(v);
+      s.plan = pl.c_str();
+      std::string notes;
+      const bool got = gemm::plan_attention(in, env_of(s), &notes).fa_fgate;
+      fg_ok = fg_ok && (v < 2 ? got == (v == 1) && notes.empty()
+                              : got == fg0 && notes.find("fgate=2 left out") != std::string::npos);
+    }
+    check(fg_ok, std::string("attn_fa's fgate, ") + hw.what);
   }
   // attn_fa's loops one row at a time (2026-12-08): on wherever its q heads a sub-group pass 6 (Alchemist: 2; the B-series' Linux gq 8
   // spilled), off below; u1=0 / 1 by hand on any GPU

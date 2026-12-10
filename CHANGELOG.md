@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-11 (unreleased)
+
+- **Contributors: three opt-in settings for Qwen4 / Flash Next generation's attention, and `gpu_sweep -AttnDec` to
+  measure them.** `ARC_ATTN_PLAN=fz=N` (1 / 2 / 4 / 8 / 16) sets how many sub-groups share a work-group,
+  `fcomb=1` combines the attention's split parts inside the attention kernel (one launch less a layer), and `fgate=1`
+  also gates and quantizes its output there (one more launch less). The output is the same bit for bit; every
+  default is unchanged. On the laptop none is faster by more than 1 % (a smaller `fz` trims the attention ~8 % after
+  a 4K prompt; `fcomb` costs more than the launch it saves there). `bench\gpu_sweep.ps1 -MoeModel <Qwen4> -Phases A
+  -AttnDec` (`--attn-dec` in `gpu_sweep.sh`) times each against the defaults after 512, 4K and 32K tokens, for
+  discrete cards where a launch costs more.
+
 ## 2026-12-10 to 2026-12-11: released up to 2026.12.11.01
 
 - **B-series cards: the CPU no longer computes missing MoE experts by default, except for Flash Next (#123).** With
