@@ -374,7 +374,7 @@ static void print_tp_block_bytes(TpEngine& tp, int gpus) {
 // greedy generation, as run_tp; --tensor-split a,b,...: each GPU's share of the layers
 static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, const std::vector<double>& shares,
                   const std::vector<int>& toks, int n_gen, int bench_pp, const std::string& dump_logits, bool show,
-                  bool prof = false, bool prof_gen = false) {
+                  bool prof = false, bool prof_gen = false, bool must_fit = false) {
   PpEngine pp(model, eo, gpus, shares);
   Engine& el = pp.last();
   Vocab vocab(el.gguf());
@@ -382,6 +382,12 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
          el.hp.n_vocab);
   for (int r = 0; r < gpus; ++r) printf(" %.2f", pp.gpu_bytes(r) / 1073741824.0);
   printf(" GiB | chunk %d | ctx %d\n", el.max_chunk, el.ctx);
+  fflush(stdout);
+  {  // (as one GPU's check: a line per stage that does not fit; --must-fit exits with code 6 then)
+    const std::vector<std::string> fw = pp.fit_warnings();
+    for (const std::string& w : fw) zlog::eprintf("inferzero: %s\n", w.c_str());
+    if (must_fit && !fw.empty()) return 6;
+  }
   auto ms_since = [](std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
   };
@@ -1106,6 +1112,10 @@ static int run_main(int argc, char** argv) {
   }
   std::vector<int> toks = parse_ids(tokens_arg);
   ClRt::split_gpus() = gpus;  // (a split's GPUs ordered by their host links when the runtime starts, issue #113)
+  // (a layer split without --tensor-split sizes its stages by the GPUs' free VRAM through Sysman: asked for here,
+  //  before the runtime starts, and only there)
+  ClRt::use_sysman() = gpus > 1 && split_mode == "layer" && split_shares.empty() &&
+                       !(getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0);
   // (a model that expects BOS, Gemma, gets it first, like llama.cpp's tokenizer: without it the KL against ref_forward
   //  measured an off-distribution prompt, Gemma 26B 0.093 instead of 0.004. Every text prompt since 2026-11-23: it was
   //  added for --dump-ids only, so a run of the same text went without it (mejoudeh's 140T, #84: "prompt: 19529
@@ -1233,7 +1243,8 @@ static int run_main(int argc, char** argv) {
   warn_gpu_neighbours();
   if (gpus > 1 && split_mode == "layer") {
     if (eo.mtp) { zlog::eprintf("--split layer: no --mtp yet (drafting over the stages: QUEUE)\n"); return 1; }
-    return run_pp(model, eo, gpus, split_shares, toks, n_gen, bench_pp, dump_logits, show, prof || prof_gen, prof_gen);
+    return run_pp(model, eo, gpus, split_shares, toks, n_gen, bench_pp, dump_logits, show, prof || prof_gen, prof_gen,
+                  must_fit);
   }
   if (gpus > 1) {
     if (bench_batch > 1) eo.slots = std::min(bench_batch, Engine::kMaxSlots);  // (a split model's slots: made at load)
