@@ -2,6 +2,12 @@
 
 ## 2026-12-07 (unreleased)
 
+- **The web UI: files keep names in any script (#158).** A document the model wrote with a Chinese title downloaded as
+  `AI____...-v1.0.docx`: each byte outside ASCII became `_` when the file was saved. Saved files (documents the model
+  writes, uploads, screenshots) now keep their names' characters in any script on disk, and a download sends the name
+  as UTF-8 (`filename*`) with an ASCII fallback for older clients. Characters that are unsafe in a file name (Windows'
+  reserved ones, control characters, invisible and right-to-left marks) and broken UTF-8 still become `_`; a name
+  stays within 80 bytes, cut between characters.
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off
