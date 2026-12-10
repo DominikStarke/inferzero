@@ -1461,7 +1461,19 @@ struct XCache {
     const bool cm = comp() && !miss.empty();
     if (cm) settle_imm();
     // (1-token misses: copy on zrt::copy_list() so PCIe DMA overlaps with ARC_XSPLIT hits on the compute engine;
-    //  ARC_XCOPY=0, iGPUs, and GPUs without a copy engine keep all copies on zrt::imm())
+    //  ARC_XCOPY=0, iGPUs, and GPUs without a copy engine keep all copies on zrt::imm().
+    //  Why the copy list needs no wait on the compute list before it writes a victim slot: both callers of a 1-token
+    //  or verify ensure() (engine_moe.h, engine_stream.h stream_layer) read the routing first, a blocking read that
+    //  flushes and syncs the compute list (clEnqueueReadBuffer: zrt::sync). Queued on it from there: only this layer's
+    //  hits (the split path), and a victim is never one of this layer's experts (skip below). Earlier layers, recorded
+    //  batches and a verify pass's rows have all run.
+    //  Why the tier records it reads stay intact until it ran: the host never writes a published record. Outside
+    //  complement mode the tier only grows (read() with keep takes a new record, ram_take, and none is ever freed);
+    //  in complement mode the SSD's reads stay out of it (into stage[h], wait_ens) and records are written only by
+    //  demotions, GPU copies. A record copied here is unhooked (queue_copy) and given back only after tc_ev_, on
+    //  copy_cl after the copies; one kept for a pending fill can be taken later, but its demotion is queued on
+    //  copy_cl (in order), zrt::imm() or the fill list (after F.start on zrt::imm()), both behind the barrier on ev
+    //  below)
     const bool use_copy = !prompt && !miss.empty() && copy_overlap_on();
     if (use_copy && pf_.joinable()) join();  // (copy_list() is single-threaded: no deep prefetch thread running)
     if (!miss.empty()) wait_ens(h);          // (ensure any prior copy out of stage[h] finished before reusing it)
@@ -1636,8 +1648,12 @@ struct XCache {
       first = false;
     }
     } catch (...) {
+      // (the copies queued on copy_cl may still read the staging half and the slots: waited for before the cleanup. A
+      //  hang or lost device in that wait is not swallowed: it is the error that goes on, the original one dropped, so
+      //  the run stops as a device error, PR #165 review)
+      std::exception_ptr wait_err;
       if (use_copy) {
-        try { zrt::list_wait(copy_cl); } catch (const std::exception&) {}
+        try { zrt::list_wait(copy_cl); } catch (...) { wait_err = std::current_exception(); }
       }
       // (a failed read, sync or copy: the misses whose copies are not queued yet leave the cache, as drop_prefetch
       // does, else they would stay cached with whatever their slots held; their xaddr entries keep pointing at
@@ -1654,6 +1670,7 @@ struct XCache {
       stage_layer[h] = -1;
       // (complement mode: this call's demotions and freed records are left unused, as their copies may not have run)
       tc_dem_.clear(), tc_free_.clear();
+      if (wait_err) std::rethrow_exception(wait_err);
       throw;
     }
     stage_layer[h] = -1;  // (its records are queued for copying; the half is free after the next sync / wait_ens)

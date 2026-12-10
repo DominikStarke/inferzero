@@ -176,7 +176,7 @@ struct Dev {
   // (integrated() / xehpc() / hw_threads(), read once: they were a zeDeviceGetProperties each call, ~660 a token per
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
-  int integ = -1, xehpc_dev = -1, has_ce = -1;
+  int integ = -1, xehpc_dev = -1, copy_grp = -2;  // (copy_grp: its copy-only queue group, -1 none, -2 not read yet)
   int64_t hw_thr = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
@@ -822,6 +822,23 @@ inline void list_wait(ze_command_list_handle_t l) {
 // A second immediate command list for copies that run while `cl` executes kernels (the expert cache's prompt
 // prefetch, xcache.h): on a copy engine when the device has one, else on another queue of the compute group.
 inline ze_command_list_handle_t new_copy_list(const char** kind, int* ord_out, int* idx_out);
+// this thread's GPU's copy-only queue group (copy flag, no compute flag), -1: none; read once per Dev
+inline int copy_group() {
+  Dev& d = D();
+  if (d.copy_grp == -2) {
+    uint32_t ng = 0;
+    ZE_CHECK(zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, nullptr));
+    std::vector<ze_command_queue_group_properties_t> gp(ng);
+    for (auto& g : gp) g.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
+    ZE_CHECK(zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, gp.data()));
+    d.copy_grp = -1;
+    for (uint32_t i = 0; i < ng && d.copy_grp < 0; ++i)
+      if ((gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COPY) &&
+          !(gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE))
+        d.copy_grp = (int)i;
+  }
+  return d.copy_grp;
+}
 inline ze_command_list_handle_t copy_list() {
   if (D().cl_copy) return D().cl_copy;
   int ord = 0, idx = 0;
@@ -860,10 +877,8 @@ inline ze_command_list_handle_t new_copy_list(const char** kind, int* ord_out, i
   std::vector<ze_command_queue_group_properties_t> gp(ng);
   for (auto& g : gp) g.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
   ZE_CHECK(zeDeviceGetCommandQueueGroupProperties(D().dev, &ng, gp.data()));
-  int ord = -1, idx = 0;
-  for (uint32_t i = 0; i < ng && ord < 0; ++i)  // a copy-only group
-    if ((gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COPY) && !(gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE))
-      ord = (int)i, *kind = "copy engine";
+  int ord = copy_group(), idx = 0;  // a copy-only group
+  if (ord >= 0) *kind = "copy engine";
   for (uint32_t i = 0; i < ng && ord < 0; ++i)  // else the compute group, its second queue when it has one
     if (gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE)
       ord = (int)i, idx = gp[i].numQueues > 1 ? 1 : 0, *kind = idx ? "second compute queue" : "compute queue";
@@ -901,27 +916,9 @@ inline bool integrated() {
   }
   return d.integ == 1;
 }
-// this thread's GPU has a dedicated copy-only command queue group (cached once per Dev)
-inline bool has_copy_engine() {
-  Dev& d = D();
-  if (d.has_ce < 0) {
-    uint32_t ng = 0;
-    d.has_ce = 0;
-    if (zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, nullptr) == ZE_RESULT_SUCCESS && ng > 0) {
-      std::vector<ze_command_queue_group_properties_t> gp(ng);
-      for (auto& g : gp) g.stype = ZE_STYPE_COMMAND_QUEUE_GROUP_PROPERTIES;
-      if (zeDeviceGetCommandQueueGroupProperties(d.dev, &ng, gp.data()) == ZE_RESULT_SUCCESS) {
-        for (uint32_t i = 0; i < ng; ++i)
-          if ((gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COPY) &&
-              !(gp[i].flags & ZE_COMMAND_QUEUE_GROUP_PROPERTY_FLAG_COMPUTE)) {
-            d.has_ce = 1;
-            break;
-          }
-      }
-    }
-  }
-  return d.has_ce == 1;
-}
+// this thread's GPU has a dedicated copy-only command queue group: the group new_copy_list puts copy_list() on (one
+// source for both, so the 1-token copy overlap, xcache.h copy_overlap_on, is never on with the list on a compute queue)
+inline bool has_copy_engine() { return copy_group() >= 0; }
 // this thread's GPU is a Data Center GPU Max (Ponte Vecchio, Xe-HPC: device IDs 0x0BD0-0x0BDB, the Max 1550 0x0BD5;
 // or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/xe2/engine_xe2.h xehpc_on)
 inline bool xehpc() {
