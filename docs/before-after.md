@@ -113,6 +113,14 @@ That property is what every speed change is held to:
     requantization.
   - The other GPU kinds unchanged (the rule reads false there). Memory: a requantized matrix takes a quarter of its
     f32 bytes (the MTP block's 6, about 12.6 M values: ~50 MB as f32, ~13 MB as Q8_0, ~37 MB less on the 140T).
+- **2026-12-10, the B-series' Q8_0 expert tiles on XMX at 256 registers, bit for bit** (`zero/gemm/layer.h`
+  xmx_fits128; #121):
+  - manoreken2's Pro B60 (Windows, .10.01, `--spill-scan`) printed `gemm -DACT32 -DMOE_TILES -DQTYPE=8 -DXMX -DTP=8`
+    spilling 4,544 bytes a thread at 128. Ocloc 26.40 bmg-g21 gives it 0, so 12-09's table kept the tiles of 8 at 128.
+  - The B-series (Xe2-HPG) now builds them at 256. Lunar Lake, Panther Lake and the Max keep 128 (no spill reported).
+  - Outside `--spill-scan` the rebuild on spill (`ARC_SPILL_REBUILD`) already ran this form at 256 on that card: one
+    build instead of two and a clean scan, no speed change expected. `ARC_MOE_GRF=128` still decides by hand.
+  - The register file changes no result. Other kinds unchanged. No extra memory.
 
 - **2026-12-10, `ARC_TP_ATT_QSPLIT=1` over uneven GPU counts, and the attention plan per split GPU (opt-in)**
   (`zero/mgpu/engine_tp_shard.h` qsplit_ok / tp_range, `zero/gemm/strategies/attn.h` attn_plan; #157 by catduckgnaf):

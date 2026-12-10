@@ -11,6 +11,9 @@
   MTP block's mixer matrices are Q5_K, which loaded as f32 rows, the form that hung this GPU before. On these
   GPUs they now load as Q8_0, and the load's log says how many. Generated text is the same; only the drafts' own
   numbers move (acceptance within noise on the laptop).
+- **B-series cards: the Q8_0 expert tiles on XMX get 256 registers from the start (#121).** A Pro B60 on Windows
+  printed the form spilling 4,544 bytes a thread in `runz --spill-scan`. Normal runs already rebuilt it at 256 when
+  the driver reported the spill, so speed and results don't change: it is now built once, and the scan is clean.
 
 - **Qwen4 over 3 GPUs: the attention can be split by q-head (`ARC_TP_ATT_QSPLIT=1`, opt-in).** With 2 kv-heads its
   attention stayed whole on every one of 3 GPUs; now the q-heads go 4 / 4 / 8. Three Pro B50s: prompt +3.6 % at 4K
