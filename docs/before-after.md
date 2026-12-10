@@ -118,6 +118,24 @@ That property is what every speed change is held to:
   - The laptop's `ARC_XSPLIT` on / off with this branch (`ARC_XCACHE_GB=4`, 256 tokens, A B B A): fast 14.44 / 14.56 /
     14.50 / 15.30 tok/s, precise 14.05 / 14.17 / 14.22 / 14.86. The split is no loss here (+2 %, with drift); the host
     waits for the GPU once a layer either way (~1.0-1.1 ms at the routing read).
+
+- **2026-12-10, attn_fa at 8 q heads a sub-group: two passes of 4 where the driver still spills it (bit for bit,
+  #123)** (`zero/kernels/ops_attn.cl` -DFA_HP; `zero/clrt.h` narrow_form):
+  - Before: the Linux B-series' default (GQ 8 with FA_U1) builds without a spill with ocloc 26.40, but cbetti's B580
+    (#123, Linux under KVM, compute runtime 26.05, Qwen4 UD-IQ4_XS precise) spilled the QSA forms 3,392 bytes a
+    thread (`-DFA_QSA -DFA_VB`) and 4,288 (`-DFA_QSA -DFA_QSA_SPLIT`) at 256 registers, with no larger register file to
+    rebuild at. The laptop driver's compiler (32.0.101.9175) for bmg-g21 through `tools\kernel_isa.ps1 -DriverIgc`
+    shows the same: 192 / 207 scratch messages (GQ 4: 0).
+  - After: `-DFA_HP=2` runs a sub-group's 8 heads in two passes of 4, each reading the tiles' keys and values again;
+    the grid and each head's sums in the same order. The same compiler: 0 scratch messages for all three QSA forms
+    (2,063 / 1,500 / 1,287 instructions). It is the rebuild on spill's narrower form for attn_fa at GQ 8, so only a
+    driver that spills the usual form takes it. Without it the kernel's code is unchanged (4,257 / 2,926
+    instructions, as before).
+  - Bit for bit, the laptop, Qwen4 35B-A3B UD-IQ4_XS with `ARC_ATTN_PLAN=gq=8`, a 3,949-token prompt in chunks of 512
+    and 16 tokens' logits, GQ 8 / GQ 8 with `ARC_ATTN_FA_DEFS=-DFA_HP=2`: precise 370BD479F099D065 both, fast
+    B3C39C29BB37E0B2 both. (This iGPU spills GQ 8 3-12 KB a thread and keeps GQ 2 by default; there the two passes cut
+    the precise prompt 65.7 -> 19.3 s.)
+  - Speed on the B-series: the owners' run decides (the narrower form engages only where the driver spills).
   - No extra memory.
 
 - **2026-12-10, `ARC_KV_V4R_WIN=N` (opt-in, with `ARC_KV_V4R=1`, KL-checked): the last N keys' V kept as int8 too**

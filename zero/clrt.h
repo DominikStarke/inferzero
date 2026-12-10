@@ -274,6 +274,10 @@ inline bool opt_prefix(const std::string& o, const std::string& t) {
 //    thread, Q5_K (-DQT=13) 288. ocloc 26.40 dg2-g10 builds both forms of QT 12 / 13 / 21 / 23 with -DXCACHE at 256
 //    without a spill, so only a driver whose compiler spills the whole tile takes it. Not the XMX form (-DRG_XMX, its
 //    8-lane -DRG_SG8, its 32 / 64-slot tiles), nor a form that sets RG_TH already (2026-12-10)
+//  - attn_fa at 8 q heads a sub-group (the Linux B-series' default): its heads in two passes of 4 (-DFA_HP=2,
+//    ops_attn.cl; the same grid, each head's sums in the same order). cbetti's B580 (#123, Linux, compute runtime
+//    26.05) spilled the QSA forms 3,392 / 4,288 bytes a thread at 256 with FA_U1; the laptop driver's compiler for
+//    bmg-g21 192 / 207 scratch messages -> 0 with it; ocloc 26.40 builds GQ 8 without a spill (2026-12-10)
 // The defines to add to kernel `name` built with o, or nullptr; an empty name: any kernel (build() keeps the source)
 inline const char* narrow_form(const std::string& name, const std::string& o) {
   if ((name.empty() || name == "gemm") && opt_has(o, "-DQTYPE=101") && !opt_has(o, "-DACT32") &&
@@ -282,6 +286,8 @@ inline const char* narrow_form(const std::string& name, const std::string& o) {
   if ((name.empty() || name == "moe_rg") && opt_has(o, "-DMOE_RG") && !opt_prefix(o, "-DRG_TH=") &&
       !opt_prefix(o, "-DRG_TM=") && !opt_has(o, "-DRG_XMX") && !opt_has(o, "-DRG_SG8"))
     return "-DRG_TH=8";
+  if ((name.empty() || name == "attn_fa") && opt_has(o, "-DGQ=8") && !opt_prefix(o, "-DFA_HP="))
+    return "-DFA_HP=2";
   return nullptr;
 }
 // (runz --spill-scan --spill-dry: the passes' kernels are made, which records their forms, but not run: a form's spill

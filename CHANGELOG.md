@@ -21,6 +21,12 @@
   launches now take the plain rows, and the warm-up builds them. The output is bit for bit the same; other GPUs are
   unchanged (they have no separate whole-layer rows).
 
+- **B-series on Linux with older drivers: Qwen4's prompt attention no longer spills (#123).** On the B-series under
+  Linux the prompt attention handles 8 query heads at a time. Newer compilers build that without a spill, but a B580
+  with compute runtime 26.05 spilled it 3-4 KB a thread. Where a driver's build still spills, the kernel is now built
+  to handle the 8 heads in two halves, which needs fewer registers; other drivers keep the usual build. The output is
+  bit for bit the same.
+
 ## 2026-12-07 to 2026-12-10: released up to 2026.12.10.05
 
 - **The server: `--mtp` drafts only while drafting is faster (#127).** On some cards and texts MTP drafting is slower
