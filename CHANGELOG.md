@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-11 (unreleased)
+
+- **Split models: `ARC_TP_SIM=0` is off in the memory plan too.** The switch that runs a split's shards on one GPU (a
+  test) counted as on in a few places when set to 0: each GPU's memory was divided by the number of GPUs when the
+  automatic context was worked out. Unset or 1: unchanged.
+
 - **Linux: what to do when the server hangs at startup on a card without a monitor (#148).** On an Arc Pro B50 in a
   Proxmox VM, the `xe` driver's search for a monitor blocked the server. The Linux part of
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by

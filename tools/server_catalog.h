@@ -719,6 +719,8 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
   std::error_code ec;
   std::string p = fs::absolute(model, ec).lexically_normal().make_preferred().string();  // one spelling per file
   for (auto& c : p) c = (char)tolower((unsigned char)c);
+  // (ARC_TP_SIM: the shards share one GPU, another plan; =0 is off)
+  const char* const sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0 ? "sim" : "";
   return p + "|" + std::to_string(fs::file_size(model, ec)) + "|" + std::to_string(eo.chunk) +
          "|z" + std::string(eo.stream_experts ? "s" : "n") +
          (eo.dflash.empty() ? std::string() : eo.mtp_block ? "|dflash" : "|dflash-only") + 
@@ -731,8 +733,9 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
          // (--mtp-model: its head's experts are pinned on the GPU, a Q8_0 head about twice a Q4_0 one; audit 2026-11-17)
          (eo.mtp_model.empty() ? std::string() : "mm" + std::filesystem::path(eo.mtp_model).filename().string() + "|") +
          (eo.min_chunk ? "/" + std::to_string(eo.min_chunk) : std::string()) + "|" + (eo.mtp ? "mtp" : "-") + "|" + (!eo.attn_int8 ? "f32" : precise_model(model, eo.fn_precise) ? "p16" : "i8") + "|" + std::to_string(device_global_mem()) +
-         (eo.tp_size > 1 ? "|tp" + std::to_string(eo.tp_size) + (getenv("ARC_TP_SIM") ? "sim" : "") : std::string()) +  // (a split model: shard 0's memory)
-         (eo.pp_size > 1 ? "|pp" + std::to_string(eo.pp_begin) + "-" + std::to_string(eo.pp_end) + "/" + std::to_string(eo.pp_size) + (getenv("ARC_TP_SIM") ? "sim" : "") : std::string()) +  // (a layer split: one stage's layers)
+         (eo.tp_size > 1 ? "|tp" + std::to_string(eo.tp_size) + sim : std::string()) +  // (a split: shard 0's memory)
+         (eo.pp_size > 1 ? "|pp" + std::to_string(eo.pp_begin) + "-" + std::to_string(eo.pp_end) + "/" +
+                               std::to_string(eo.pp_size) + sim : std::string()) +  // (a layer split: a stage's)
          "|kf" + std::string(getenv("ARC_G4_KF16") ? getenv("ARC_G4_KF16") : "") + "/" +
          std::string(getenv("ARC_Q3_KF32") ? getenv("ARC_Q3_KF32") : "") +  // (the float K rows' size)
          hc_rows_tag(model) +
@@ -912,9 +915,12 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     e2.w8_budget_gb = budget_gb;
     Engine probe(model, e2);
     res = probe.w8_resident;
+    // (ARC_TP_SIM: every shard on GPU 0; =0 is off)
+    const bool sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0;
+    const int parts = !sim ? 1 : e2.tp_size > 1 ? e2.tp_size : e2.pp_size > 1 ? e2.pp_size : 1;
     const double gib = 1073741824.0,
-                 budget = probe.device_mem() / (e2.tp_size > 1 && getenv("ARC_TP_SIM") ? e2.tp_size : e2.pp_size > 1 && getenv("ARC_TP_SIM") ? e2.pp_size : 1) -
-                          Engine::driver_slack() - probe.snapshot_bytes() - (double)reserve;  // (ARC_TP_SIM: every shard on GPU 0)
+                 budget = probe.device_mem() / parts - Engine::driver_slack() - probe.snapshot_bytes() -
+                          (double)reserve;
     const double base = (double)probe.gpu_bytes - (double)probe.ctx_bytes(e2.ctx);
     // (--slots N: N - 1 more KV caches, states and snapshots of the same context)
     auto need = [&](int c) { return base + probe.ctx_bytes(c) + (double)(std::max(eo.slots, 1) - 1) * probe.slot_bytes(c); };
