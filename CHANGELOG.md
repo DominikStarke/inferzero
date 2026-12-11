@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-12 (unreleased)
+
+- **Arc A770 / A750 (and any GPU whose driver spills it): the 27B's prompt GEMM no longer spills.** An A770's driver
+  printed "kernel gemm spills 256 bytes per thread" on every 27B prompt (lact-lab, #125). The engine now rebuilds that
+  kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for another GEMM form.
+  The same output bit for bit; drivers that do not spill it keep the build they had.
+
 ## 2026-12-11: released as 2026.12.11.02
 
 - **Arc A770 / A750: Qwen4 and Flash Next generate ~2.5 % faster in the precise mode.** The attention for one token
