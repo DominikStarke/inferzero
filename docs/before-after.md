@@ -99,8 +99,9 @@ That property is what every speed change is held to:
     logits change there. On the UD-IQ4_XS file that form is KL 0.0038 / 0.0017 against 0.0023 / 0.0012 with f32
     mixers (prose / code, 2026-12-08). Not measured on the GSQ-RCO file.
   - The laptop, Qwen4 UD-IQ4_XS (82 mixers Q8_0, 80 Q6_K), before and after the same logits: precise 9AA50FBB9DF72536,
-    fast 73B43D2E7F77DB23, fast with `ARC_FN_HCBF16=0` 5C78FBE1E7DE5E20. `tests/test_quant_rows.cpp` copies blocks
-    with such scales bit for bit, and checks that requantizing them does not.
+    fast 73B43D2E7F77DB23, fast with `ARC_FN_HCBF16=0` 5C78FBE1E7DE5E20; with `--mtp` 41F66C7AFDC0CC04 / 1BCE8B8224B15536 (precise / fast) and
+    the same drafts; as a split of 2 (`ARC_TP_SIM=1`) F56346DD28B59C10 / 544E0C8C36914589.
+  - `tests/test_quant_rows.cpp` copies blocks with such scales bit for bit, and checks that requantizing them does not.
   - The server's automatic context is worked out again once for these models (its key: `hcb8f`).
 
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
