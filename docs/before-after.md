@@ -124,9 +124,10 @@ That property is what every speed change is held to:
     (up to ~0.05). The same top token is under 98 % with f32 itself on two precise rows (code token by token 446 /
     457, USAGE prompt 457 / 467), so 98 % is this pair's limit here, not the change's. Q8_0's one row below f32's is
     USAGE's prompt, 456 / 467: a single token in 467, with the max KL 0.291 -> 0.184. On the other eleven rows Q8_0
-    is equal or higher. The mixers' 8-bit values hold -128 in 1,062,265 of their 10,567,680 blocks and 664,960 blocks have
-    negative scales: `hc_gemm_q8s` and the W8 GEMMs multiply signed int8 with DP4a into int32 and the scales as floats,
-    which takes both.
+    is equal or higher.
+  - The mixers' 8-bit values hold -128 in 1,062,265 of their 10,567,680 blocks, and 664,960 blocks have negative
+    scales: `hc_gemm_q8s` and the W8 GEMMs multiply signed int8 with DP4a into int32 and the scales as floats, which
+    takes both.
   - GPU memory there (runz's line, precise / fast): 18.79 / 18.56 GiB allocated by the engine with f32 mixers, 17.84 /
     17.61 GiB with Q8_0; every expert cached (12.98 GiB) both ways.
   - The laptop, Qwen4 UD-IQ4_XS (82 mixers Q8_0, 80 Q6_K), before and after the same logits: precise 9AA50FBB9DF72536,
