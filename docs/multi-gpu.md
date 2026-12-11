@@ -807,8 +807,9 @@ A GPU that stops answering would otherwise leave the others at a barrier for goo
   are not watched so (they meet at no barrier).
 - **After a fault that left a split model unfreed**, no other split model loads in that server process (its threads
   may still run and would set the new model's flags): the server loads on one GPU and says to restart.
-- The request gets the error (HTTP 500), the server stays up, `/health` answers 503 ("restart the server") and later
-  requests fail at once. The way back is a restart: a GPU that hung keeps its memory and usually its fault until the
+- The request gets the error (HTTP 500), the server stays up, `/health` answers 503 with `"status": "error"` ("restart the
+  server"; also while another model loads, whose own 503 says `"loading"` or `"compiling"`) and later requests fail at
+  once. The way back is a restart: a GPU that hung keeps its memory and usually its fault until the
   driver resets it, so the server does not load the model again by itself.
 
 After such a fault (a barrier or GPU wait that gave up) the split model is never taken as "in step" again: a call

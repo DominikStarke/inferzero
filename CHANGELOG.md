@@ -6,6 +6,18 @@
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by
   sheetsg77).
 
+- **Server and web UI: a long prompt's progress shows at once and moves steadily.** The count came only after each
+  whole piece of the prompt, 4,096 tokens, ~22 s on a Core Ultra 5 125H: "processing prompt…" stood still until then.
+  The total and the cached part now show as soon as the prompt starts, and the count moves as the GPU finishes each
+  layer. A model split over several GPUs: at once, then after each piece as before.
+
+- **Server: a model switch shows what it is doing, and the server answers while it does.** The first load of a model
+  after an update compiles its GPU kernels, which can take minutes (4.5 on a Core Ultra 5 125H for Qwen4 with its MTP
+  head). The progress line said "up to a minute" and did not move. Compiling is now a phase of its own, "Compiling
+  kernels: 40 so far", in the log, the launcher, zero-server's progress bar and the web UI, where the waiting answer
+  said "loading the model…"; with every kernel cached it does not show. `/health`, `/v1/models`, `/props` and the web
+  UI's page got no reply until the switch ended; they now answer at once, `/health` with 503 and `"status": "loading"`
+  or `"compiling"`, as llama-server does while it loads (docs/server.md).
 
 - **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates ~1 % faster in the precise mode.** One
   launch fewer a MoE layer (`qin` below, now on by default there): on the laptop's 125H, Qwen4 35B-A3B 1.4 % faster

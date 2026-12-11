@@ -498,7 +498,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       }
     }
     const auto tw = std::chrono::steady_clock::now();
-    loadp::busy("warming up the kernels (first start after an update: up to a minute)");
+    // (the kernels compiled counted as they come: 125 took 4.5 minutes on a 125H, Qwen4 with its MTP head, under a line
+    //  that said "up to a minute" and did not move; 2026-12-11)
+    loadp::KernelPhase kernels;
     // (a tokenizer that gives no token for "Hi": no warm-up, the kernels compile on the first request. #102, a tiny
     //  test model whose vocabulary encoded it to nothing, and [0] read past the end)
     const std::vector<int> hi = L->tok->encode("Hi", false);
