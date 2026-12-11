@@ -98,6 +98,11 @@ Each is a plan key, off by default on every kind, decided per kind by the sweep 
   repeated by every row group of a slot, but it is F floats (512 for Qwen4), cheap next to the slot's down rows.
   Bit for bit: the same quantized bytes, checked by `--dump-logits`, and by an ISA check that both kernels compute the
   scales the same way (no contraction differences: `-cl-mad-enable` is on in both programs). One launch less a layer.
+  Built (2026-12-11): also on the staged-window path (Q4_K / Q5_K / Q2_K / Q3_K, which have no vector decoder; the
+  laptop's Qwen4 has Q4_K down rows), each step's block quantized once for the sub-group's rows. The laptop's Qwen4
+  bit for bit in both modes at 512 / 4K. Its register file and rows from ocloc 26.40's spill scan (five devices,
+  every down type): the precise mode at 256, the codebook types IQ1_S / IQ3_XXS / IQ3_S at 2 rows; the fast mode at
+  the plan's own, but six types at more than 2 rows at 256 (`zero/gemm/strategies/expert.h`).
 - **2b, `shd`: launches 6 and 7 as one more tile of moe_down.** The shared expert becomes tile NU: its down rows from
   `L.down_sh`, its input `swiglu(gate_sh, up_sh)` from launch 1's output, quantized in the prologue as 2a does, its
   row written to `msh_` with weight 1 (`moe_combine` keeps applying `sgate`). Only where `down_sh`'s type is one

@@ -2,6 +2,14 @@
 
 ## 2026-12-11 (unreleased)
 
+- **Contributors: one launch fewer a MoE layer when generating, opt-in, and `gpu_sweep -MoeDec` to measure it.**
+  `ARC_MOE_PLAN=qin=1` (`ARC_MOE_DN_QIN=1` still works) lets the MoE down kernel quantize its own input, so the
+  separate `moe_quant` launch goes: 40 fewer launches a token on Qwen4 35B-A3B. It now works in Qwen4 / Flash Next's
+  precise mode and on every expert type (Q4_K / Q5_K down included), with the same output bit for bit. On the laptop
+  the precise mode generates ~1 % faster after 512 and 4K tokens (the MoE kernels 4 % shorter). Every default is
+  unchanged. `bench\gpu_sweep.ps1 -MoeModel <MoE model> -Phases A -MoeDec` (`--moe-dec` in `gpu_sweep.sh`) times it
+  against the defaults in both modes, for discrete cards where a launch costs more.
+
 - **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates up to ~3 % faster after long prompts.**
   The precise mode's attention for one token runs one sub-group a work-group (`fz=1` above) instead of 16: on the
   laptop's 125H, Qwen4 35B-A3B 14.94 -> 15.33 tok/s after a 32K prompt (the attention 28 % shorter), ~2 % after 4K,

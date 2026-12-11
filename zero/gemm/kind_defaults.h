@@ -89,6 +89,12 @@ inline constexpr KindAttn kAttnXe3LPG{true, true, 4, 4, 32, 2, false, 1, false, 
 inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false, 8, true};
 inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 
+// A kind's one-token MoE layer keys (zero/gemm/moe_plan.h, ARC_MOE_PLAN; plan-b60-generation step 2, 2026-12-11)
+struct KindMoe {
+  // (step 2a: moe_down_q quantizes the slots' h itself, both passes, no moe_quant launch; bit for bit)
+  bool qin = false;
+};
+
 struct KindEntry {
   Kind kind;
   bool discrete;  // a card (its own memory): the GEMV rules were measured on cards only
@@ -159,6 +165,9 @@ struct KindEntry {
   // a card measures it (item 7 step 1, 2026-12-08). (Last: the rows above are positional; a field put before hc_w8 took
   // its value, the tile 1 and hc_w8 off, caught by the laptop's first-use check)
   int moe_rg_tm = 16;
+  // the one-token MoE layer's plan keys (zero/gemm/moe_plan.h, plan-b60-generation step 2): off on every kind until the
+  // kind's sweep (bench/gpu_sweep -MoeDec) measures one faster. Last, as moe_rg_tm's note asks
+  KindMoe moe{};
 };
 
 // (one row a kind, in Kind's order)

@@ -423,13 +423,24 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
 // exactly zero (their activations quantize to 0 with scale 0).
 // -DDN_QIN (one token, 2026-12-10): hq is the slot's f32 h (moe_gateup_q's output, rows of K) and each lane quantizes
 // the 32-value block it reads in a step, moe.cl moe_quant's steps (the amax of the 32 values, the same products and
-// roundings), so moe_quant's launch goes: the same int8 values and scales, bit for bit. Not with -DFV (its packed tail)
-// nor -DQ2F (two passes: no model here reaches it with vector-decoder down rows to check it bit for bit)
+// roundings), so moe_quant's launch goes: the same int8 values and scales, bit for bit. Not with -DFV (its packed tail).
+// With -DQ2F (two passes, the plan's qin, plan-b60-generation step 2a, 2026-12-11) the residual's block too, as
+// moe_quant's -DQ2M steps: v - rte(v * inv) * (amax / 127), its own amax, scale and roundings
+// Since 2026-12-11 also on the staged-window path of one token (TM 1, the types without a vector decoder: Q4_K / Q5_K
+// / Q2_K / Q3_K / the codebook types): each step's 32-value block quantized once for the sub-group's rows, the same
+// bytes and scales as moe_quant's. GU_TWO (bit for bit with the plain loop, a TM > 1 form) is not taken with it
 #ifdef DN_QIN
-#if !defined(MOE_T1) || defined(FV) || defined(Q2F)
-#error "DN_QIN: the one-token vector path (MOE_T1) without FV or Q2F only"
+#if TM != 1 || defined(FV)
+#error "DN_QIN: one token (TM 1) without FV only"
 #endif
+#ifdef GU_TWO
+#undef GU_TWO
+#endif
+#ifdef Q2F
+inline void dn_q32(__global const float* p, uint8* a, float* sa, uint8* a2, float* sa2) {
+#else
 inline void dn_q32(__global const float* p, uint8* a, float* sa) {
+#endif
   float v[32];
   const float16 x0 = vload16(0, p), x1 = vload16(1, p);
 #pragma unroll
@@ -443,6 +454,20 @@ inline void dn_q32(__global const float* p, uint8* a, float* sa) {
   for (int i = 0; i < 32; ++i) q[i / 4] |= (uint)(convert_int_rte(v[i] * inv) & 0xFF) << (8 * (i % 4));
   *a = (uint8)(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
   *sa = amax / 127.0f;
+#ifdef Q2F
+  float rmax = 0.0f;
+#pragma unroll
+  for (int i = 0; i < 32; ++i) {
+    v[i] -= (float)convert_int_rte(v[i] * inv) * (amax / 127.0f);
+    rmax = fmax(rmax, fabs(v[i]));
+  }
+  const float rinv = rmax > 0.0f ? 127.0f / rmax : 0.0f;
+  uint r[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+  for (int i = 0; i < 32; ++i) r[i / 4] |= (uint)(convert_int_rte(v[i] * rinv) & 0xFF) << (8 * (i % 4));
+  *a2 = (uint8)(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+  *sa2 = rmax / 127.0f;
+#endif
 }
 #endif
 __attribute__((intel_reqd_sub_group_size(16)))
@@ -519,7 +544,15 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #ifdef DN_QIN
       uint8 a8;
       float sa;
+#ifdef Q2F
+      uint8 r8;
+      float sr;
+      dn_q32(hr + 32 * bc, &a8, &sa, &r8, &sr);
+      r8 = has ? r8 : (uint8)0;
+      sr = has ? sr : 0.0f;
+#else
       dn_q32(hr + 32 * bc, &a8, &sa);
+#endif
       a8 = has ? a8 : (uint8)0;
       sa = has ? sa : 0.0f;
 #else
@@ -653,6 +686,18 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
   for (int sp = 0; sp < nsb; sp += 2) {
     const int b = sp * 8 + lane;
     const bool has = sp + lane / 8 < nsb;
+#ifdef DN_QIN  // (TM 1: the slot's block b quantized once a step, for every row below)
+    uint8 qa8;
+    float qsa;
+    __global const float* qh = (__global const float*)hq + (size_t)r0 * K + 32 * (has ? b : 0);
+#ifdef Q2F
+    uint8 qr8;
+    float qsr;
+    dn_q32(qh, &qa8, &qsa, &qr8, &qsr);
+#else
+    dn_q32(qh, &qa8, &qsa);
+#endif
+#endif
 #pragma unroll
     for (int r = 0; r < GROWS; ++r) {
       const int n = min(n0 + r, N - 1);
@@ -673,13 +718,23 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #pragma unroll
       for (int m = 0; m < TM; ++m) {
         if (m < nr) {
+#ifdef DN_QIN
+          const uint8 a8 = has ? qa8 : (uint8)0;
+          const float sa = has ? qsa : 0.0f;
+#else
           const int row = r0 + m;
           const uint8 a8 = has ? vload8(0, (__global const uint*)(hq + (size_t)row * K + 32 * b)) : (uint8)0;
           const float sa = has ? hsc[(size_t)b * S + row] : 0.0f;
+#endif
           acc[r][m] += sa * moe_term(a8, w, d, dmin, sc0, sc1, mn0, mn1);
 #ifdef Q2F
+#ifdef DN_QIN
+          const uint8 r8 = has ? qr8 : (uint8)0;
+          const float sr = has ? qsr : 0.0f;
+#else
           const uint8 r8 = has ? vload8(0, (__global const uint*)(hq + Q2M + (size_t)row * K + 32 * b)) : (uint8)0;
           const float sr = has ? hsc[Q2MS + (size_t)b * S + row] : 0.0f;
+#endif
           acc2[r][m] += sr * moe_term(r8, w, d, dmin, sc0, sc1, mn0, mn1);
 #endif
         }

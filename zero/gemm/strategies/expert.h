@@ -32,6 +32,37 @@ bool q2f_t1_fits128(uint32_t t, bool down) const {
     default: return false;  // (Xe-LP: one register file; the others not checked)
   }
 }
+// The one-token MoE layer's keys (zero/gemm/moe_plan.h, plan-b60-generation step 2): one plan an engine, from its GPU
+// kind and the switches (a split model's GPUs may be of different kinds); the lines said once a process (ARC_MOE_PLAN
+// with its notes, the alias, the plan with ARC_GEMM_PLAN=1)
+mutable std::once_flag moe_plan_once_;
+mutable gemm::MoePlan moe_plan_;
+const gemm::MoePlan& moe_plan() const {
+  std::call_once(moe_plan_once_, [&] {
+    const gemm::MoeEnv env = gemm::moe_env_read();
+    std::string notes;
+    moe_plan_ = gemm::plan_moe(gemm_kind(), env, &notes);
+    static std::once_flag said;
+    std::call_once(said, [&] {
+      static const bool plan_on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;
+      if (!env.plan.empty())
+        zlog::eprintf("inferzero: ARC_MOE_PLAN=%s%s%s\n", env.plan.c_str(), notes.empty() ? "" : ": ", notes.c_str());
+      if (env.dn_qin >= 0) zlog::eprintf("inferzero: ARC_MOE_DN_QIN is an alias of ARC_MOE_PLAN's key qin=\n");
+      if (plan_on) zlog::eprintf("inferzero: MoE plan: %s\n", gemm::moe_plan_text(moe_plan_).c_str());
+    });
+  });
+  return moe_plan_;
+}
+// A key asked for that a layer's form does not take: one line a reason a process (ARC_GEMM_PLAN's readers and owners'
+// logs see what ran)
+void moe_plan_skip(const std::string& what) const {
+  static std::mutex mu;
+  static std::vector<std::string> said;
+  std::lock_guard<std::mutex> lock(mu);
+  if (std::find(said.begin(), said.end(), what) != said.end()) return;
+  said.push_back(what);
+  zlog::eprintf("inferzero: MoE plan: %s\n", what.c_str());
+}
 // The plan of a MoE layer's experts over a chunk of T rows: today's rules, in today's order, with the lines they said
 gemm::Plan plan_experts(const Layer& L, int T) {
   gemm::Plan p;
@@ -328,20 +359,37 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                              dn_lpg);
   // (ARC_MOE_DN_QIN=1, 2026-12-10, plan-b60-generation step 2: one token's down kernel reads the slot's f32 h and each
   //  lane quantizes the 32-value block it reads, moe_quant's steps, so the moe_quant launch goes: a launch less a MoE
-  //  layer, bit for bit. Only on moe_down_q's one-token vector path (decode_moe.cl MOE_T1: the types with a vector
-  //  decoder, the codebook types included), not with the down through decode + GEMM's mins (q2dn, which needs
-  //  moe_quant's sums), padded expert rows (-DFV's packed tail) or two passes (q2f: no model here reaches it with
-  //  vector-decoder down rows to check bit for bit). Opt-in: see docs/before-after.md for its numbers)
+  //  layer, bit for bit. On moe_down_q's one-token forms (decode_moe.cl: the vector decoders' MOE_T1 path, and since
+  //  2026-12-11 the staged window's, so Q4_K / Q5_K and the other types too), not with the down through decode + GEMM's
+  //  mins (q2dn, which needs moe_quant's sums) or padded expert rows (-DFV's packed tail). Two passes (q2f, precise
+  //  mode) too since 2026-12-11, step 2a: the residual's block quantized in the kernel as well. The plan's qin
+  //  (zero/gemm/moe_plan.h, ARC_MOE_PLAN, the kind's default; ARC_MOE_DN_QIN its alias). Opt-in: see
+  //  docs/before-after.md for its numbers)
   {
-    static const bool qin_env = getenv("ARC_MOE_DN_QIN") && atoi(getenv("ARC_MOE_DN_QIN")) != 0;
-    const int qt = L.ex_type[2];
-    const bool vb = qt == GGML_Q4_0 || qt == GGML_Q8_0 || qt == GGML_IQ4_NL || qt == GGML_IQ4_XS || qt == GGML_Q6_K ||
-                    qt == GGML_MXFP4 || qt == GGML_IQ2_XXS || qt == GGML_IQ2_XS || qt == GGML_IQ2_S ||
-                    qt == GGML_IQ3_XXS || qt == GGML_IQ3_S || qt == GGML_IQ1_S;
-    x.dn_qin = qin_env && tm == 1 && x.dn == gemm::Route::ExpertSmall && !x.q2dn && !x.q2f && vb && hp.n_ff_exp_pad == hp.n_ff_exp;
-    // (Q6_K's form with it spilled 64 bytes a thread at 128 on the laptop's Meteor Lake (--spill-scan, 4 rows): 256,
-    //  the register file changing no result; the fit list above was measured without it)
-    if (x.dn_qin && qt == GGML_Q6_K) x.dn_grf256 = true;
+    const gemm::MoePlan& mp = moe_plan();
+    x.dn_qin = mp.qin && tm == 1 && x.dn == gemm::Route::ExpertSmall && !x.q2dn && hp.n_ff_exp_pad == hp.n_ff_exp;
+    // (asked for but not on this layer's one-token form: said once a reason, so an owner's log shows it)
+    if (mp.qin && tm == 1 && !x.dn_qin)
+      moe_plan_skip("qin 1 (not on " + std::string(x.dn != gemm::Route::ExpertSmall ? "this down route"
+                                                    : x.q2dn                       ? "the down with mins"
+                                                                                   : "padded expert rows") + ")");
+    // (its register file and rows, from ocloc 26.40 on mtl-h / arl-h / dg2-g10 / bmg-g21 / bmg-g31, every down type, TM 1,
+    //  with and without -DXCACHE, 2026-12-11; the register file and the rows change no result, each row's sum its own:
+    //  - the precise mode (two planes) at 256: at 128 106-156 scratch messages on every type; at 256 none at 4 rows
+    //    but the codebook forms IQ1_S (arl-h 6), IQ3_XXS (dg2-g10 2) and IQ3_S (dg2-g10 4), which take 2 rows (none);
+    //  - the fast mode at the plan's own register file, but Q3_K / Q5_K / Q6_K / IQ2_XS / IQ3_S / IQ2_S at more than 2
+    //    rows, 2-9 scratch messages at 128: at 256 (none). Every 2-row form 0 at 128. Q6_K's vector form spilled
+    //    64 bytes a thread at 128 on the laptop too (--spill-scan))
+    if (x.dn_qin) {
+      const uint32_t dt = L.ex_type[2];
+      const auto is = [dt](std::initializer_list<uint32_t> l) { for (uint32_t u : l) if (u == dt) return true; return false; };
+      if (q2f) {
+        x.dn_grf256 = true;
+        if (x.dn_rows > 2 && is({GGML_IQ1_S, GGML_IQ3_XXS, GGML_IQ3_S})) x.dn_rows = 2;
+      } else if (x.dn_rows > 2 && is({GGML_Q3_K, GGML_Q5_K, GGML_Q6_K, GGML_IQ2_XS, GGML_IQ3_S, GGML_IQ2_S})) {
+        x.dn_grf256 = true;
+      }
+    }
   }
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;

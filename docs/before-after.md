@@ -80,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, one token's MoE down quantizes its input itself in both modes and on every down type (`ARC_MOE_PLAN=qin=1`,
+  opt-in; plan-b60-generation step 2a)** (`zero/kernels/decode_moe.cl` moe_down_q `-DDN_QIN`, `zero/gemm/moe_plan.h`,
+  `zero/gemm/strategies/expert.h` plan_experts, `bench/gpu_sweep.ps1` / `.sh` `-MoeDec`):
+  - Before, `ARC_MOE_DN_QIN=1` took only the fast mode's vector-decoder down rows; the laptop's Qwen4 (Q4_K down)
+    never used it. Now the precise mode's two planes and the staged window's types (Q4_K / Q5_K / Q2_K / Q3_K) too.
+  - The laptop, Qwen4 35B-A3B UD-IQ4_XS, `gpu_sweep -MoeModel <it> -Phases A -MoeDec` (`ARC_XCPU=0` for the logits),
+    tg128 after the prompt, A B B A (A: the defaults, qin 0; B: `ARC_MOE_PLAN=qin=1`; MoE ms: moe_route ... moe_combine
+    over 128 tokens, `--prof-gen`; launches a token, `ARC_LAUNCH_STATS=1`):
+
+    | Mode, prompt | A | B | B | A | B vs A | MoE ms | launches |
+    |---|---|---|---|---|---|---|---|
+    | precise, 512 | 17.87 | 18.04 | 18.08 | 17.93 | +0.9 % (drift 0.3 %) | -4.2 % | -40 |
+    | precise, 4,096 | 16.93 | 17.24 | 17.23 | 17.05 | +1.4 % (drift 0.7 %) | -4.3 % | -41 |
+    | fast, 512 | 18.57 | 19.70 | 19.70 | 19.57 | +3.3 % (drift 5.4 %) | -2.5 % | -42 |
+    | fast, 4,096 | 17.25 | 18.91 | 18.93 | 18.84 | +4.8 % (drift 9.2 %) | -2.3 % | -43 |
+
+    The fast mode's first A ran cold; against its second A, B is +0.6 % / +0.4 %, within the noise.
+  - The same output bit for bit: `--dump-logits` after 512 / 4,096 prompt tokens + 16, both modes, qin 1 against qin 0
+    twice (precise EE15E232... / A0357BBF..., fast FF01CE91... / FEB169BA...); the sweep's 4K logits "same" in both.
+  - No spills: ocloc 26.40, every down type on mtl-h / arl-h / dg2-g10 / bmg-g21 / bmg-g31 (TM 1, 2 and 4 rows, with
+    and without the expert cache). The precise mode at 256 registers (128 spilled 106-156 scratch messages), with
+    IQ1_S / IQ3_XXS / IQ3_S at 2 rows (4 rows spilled 2-6 at 256); the fast mode at the plan's own register file but
+    Q3_K / Q5_K / Q6_K / IQ2_XS / IQ3_S / IQ2_S at 4 rows, at 256 (2-9 at 128). No memory added (the f32 h it reads
+    is moe_gateup's own buffer).
+  - Every default unchanged (`KindMoe::qin` false on every kind). The laptop's precise mode beats its drift at 512 and
+    4K: the iGPU default is the Researcher's call.
+
 - **2026-12-11, Xe-LPG (the 125H): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeLPG`):
   - The laptop, Qwen4 35B-A3B UD-IQ4_XS precise, `ARC_XCPU=0`, tg128 after the prompt, A B B A (A: fz 16, B:
