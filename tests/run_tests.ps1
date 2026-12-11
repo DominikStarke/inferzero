@@ -196,7 +196,7 @@ Unit "Every kernel has a route in docs/routes.md (the migration leaves none behi
 Unit "Every switch has a kind and a fate in scripts/switches.tsv (the registry's first step)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_switch_registry.ps1") "is current"
 if (git rev-parse -q --verify origin/main 2>$null) {  # (the lines this branch adds; a copy without git has none)
   Unit "The style of the lines this branch adds (docs/coding-standards.md)" (Get-Command powershell).Source @(
-    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests	est_style.ps1") "test_style: all passed"
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_style.ps1") "test_style: all passed"
 }
 Unit "HTTP parser (malformed requests)" .\bin\test_http.exe @() "test_http: all passed"
 Unit "API compatibility" .\bin\test_api_compat.exe @() "all passed"
