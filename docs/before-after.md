@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, tried and dropped: one token's experts summed inside the MoE down kernel (step 2c of
+  [plan-b60-generation.md](plan-b60-generation.md)).** The last of a token's experts to finish a row group of
+  `moe_down_q` added them up, so the `moe_combine` launch went. Not on main: branch `feat/moe-comb`, 93d75856 and
+  1f5109f4. Anyone who tries it again needs these four points:
+  - **No gain.** The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, precise mode, `gpu_sweep -MoeDec` (A: the defaults, B:
+    with the sum inside; tok/s tg128, the MoE layer's kernel time, launches a token):
+
+    | Plan, prompt | A | B | B | A | B vs A | MoE time | launches |
+    |---|---|---|---|---|---|---|---|
+    | `qin` 1, 512 | 15.28 | 15.25 | 14.93 | 15.07 | -0.6 % (drift 1.4 %) | +7.4 % | -40 |
+    | `qin` 1, 4,096 | 13.69 | 13.42 | 12.48 | 12.70 | -1.9 % (drift 7.2 %) | +8.0 % | -40 |
+    | `qin` 0, 512 | 15.33 | 14.93 | 14.84 | 14.89 | -1.5 % (drift 2.9 %) | +12.0 % | 0 |
+
+    The kernel's extra time takes back what the launches saved. The fast mode, and `qin` 0 at 4,096, were not timed.
+  - **One wrong result, not explained.** A precise run of 512 + 16 tokens gave the logits B8027C85A4C151A5, not
+    EE15E23252AF67B1. Two earlier runs of the same command were right, and so were 10 fresh runs later under CPU load.
+    In one process (512 + 32 tokens), 29 repeats idle and 40 under load equalled their first run. It is not
+    proven that the sum caused it. The fences and the count in the ISA (ocloc 26.40, mtl-h) are in the order intended.
+  - **The counts outlive an error.** A failed SSD read between a split layer's two down launches left the hits' count
+    behind, and every later layer summed too early. 1f5109f4 starts them at zero again; an error forced there gives a
+    clean run's logits with it and wrong ones without.
+  - **Buffers the driver was not told about.** The kernel reaches its inputs by address, not as arguments. Only kernels
+    built with `-DXCACHE` get indirect access (`zero/clrt.h`), so where every expert is in VRAM nothing keeps those
+    buffers resident. Found by reading, not fixed.
+
 - **2026-12-11, Xe-LPG (the 125H): one token's MoE down quantizes its input itself by default (`qin` 0 -> 1, both
   modes)** (`zero/gemm/kind_defaults.h` `kMoeXeLPG`):
   - The laptop, Qwen4 35B-A3B UD-IQ4_XS, `gpu_sweep -MoeDec` (the row below; A: qin 0, B: `ARC_MOE_PLAN=qin=1`; tok/s
@@ -99,6 +124,10 @@ That property is what every speed change is held to:
   - The plan line says the register file: precise `moe_down_q [grf256 ... -DQ2F ... -DDN_QIN]` (256 registers, half the
     threads an EU of 128's, the speed above with it), fast `[... -DDN_QIN]` at 128 (Q4_K spills nothing there). No
     memory added.
+  - Measured again the same day, while the laptop ran slower (A: `qin` 1, B: `ARC_MOE_PLAN=qin=0`; precise, A B B A):
+    512 tokens 15.43 / 14.90 / 14.94 / 14.74, -1.1 % without `qin` (drift 4.5 %); 4,096 tokens 13.58 / 13.53 / 14.00 /
+    14.08, -0.5 % (drift 3.7 %). So the gain is not repeated past the drift. The default stays: bit for bit, 40
+    launches a token fewer and not slower.
   - Not the Arc 140T (Xe-LPG+): off until its owner runs `-MoeDec`. Every other kind unchanged.
 
 - **2026-12-11, one token's MoE down quantizes its input itself in both modes and on every down type (`ARC_MOE_PLAN=qin=1`,
