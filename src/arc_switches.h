@@ -399,6 +399,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_VIT_Q2",
     "ARC_VWGY",
     "ARC_W8SB_UNROLL",
+    "ARC_W8_GRF",
     "ARC_W8_MINS",
     "ARC_W8_PARTIAL_GB",
     "ARC_W8_RESIDENT",

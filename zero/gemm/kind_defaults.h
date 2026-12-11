@@ -228,6 +228,11 @@ struct GpuDefaults {
   // those forms at 256. The 32-byte-register kinds keep the rolled loops
   // (unrolled, mtl-h / dg2-g10 spill 14-16 in requantized Q4_K, rolled 0). 2026-12-08
   bool w8sb_unroll = false, w8sb_q4k256 = false;
+  // the W8 decode (decode_w8_sb / _sl / _vb, prompts only: one token reads the raw rows) at 256 registers for every
+  // type, as the GEMMs after it: Alchemist and the 140T. An A770 (#125, the 27B IQ3_S pp4096): 52.4 -> 15.9 ms; Qwen4
+  // fast 551 -> 475 ms. A 140T (#127): the 27B 160.9 -> 92.0 ms, Qwen4 fast 1,317 -> 941 ms. ARC_W8_GRF=128 / 256:
+  // 128 as before / 256 on any kind. Bit for bit, 2026-12-11
+  bool w8dec_grf256 = false;
 
   // the per-tile expert kernels' (moe_gateup_q / moe_down_q) smaller forms at 256 registers where they spill at 128:
   // the 140T and Alchemist (32-byte registers; their owners' driver 26.40 spills these forms, an A770's logs #125). Not
@@ -315,6 +320,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
+  d.w8dec_grf256 = k == Kind::XeHPG || k == Kind::XeLPGPlus;
 
   d.moe_small256 = k == Kind::XeHPG;
   d.moe_small256_chunks = k == Kind::XeLPGPlus;

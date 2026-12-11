@@ -394,6 +394,7 @@ ARC_VIS_TEXT	tests	no	none	stays hidden: test / log / profile
 ARC_VIT_F32	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_VIT_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_VWGY	the prompt GEMMs	yes	docs	retire
+ARC_W8_GRF	the prompt GEMMs	yes	kind	the default (256) on Alchemist and the 140T since 2026-12-11 (bit for bit; an A770's W8 decode 52.4 -> 15.9 ms in a 27B 4K prompt, a 140T's 160.9 -> 92.0), =128 off; =256 elsewhere to try
 ARC_W8_MINS	the prompt GEMMs	yes	docs	registry row
 ARC_W8_PARTIAL_GB	the prompt GEMMs	yes	sweep,kind	registry row
 ARC_W8_RESIDENT	the prompt GEMMs	yes	kind	registry row

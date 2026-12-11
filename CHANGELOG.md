@@ -1,6 +1,12 @@
 # Changelog
 
 ## 2026-12-11 (unreleased)
+- **Arc A770 / A750 and the Arc 140T: long prompts a little faster, the weight decode with more registers.** The step
+  that unpacks the weights before each prompt product now uses 256 registers a thread on these GPUs, as the products
+  after it do. Their owners' runs of that setting: an A770's 27B 4K prompt 1,828 -> 1,869 tok/s (+2.2 %), that step
+  52 -> 16 ms; a 140T's 161 -> 92 ms (hansong80, tof06). Generation's kernels and the output are unchanged.
+  `ARC_W8_GRF=128` gives the old form, `=256` tries it on other GPUs.
+
 - **Linux: what to do when the server hangs at startup on a card without a monitor (#148).** On an Arc Pro B50 in a
   Proxmox VM, the `xe` driver's search for a monitor blocked the server. The Linux part of
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by

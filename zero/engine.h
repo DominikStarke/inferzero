@@ -1851,14 +1851,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     if (sl) {
-      cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) + (iq3t ? " -DIQ3T" : ""), "decode_w8_sl");
+      cl_kernel k = kernel("decode", w8dec_grf() + "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) +
+                                         (iq3t ? " -DIQ3T" : ""), "decode_w8_sl");
       set_args(k, 0, raw, N, K, tabs_, dq, dh);
       size_t g1 = (size_t)N * nsb, l1 = (size_t)16 * nsb;
       launch_bytes(dec_bytes);
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
-    cl_kernel k = kernel("decode", (vb ? std::string() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
+    cl_kernel k = kernel("decode", (vb ? w8dec_grf() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
                          (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (vb ? std::string() : w8sb_defs()),
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
@@ -1867,8 +1868,14 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     run(nm.c_str(), k, 2, gws, lws);
   }
 
-  // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file: 256
-  // for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the scratch counts)
+  // the W8 decode kernels' register file (gemm::GpuDefaults::w8dec_grf256; ARC_W8_GRF=128 / 256)
+  std::string w8dec_grf() const {
+    static const int e = getenv("ARC_W8_GRF") ? atoi(getenv("ARC_W8_GRF")) : 0;
+    return e == 256 || (e != 128 && gemm_defaults().w8dec_grf256) ? "-cl-intel-256-GRF-per-thread " : "";
+  }
+  // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file:
+  // w8dec_grf's, and 256 for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the
+  // scratch counts)
   static int w8sb_unroll_env() {
     static const int e = getenv("ARC_W8SB_UNROLL") ? (atoi(getenv("ARC_W8SB_UNROLL")) != 0 ? 1 : 0) : -1;
     return e;
@@ -1877,7 +1884,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   std::string w8sb_defs() const { return w8sb_unroll() ? " -DW8_UNROLL" : ""; }
   std::string w8sb_grf(uint32_t type, bool mins) const {
     return w8sb_unroll() && (type == GGML_Q4_K || type == GGML_Q2_K) && !mins && gemm_defaults().w8sb_q4k256
-               ? "-cl-intel-256-GRF-per-thread " : "";
+               ? "-cl-intel-256-GRF-per-thread " : w8dec_grf();
   }
 
   // Gemma's final logit soft-capping happens in the output head's GEMV (heads only ever see <= 8 rows).

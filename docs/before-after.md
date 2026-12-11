@@ -80,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, Alchemist and the Arc 140T: the W8 decode at 256 registers (128 before; `ARC_W8_GRF=128` / `256`)**
+  (`zero/gemm/kind_defaults.h` `w8dec_grf256`, `zero/engine.h` `w8dec_grf`: `decode_w8_sb` / `_sl` / `_vb`). It runs
+  in front of the prompt GEMMs only: one token reads the raw rows, so generation's kernels are the same builds.
+  - **The owners' numbers, from forcing the registers with `ARC_GRF`, not from this build:**
+
+    | GPU | Run | 128 | 256 |
+    |---|---|---|---|
+    | A770 (hansong80, #125) | 27B IQ3_S pp4096, `decode_w8` | 52.4 ms | 15.9 ms |
+    | A770 (hansong80, #125) | the same, A B B A: the decode, `gemm`, `gemm_xw8`, `attn_q8` named at 256 | 1,828.2 tok/s | 1,868.9 tok/s (+2.2 %) |
+    | A770 (lact-lab, #125) | Qwen4 35B-A3B fast pp4096, `decode_w8`, every kernel at 256 | 551 ms | 475 ms |
+    | 140T (tof06, #127) | 27B IQ3_S pp4096, `decode_w8` | 160.9 ms | 92.0 ms |
+    | 140T (tof06, #127) | Qwen4 35B-A3B fast pp4096, `decode_w8` | 1,316.9 ms | 941.3 ms |
+
+    In the four-kernel run the other three were at 256 already. The generation speed there did not change (tg64 22.17 ->
+    22.31 tok/s).
+  - **The A770's +6.0 % is not all here.** hansong80's list of 20 kernels gave 1,831 -> 1,940 tok/s on this prompt, with
+    generation 6.6 % slower. By reading, 14 of the 20 are at the list's register file already, and three run for 1-8 rows
+    only (the one-token GEMVs among them, which cost the generation). The last three are this decode,
+    `conv_state_update` and `gated_norm_quant`; lact-lab's A770 shows no gain from those two in a Qwen4 prompt (0.26 ms
+    both ways; 16.2 and 16.35 ms), so they stay at 128. What makes up the rest of the +6.0 % is not known.
+  - **Spills:** ocloc 26.40, dg2-g10 and arl-h, every form over 18 weight types (plain, `-DXCACHE`, `-DW8_MINS`,
+    `-DIQ3T`, `SL_NSB` 2-16), 440 builds at 128 and 256: 0 scratch messages. The laptop's driver
+    agrees on the forms the 27B, 35B and Qwen4 take at 256 (`--spill-scan`). Some still keep up to 8.7 KB a thread in
+    private memory, as at 128. The owners' drivers have not checked the new builds.
+  - **Bit for bit** on the laptop, main against this branch and against `ARC_W8_GRF=256`, the prompt's last row and 16
+    tokens: Qwen3.5 4B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B in both modes. Other kinds' builds are unchanged.
+
 - **2026-12-11, layer-by-layer prompts: the experts a segment reads stay at the back of the cache's list until it ends**
   (`zero/xcache.h` `SegmentOrder`, `forward_layer_major`). It concerns prompts of several chunks in one call: runz
   without `--feed-step`, and DeepSeek-V4.1 with `ARC_DS_LM`. The server feeds Qwen4 chunk by chunk and is unchanged.
