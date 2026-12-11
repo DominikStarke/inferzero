@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, Xe-LPG (the 125H): one token's MoE down quantizes its input itself by default (`qin` 0 -> 1, both
+  modes)** (`zero/gemm/kind_defaults.h` `kMoeXeLPG`):
+  - The laptop, Qwen4 35B-A3B UD-IQ4_XS, `gpu_sweep -MoeDec` (the row below; A: qin 0, B: `ARC_MOE_PLAN=qin=1`; tok/s
+    tg128, MoE ms over 128 tokens, launches a token):
+
+    | Mode, prompt | A | B | B | A | B vs A | MoE ms | launches |
+    |---|---|---|---|---|---|---|---|
+    | precise, 512 | 17.87 | 18.04 | 18.08 | 17.93 | +0.9 % (drift 0.3 %) | -4.2 % | -40 |
+    | precise, 4,096 | 16.93 | 17.24 | 17.23 | 17.05 | +1.4 % (drift 0.7 %) | -4.3 % | -41 |
+    | fast, 512 | 18.57 | 19.70 | 19.70 | 19.57 | +3.3 % (drift 5.4 %) | -2.5 % | -42 |
+    | fast, 4,096 | 17.25 | 18.91 | 18.93 | 18.84 | +4.8 % (drift 9.2 %) | -2.3 % | -43 |
+
+    The precise mode wins past its drift at both prompts. The fast mode is even, not slower: its first A ran cold,
+    and against the second A, B is +0.6 % / +0.4 %. One setting for both modes.
+  - The same output bit for bit: the new defaults' `--dump-logits` after 512 prompt tokens + 16 equal 2a's (qin 0 and
+    1 alike) in both modes, precise EE15E23252AF67B1, fast FF01CE915F10ACBF (`ARC_XCPU=0`).
+  - The plan line says the register file: precise `moe_down_q [grf256 ... -DQ2F ... -DDN_QIN]` (256 registers, half the
+    threads an EU of 128's, the speed above with it), fast `[... -DDN_QIN]` at 128 (Q4_K spills nothing there). No
+    memory added.
+  - Not the Arc 140T (Xe-LPG+): off until its owner runs `-MoeDec`. Every other kind unchanged.
+
 - **2026-12-11, one token's MoE down quantizes its input itself in both modes and on every down type (`ARC_MOE_PLAN=qin=1`,
   opt-in; plan-b60-generation step 2a)** (`zero/kernels/decode_moe.cl` moe_down_q `-DDN_QIN`, `zero/gemm/moe_plan.h`,
   `zero/gemm/strategies/expert.h` plan_experts, `bench/gpu_sweep.ps1` / `.sh` `-MoeDec`):
