@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-11 (unreleased)
+- **`runz --gpus N --mtp`: the model's own number of drafts a step, not 1.** Without `--mtp-drafts`, a split model
+  drafted one token a step; it now drafts as many as on one GPU (Qwen3.5 4B 3, Qwen3.6 35B-A3B 5 on the laptop).
+  `--mtp-drafts N` and the server: unchanged.
+
 - **Linux: what to do when the server hangs at startup on a card without a monitor (#148).** On an Arc Pro B50 in a
   Proxmox VM, the `xe` driver's search for a monitor blocked the server. The Linux part of
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by

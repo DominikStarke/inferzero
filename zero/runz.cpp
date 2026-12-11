@@ -829,6 +829,7 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     std::vector<int> hist(prompt.begin(), prompt.end());
     int steps = 0, accepted = 0, drafted = 0;
     double draft_ms = 0, done_ms = 0;
+    const int nd = std::max(1, tp.shard(0).opt.mtp_drafts);  // (--mtp-drafts, or the count GPU 0 chose for the model)
     while ((int)gen.size() < n_gen) {
       gen.push_back(tok);
       if (tok == vocab.eos || (int)gen.size() >= n_gen) break;
@@ -837,7 +838,7 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
       std::vector<int> drafts;
       bool copied = false;
       const auto c0 = std::chrono::steady_clock::now();
-      const std::vector<float>& lv = tp.draft_verify(tok, eo.mtp_drafts, &hist, drafts, copied);
+      const std::vector<float>& lv = tp.draft_verify(tok, nd, &hist, drafts, copied);
       draft_ms += ms_since(c0);
       int acc = 0, next = argmax_row(lv, 0);
       if (dl) fwrite(lv.data(), sizeof(float), V, dl);
