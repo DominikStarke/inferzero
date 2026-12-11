@@ -63,7 +63,8 @@ struct KindAttn {
   int fa_gq_linux = 0;
   bool fa_vb = false;
   // (attn_fa's sub-groups a work-group along its rows x splits, 1 / 2 / 4 / 8 / 16: the plan's fz, 2026-12-11. 16 on
-  //  every kind until a card measures less (Xe-LPG 1, below): its sub-groups share nothing, so any value gives the same words)
+  //  every kind until a card measures less (Xe-LPG and Alchemist 1, below): its sub-groups share nothing, so any
+  //  value gives the same words)
   int fa_fz = 16;
   // (attn_fa's decode split combined inside attn_fa by its last split to finish, no attn_combine launch: the plan's
   //  fcomb, 2026-12-11. Off on every kind until a card measures it faster)
@@ -72,9 +73,12 @@ struct KindAttn {
   //  Off on every kind until a card measures it faster)
   bool fa_fgate = false;
 };
-// (no 16-lane XMX: attn_q8 on DP4a; the discrete ones (DG1, Alchemist) with attn_dsplit from 16,384)
-inline constexpr KindAttn kAttnDp4a{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
-// (Xe-LP, an iGPU or DG1: kAttnDp4a with attn_fa at 1 q head a sub-group)
+// (Alchemist, no 16-lane XMX: attn_q8 on DP4a, attn_dsplit from 16,384 (a discrete card), attn_fa at 1 sub-group a
+//  work-group (fz 1) since 2026-12-11: hansong80's A770, #125, A B B A, Qwen4 35B precise tg128 +2.4 % after 512 and
+//  +2.6 % after 4K (attention -30 %); bit for bit)
+inline constexpr KindAttn kAttnXeHPG{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0,
+                                     0, 0, 512, 256, 8, 256, 16384, false, 0, false, 1};
+// (Xe-LP, an iGPU or DG1: Alchemist's values with attn_fa at 1 q head a sub-group and fz 16)
 inline constexpr KindAttn kAttnXeLP{false, false, 1, 1, 32, 2, false, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, 16384, false};
 // (Meteor Lake, the 125H: attn_fa at 1 sub-group a work-group (fz 1) since 2026-12-11, the laptop A B B A: Qwen4 35B
 //  precise tg128 +2.7 % after 32K (attention -28 %), ~+2 % after 4K, ~0 after 512; bit for bit. Not the 140T)
@@ -182,7 +186,7 @@ inline const KindEntry& kind_entry(Kind k) {
       {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, true, 16, false, false, true},
       {Kind::Xe2LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXmx16, true, 16, false, false, true},
       {Kind::Xe3LPG, false, true, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXe3LPG, true, 16, false, false, true},
-      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnDp4a, true, 16, false, false, true},
+      {Kind::XeHPG, true, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeHPG, true, 16, false, false, true},
       {Kind::Xe2HPG, true, true, 1280, 16, 1, 17, 4, 8, 1, 4, 1, true, kAttnXe2HPG, true, 16, true, true, true},
       {Kind::XeHPC, true, true, -1, 16, 1, 17, 4, 8, 4, 8, 4, false, kAttnXeHPC},
   };
