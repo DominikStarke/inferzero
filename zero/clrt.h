@@ -782,7 +782,9 @@ inline void mark_add(int64_t v) {
   ++d.mark_w;
 }
 // the marks, then the rest of the list, within one timeout in all (a Level Zero wait for wait_plain: one limit for the
-// whole, as the sync without marks, so a hang is found as soon)
+// whole, as the sync without marks, so a hang is found as soon. The time inside mark_fn, which may write to a slow
+// client, counts too: the GPU runs on meanwhile, and a wait of 0 for work that is done succeeds, so only a GPU still
+// busy past the limit fails)
 inline ze_result_t marks_and_list(Dev& d, uint64_t timeout) {
   using clock = std::chrono::steady_clock;
   const auto t0 = clock::now();

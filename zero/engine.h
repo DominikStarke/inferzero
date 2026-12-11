@@ -1153,7 +1153,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const int few = q2mm_ ? 32 : 40;
     const int step = !keep_rows && !w8_resident && !stream_ && n <= few && max_chunk >= 64 ? 8 : max_chunk;
     // (progress inside a chunk, from the layers the GPU has finished: zrt::mark_add. A 4,096-token chunk is ~22 s on a
-    //  125H; not for a short one, nor a layer split's stage, whose layers are not the prompt's share done)
+    //  125H; not for a short one, nor a layer split's stage, whose layers are not the prompt's share done. A mark
+    //  submits the list being recorded (ARC_BATCH), so there one every 8 layers; short is under 1,024 tokens on a
+    //  discrete GPU, well under a second, and under 256 on an integrated one, where a dense model's 512 take seconds)
+    const size_t mark_every = zrt::batching(zrt::D()) ? 8 : 1;
+    const int mark_min = zrt::integrated() ? 256 : 1024;
     struct ProgFn {
       zrt::Dev& d;
       ProgFn(zrt::Dev& d_, Engine& e, int n) : d(d_) {
@@ -1174,10 +1178,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         if (has_ple()) ple_embed_tokens(tokens + c0, T);
       }
       media_pos(tokens + c0, T);
-      const bool marks = progress && T >= 256 && pp_first() && pp_last();
+      const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
         run_layer(L, T, Mp);
-        if (marks) zrt::mark_add(c0 + (int64_t)((double)T * (&L - layers_.data() + 1) / layers_.size()));
+        const size_t ln = (size_t)(&L - layers_.data()) + 1;
+        if (marks && (ln % mark_every == 0 || ln == layers_.size()))
+          zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
         if (by_layer && &L != &layers_.back() && cancelled()) cancel_block(pos);
       }
       pos += T;

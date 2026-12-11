@@ -2130,7 +2130,7 @@ static int server_main(int argc, char** argv) {
         std::lock_guard<std::mutex> g(s.mu);
         s.loading.clear();
         s.held = false;
-        if (s.turns > 1) snap();  // (another one waits: the state after this one)
+        snap();  // (the state after this one: for GETs while another waits, or one that comes before the count below)
       }
       lk.unlock();  // (before the count: at 0 nobody has the lock alone)
       std::lock_guard<std::mutex> g(s.mu);

@@ -9,7 +9,7 @@
 - **Server and web UI: a long prompt's progress shows at once and moves steadily.** The count came only after each
   whole piece of the prompt, 4,096 tokens, ~22 s on a Core Ultra 5 125H: "processing prompt…" stood still until then.
   The total and the cached part now show as soon as the prompt starts, and the count moves as the GPU finishes each
-  layer. A model split over several GPUs: at once, then after each piece as before.
+  layer (every 8 layers on Arc A-series cards). A model split over several GPUs: at once, then after each piece as before.
 
 - **Server: a model switch shows what it is doing, and the server answers while it does.** The first load of a model
   after an update compiles its GPU kernels, which can take minutes (4.5 on a Core Ultra 5 125H for Qwen4 with its MTP
