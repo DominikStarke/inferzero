@@ -239,7 +239,7 @@
       }
     }
     {
-      cl_kernel k = kernel("ops", "", "hc_gate_mean_quant");
+      cl_kernel k = kernel("ops", chunk_grf(T), "hc_gate_mean_quant");
       int e = E, hc = HC, mm = Mp, tt = T, a32 = act32;
       set_args(k, 0, hc_xn_, hc_gate_, e, hc, mm, tt, hco_, aq_, asc_, absum_, a32);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

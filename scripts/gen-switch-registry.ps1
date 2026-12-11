@@ -79,7 +79,7 @@ $rules = @(
   @('^(140T|GEMM_XW|X8_W|XMX_|NO_XMX|NO_SG8|ARDEFS|ARSG)', 'the wide-tile XMX GEMM and the GPU kind', 'yes'),
   @('^(X16)', 'the f16 GEMM', 'yes'),
   @('^(H8)', 'H8 (rotated int8 prompt GEMMs)', 'yes'),
-  @('^W8_GRF$', 'the prompt GEMMs', 'yes'),
+  @('^PROMPT_GRF$', 'the prompt GEMMs', 'yes'),
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|WIDE_ROWS|TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$|VCG|VGDEFS|VWGY)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q)', 'the generation GEMVs and the head', 'yes'),
   @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV_V4R)', 'attention', 'yes'),
@@ -190,8 +190,9 @@ $overrides["MTP_AUTO"] = "stays: the server's drafting guard, on by default sinc
 # (fix/rgx-tiles, item 7 step 1: moe_rg's XMX form in tiles of 32 / 64 slots; bit for bit, opt-in until measured)
 $overrides["MOE_RG_TM"] = "opt-in (=32 / =64; 16-lane XMX, bit for bit, 0 scratch messages with ocloc 26.40): the B60 / B70 / B580 / B390 to measure, then the default where it wins"
 $overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)"
-$overrides["W8_GRF"] = ("the default (256) on Alchemist and the 140T since 2026-12-11 (bit for bit; an A770's W8 " +
-  "decode 52.4 -> 15.9 ms in a 27B 4K prompt, a 140T's 160.9 -> 92.0), =128 off; =256 elsewhere to try")
+$overrides["PROMPT_GRF"] = ("the default (256) on Alchemist and the 140T since 2026-12-11 (bit for bit, prompts " +
+  "only; an A770's W8 decode 52.4 -> 15.9 ms in a 27B 4K prompt, a 140T's 160.9 -> 92.0), =128 off; =256 " +
+  "elsewhere to try")
 
 $overrides["MOE_SMALL_GRF"] = "the default (256) on Alchemist since 2026-12-08 and on the 140T's prompt-chunk tiles (its 1-8 token forms at 128 since 2026-12-09: tof06 tg16 +26 %) (bit for bit; removes the per-tile expert forms' spills with driver 26.40), =128 off; =256 elsewhere to try (the laptop's 125H 4 % slower at 128-token chunks)"
 $overrides["MOE_Q2F_GRF"] = "the default (fit: 128 for the types that spill nothing there) on Xe-LPG and the 140T since 2026-12-09 (bit for bit; the laptop's IQ4_XS gate / up -9 %), on Lunar Lake too since 2026-12-09 (a 140V's moe_down -18 %), on Alchemist too since 2026-12-10 (an A770's moe_gateup -11 %, #125), =256 off; =fit elsewhere to try (the 140T to confirm in an A B B A)"

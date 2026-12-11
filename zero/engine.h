@@ -1868,11 +1868,14 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     run(nm.c_str(), k, 2, gws, lws);
   }
 
-  // the W8 decode kernels' register file (gemm::GpuDefaults::w8dec_grf256; ARC_W8_GRF=128 / 256)
-  std::string w8dec_grf() const {
-    static const int e = getenv("ARC_W8_GRF") ? atoi(getenv("ARC_W8_GRF")) : 0;
-    return e == 256 || (e != 128 && gemm_defaults().w8dec_grf256) ? "-cl-intel-256-GRF-per-thread " : "";
+  // prompt kernels at 256 registers (gemm::GpuDefaults::w8dec_grf256, chunk_grf256; ARC_PROMPT_GRF=128 / 256): the W8
+  // decode's option, and that of the kernels both prompt chunks and single tokens run, whose 1-8 rows stay at 128
+  static std::string prompt_grf(bool by_kind) {
+    static const int e = getenv("ARC_PROMPT_GRF") ? atoi(getenv("ARC_PROMPT_GRF")) : 0;
+    return e == 256 || (e != 128 && by_kind) ? "-cl-intel-256-GRF-per-thread " : "";
   }
+  std::string w8dec_grf() const { return prompt_grf(gemm_defaults().w8dec_grf256); }
+  std::string chunk_grf(int T) const { return T > 8 ? prompt_grf(gemm_defaults().chunk_grf256) : std::string(); }
   // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file:
   // w8dec_grf's, and 256 for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the
   // scratch counts)
