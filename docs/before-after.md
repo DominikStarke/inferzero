@@ -98,8 +98,10 @@ That property is what every speed change is held to:
     | 140T (tof06, #127) | 27B IQ3_S pp4096, `decode_w8` | 160.9 ms | 92.0 ms |
     | 140T (tof06, #127) | Qwen4 35B-A3B fast pp4096, `decode_w8` | 1,316.9 ms | 941.3 ms |
 
-  - **The list of 20 also made generation 6.6 % slower, and is not taken whole.** By reading, 14 of its kernels are at
-    the list's register file already. `attn_combine`, `gemv` and `gemv_v` run for 1-8 rows and stay at 128, the prompt's
+  - **The list of 20 also made generation 6.6 % slower, and is not taken whole.** On the release it was
+    measured with, fdf578bf, `--spill-scan` with the defaults and with the list (the laptop, the Alchemist preset forced)
+    shows six kernels that change, in their register file alone; the other 14 have it already. `gemm` also differs there,
+    but only because `ARC_XMX_TRY` builds it at 128. `attn_combine`, `gemv` and `gemv_v` run for 1-8 rows and stay at 128, the prompt's
     last row through the head included. The other three are the decode, `conv_state_update` and `gated_norm_quant`,
     all at 256 here.
   - **Where +3.8 of the +6.0 points come from is not known.** lact-lab's A770 shows no gain from `conv_state_update`
@@ -111,8 +113,8 @@ That property is what every speed change is held to:
     (`--spill-scan`). Some still keep up to 8.7 KB a thread in private memory, as at 128. The owners' drivers have not
     checked the new builds.
   - **Bit for bit, the decode** on the laptop, main against the decode at its default and at 256, the prompt's last row
-    and 16 tokens: Qwen3.5 4B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B in both modes. The other three kernels at
-    256: not run yet.
+    and 16 tokens: Qwen3.5 4B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B in both modes. The same hashes with
+    the other three kernels at 256 too (`ARC_PROMPT_GRF=256`), and 0 bytes spilled by them on the laptop's driver.
 
 - **2026-12-11, layer-by-layer prompts: the experts a segment reads stay at the back of the cache's list until it ends**
   (`zero/xcache.h` `SegmentOrder`, `forward_layer_major`). It concerns prompts of several chunks in one call: runz
