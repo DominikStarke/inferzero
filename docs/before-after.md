@@ -111,6 +111,20 @@ That property is what every speed change is held to:
     from 427 / 283 to 345 / 231 (38 %).
   - **Not measured:** a discrete card, whose missing experts may come from RAM over PCIe, and the real DeepSeek.
 
+- **2026-12-11, `runz --gpus N --mtp` without `--mtp-drafts`: the count the engine chose, not 1** (`zero/runz.cpp`
+  `run_tp`). The split's loop passed the option as given, 0 when unset, which drafting clamps to 1. The server used the
+  engine's count already. The laptop, `ARC_TP_SIM=1 --gpus 2` (correctness only: a simulated split's speed says
+  nothing), greedy, 160 tokens of C++ code; the text is the plain run's in every case:
+
+  | Model | Count | Drafts | Accepted | Tokens a main-model pass | Passes |
+  |---|---|---|---|---|---|
+  | Qwen3.5 4B | unset before, or 1 given | 84 | 89.3 % | 1.89 | 84 |
+  | Qwen3.5 4B | unset now, or 3 given | 137 | 80.3 % | 3.20 | 50 |
+  | Qwen3.6 35B-A3B | unset before, or 1 given | 82 | 93.9 % | 1.94 | 82 |
+  | Qwen3.6 35B-A3B | unset now, or 5 given | 161 | 75.2 % | 4.10 | 39 |
+
+  Not measured: the speed on real cards. Each verification pass also has more rows to sum between the GPUs.
+
 - **2026-12-11, the server: a long prompt's progress as the GPU finishes each layer** (`zero/clrt.h` `mark_add` /
   `marks_and_list`, `zero/engine.h` `forward`, `tools/server_chat.h`): an event after each layer of a prompt piece of
   256 tokens or more (1,024 on a discrete GPU), read by the wait that was there before; no wait added. Where kernels
