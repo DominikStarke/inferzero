@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-11 (unreleased)
+## 2026-12-11: released as 2026.12.11.02
 
 - **Qwen4 35B-A3B from ISTA-DASLab's GSQ-RCO files: ~1 GB less GPU memory, and ~1 GB less read for every generated
   token.** 160 of the model's matrices (its hyper-connection mixers) are 8-bit in the file, but were loaded as 32-bit
