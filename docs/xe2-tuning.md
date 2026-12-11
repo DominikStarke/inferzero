@@ -314,8 +314,8 @@ The steps:
    which must be the same. It runs in the fast mode for Qwen4: the precise mode keeps the separate `gdn_conv`. Then `ARC_GDN_NORM_EPI=1` the same way.
 6. The decode part, on Qwen4 / Flash Next's precise mode (`attn_fa` at one token a step). Its candidates:
    - `fz=1`, `2`, `4`, `8`, `16` but the default: how many sub-groups a work-group holds, over the (head group, split)
-     pairs. The default is 16 (the old fixed size; 1 on Xe-LPG, the 125H, since 2026-12-11), set per GPU kind in `zero/gemm/kind_defaults.h`. The logits must
-     stay the same: each sub-group does the same work in any group.
+     pairs. The default is 16 (the old fixed size; 1 on Xe-LPG, the 125H, and on Alchemist since 2026-12-11), set per
+     GPU kind in `zero/gemm/kind_defaults.h`. The logits must stay the same: each sub-group does the same work in any group.
    - `fcomb` / `fgate` once the build has them: each flipped, then both.
 
    Each candidate's 4K logits, then tg128 after a 512 and a 4K prompt, as defaults, it, it, defaults, with `--prof-gen`

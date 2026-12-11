@@ -2,6 +2,11 @@
 
 ## 2026-12-11 (unreleased)
 
+- **Arc A770 / A750: Qwen4 and Flash Next generate ~2.5 % faster in the precise mode.** The attention for one token
+  runs one sub-group a work-group instead of 16, as on the Core Ultra 100H: on hansong80's A770, Qwen4 35B-A3B 37.7 ->
+  38.6 tok/s after a 512-token prompt and 35.6 -> 36.6 after 4K (measured with `ARC_ATTN_PLAN=fz=1` on the version
+  before). The same output bit for bit. `ARC_ATTN_PLAN=fz=16` gives the old form.
+
 - **Split models: `ARC_TP_SIM=0` is off in the memory plan too.** The switch that runs a split's shards on one GPU (a
   test) counted as on in a few places when set to 0: each GPU's memory was divided by the number of GPUs when the
   automatic context was worked out. Unset or 1: unchanged.
@@ -56,8 +61,8 @@
 - **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates up to ~3 % faster after long prompts.**
   The precise mode's attention for one token runs one sub-group a work-group (`fz=1` above) instead of 16: on the
   laptop's 125H, Qwen4 35B-A3B 14.94 -> 15.33 tok/s after a 32K prompt (the attention 28 % shorter), ~2 % after 4K,
-  no change after 512. The same output bit for bit. `ARC_ATTN_PLAN=fz=16` gives the old form. The Arc 140T and other
-  GPUs: unchanged.
+  no change after 512. The same output bit for bit. `ARC_ATTN_PLAN=fz=16` gives the old form. The Arc 140T:
+  unchanged.
 
 - **Contributors: three opt-in settings for Qwen4 / Flash Next generation's attention, and `gpu_sweep -AttnDec` to
   measure them.** `ARC_ATTN_PLAN=fz=N` (1 / 2 / 4 / 8 / 16) sets how many sub-groups share a work-group,
@@ -3027,7 +3032,7 @@
   defaults of before -> **1,710.3 / 1,710.0** (+7.3 %). That is the 1,700 goal. The Windows pair (hansong80) is still
   to confirm.
 - Bit for bit the same results. If the start check finds the split barrier differing or missing in the driver, the
-  plain barrier is kept. `ARC_GEMM_XW_SPLIT=0` gives the shapes and the barrier of before. The Arc 140T and other
+  plain barrier is kept. `ARC_GEMM_XW_SPLIT=0` gives the shapes and the barrier of before. The Arc 140T:
   iGPUs are unchanged.
 
 ## 2026-11-23: fewer weights in RAM on 12 GB cards that cannot hold the whole model; no false "does not fit"

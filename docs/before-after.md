@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
+  (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
+  - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,
+    `gpu_sweep -AttnDec` on e029e511, tg128 after the prompt, A B B A (A: fz 16, B: `ARC_ATTN_PLAN=fz=1`; tok/s):
+
+    | Prompt | A | B | B | A | B vs A | drift | attention |
+    |---|---|---|---|---|---|---|---|
+    | 512 | 37.67 | 38.63 | 38.50 | 37.65 | +2.4 % | 0.1 % | +2.7 % |
+    | 4,096 | 35.50 | 36.56 | 36.54 | 35.75 | +2.6 % | 0.7 % | -29.7 % |
+
+    After 32K only single runs of 8 tokens: 24.90 -> 25.69 tok/s. The A B B A there stopped at a GPU hang in an fz 1
+    run's prompt, which did not come back on a second try. The same card hung in a Qwen4 prompt on 2026-12-10, before
+    `fz` existed; the cause of both is not known.
+  - The same output bit for bit (his logits after 4K, fz 1 against 16). The kernel's build is the same at every `fz`,
+    only its work-groups change; ocloc 26.40, dg2-g10: 0 scratch messages in the decode's forms.
+  - `fcomb=1` and `fgate=1` stay off there: -0.8 % / -0.5 % after 512, -2.5 % / +0.1 % after 4K, both together
+    -1.6 % / -2.0 %.
+  - The A750 and A580 take it too, not measured. Every other kind unchanged.
+
 - **2026-12-11, Alchemist and the Arc 140T: more of a prompt's kernels at 256 registers (128 before;
   `ARC_PROMPT_GRF=128` / `256`)** (`zero/gemm/kind_defaults.h` `w8dec_grf256` / `chunk_grf256`, `zero/engine.h`
   `prompt_grf`). Both: the W8 decode in front of the prompt GEMMs. Alchemist also: `gated_norm_quant`,
