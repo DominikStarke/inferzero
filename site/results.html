@@ -47,7 +47,7 @@
     <dt>Generation</dt><dd>token generation (tg): how fast the answer is written, in tokens a second; one token is about three quarters of a word.</dd>
     <dt>With drafting</dt><dd>generation with the model's draft head (MTP, DFlash2 or Gemma's drafter), which gives exactly the same text.</dd>
   </dl>
-  <p class="after">The first section holds the newest runs, on December 2026 releases (up to 2026.12.11.02), posted in the <a href="https://github.com/rizagp/inferzero/blob/main/CONTRIBUTING.md">per-card threads</a> (#121-#131). The sections after it are the earlier runs, mostly on November 2026 releases: each row says which release, so read them as that release's speed. Models are Qwen3.8 27B GSQ-RCO IQ3_S unless named; the others are the files the launcher downloads. Setups we have not measured are the most useful thing you can add: <a href="https://github.com/rizagp/inferzero/blob/main/CONTRIBUTING.md">how to measure yours</a>. Qwen3.8 Flash Next's November numbers are its fast mode's (<code>--fast</code>): since 2026-11-22 its default is the precise mode, closer to the full-precision model on code and tables (KL against f32 0.0415 -> 0.0033 on markdown), whose prompts run at about 60 % of the fast mode's speed (the laptop, 3,584 tokens: 74.8 against 127.7 tok/s). Qwen4 35B-A3B (experimental) has the same two modes: the precise one is the default.</p>
+  <p class="after">Pick a setup below. <b>December 2026</b> has the newest runs; the others are older, and each row names its release. The model is Qwen3.8 27B unless another is named. Flash Next and Qwen4 have a precise mode (the default) and a faster one (<code>--fast</code>); Flash Next's November numbers are the fast one's. Your setup isn't here? <a href="https://github.com/rizagp/inferzero/blob/main/CONTRIBUTING.md">Measure it</a>: that helps the most.</p>
   <nav class="jump" aria-label="Setups">
     <a href="#s-latest">December 2026</a><a href="#s-125h">Core Ultra 5 125H</a><a href="#s-140t">Arc 140T</a><a href="#s-140v">Arc 140V</a><a href="#s-b390">Arc B390</a><a href="#s-a770">Arc A770</a><a href="#s-a750">Arc A750</a><a href="#s-a380">Arc A380</a><a href="#s-b580">Arc B580</a><a href="#s-b50">Arc Pro B50</a><a href="#s-b60">Arc Pro B60</a><a href="#s-b65">Arc Pro B65</a><a href="#s-b70">Arc Pro B70</a><a href="#s-max1550">Data Center GPU Max</a><a href="#s-multi-b60">2-4 × Pro B60</a><a href="#s-batch">Several conversations</a><a href="#s-multi-other">Other multi-GPU</a>
   </nav>
@@ -482,5 +482,28 @@
     <div><a href="https://github.com/rizagp/inferzero">GitHub</a> · <a href="https://github.com/rizagp/inferzero/releases">Releases</a> · <a href="https://github.com/rizagp/inferzero/blob/main/USAGE.md">Usage guide</a> · <a href="https://github.com/rizagp/inferzero/blob/main/CHANGELOG.md">Changelog</a> · <a href="help.html#sponsor">Sponsor</a></div>
   </div>
 </footer>
+<script>
+// One setup at a time: the tab clicked, or the one in the address (results.html#s-b60); December's by default
+(function () {
+  var secs = [].slice.call(document.querySelectorAll('section[id^="s-"]'));
+  var tabs = [].slice.call(document.querySelectorAll('.jump a'));
+  function show(id) {
+    if (!document.getElementById(id) || id.indexOf('s-') !== 0) id = 's-latest';
+    secs.forEach(function (s) { s.classList.toggle('on', s.id === id); });
+    tabs.forEach(function (a) { a.setAttribute('aria-current', a.getAttribute('href') === '#' + id ? 'true' : 'false'); });
+  }
+  document.documentElement.classList.add('tabs');
+  tabs.forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      var id = a.getAttribute('href').slice(1);
+      history.replaceState(null, '', '#' + id);
+      show(id);
+    });
+  });
+  window.addEventListener('hashchange', function () { show(location.hash.slice(1)); });
+  show(location.hash.slice(1));
+})();
+</script>
 </body>
 </html>
