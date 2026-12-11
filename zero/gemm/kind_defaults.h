@@ -323,7 +323,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  precise, generation +1.6 %. Precise: ARC_MOE_GR_GU=4 + ARC_MOE_RL_DN=4; fast: ARC_MOE_RL_GU=4 + ARC_MOE_RL_DN=4,
   //  not GR_GU=4, whose one-pass form spilled at 128 registers there. One token only (GR_GU's switch also sets the
   //  prompt tiles' rows; this default does not). Bit for bit on the laptop (docs/before-after.md 2026-12-10). The kind
-  //  holds the B580 / B570 / Pro B50 / B65 / B70 too: unmeasured there, their owners asked to confirm)
+  //  holds the B580 / B570 / Pro B50 / B65 / B70 too: unmeasured there, their owners asked to confirm. The fast gate /
+  //  up R 4 only for the codebook types since 2026-12-12 (a B70's Q4_K / Q5_K experts slower with it, #122): see
+  //  plan_experts, zero/gemm/strategies/expert.h)
   if (k == Kind::Xe2HPG) d.moe_hc_rl_dn = 4, d.moe_hc_gr_gu_2p = 4, d.moe_hc_rl_gu_1p = 4;
 
   d.w8sb_unroll = e.lanes16;
