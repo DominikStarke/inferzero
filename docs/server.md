@@ -138,7 +138,14 @@
     [docs/whisper-native.md](whisper-native.md#server-api).
 - Model switching: a request whose `model` is another model of `--list-models` (its id, `org/repo` name or file)
   makes the server unload the current model and load that one (context auto, same options); `--no-swap` keeps the
-  loaded model.
+  loaded model. While the new model loads (minutes the first time after an update, when its GPU kernels compile),
+  requests that need a model wait, and the state answers at once: `GET /health` 503 with llama-server's `error`
+  (`"Loading model"`, `unavailable_error`) and the state: `status` (`"loading"`; `"compiling"` while GPU kernels
+  really compile, with `kernels_compiled` so far and the error's message `"Compiling kernels"`), the `model`, the
+  `step`, its `percent` (-1 where a step has no measure) and `elapsed_s`. `GET /v1/models`, `/props` and
+  `/v1/server/memory` answer 200 with the same state as `loading`; the list's entry being loaded has `"loading": true`
+  and none is `loaded`. The web UI's page answers too, other GETs get the same 503. Until the running requests end, the
+  old model's state stands.
 - Thinking control: `chat_template_kwargs.enable_thinking`, `enable_thinking`, or `reasoning_effort`
   (`none`/`low`/`medium`/`high`); a reasoning budget (`thinking_token_budget`, `thinking_budget_tokens` or
   `reasoning_budget`, default `--think-budget`) closes the `<think>` block after that many tokens.
@@ -242,7 +249,9 @@
   valid for the tool's JSON schema are allowed (required arguments such as `path` cannot be left out, only known
   keys); the content stays the model's choice. `ARC_TOOL_CONSTRAINT=0` turns it off; `ARC_LOG_TOOLCALLS=file.jsonl`
   logs the raw text of every tool call.
-- During a long prompt, streaming responses carry `: prefill N/M` progress comments (also shown in the web UI).
+- During a prompt, streaming responses carry `: prefill N/M` progress comments (also shown in the web UI): one at once,
+  with the part taken from the cache as N, then as the GPU finishes layers, at most ~7 a second (a split model: after
+  each piece of the prompt).
 - Qwen3.8 Flash Next (inferzero only): pass the first part (`...-IQ3_S-00001-of-00002.gguf`) with `-m`; part 2
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. The precise mode is
   the default since 2026-11-22 (KL under 0.015); `--fast` (or `ARC_FN_PRECISE=0`) is the opt-in fast mode, prompts
@@ -315,5 +324,6 @@ DeepSeek-V4.1), and each reads 1/N of the weights per token:
 - `--slots` gives batched decoding over the split.
 
 Not yet on a split model: DFlash2 (MTP drafting works on the tensor split since 2026-12-10), images, and the prompt and session caches on disk. A model that cannot be
-split loads on one GPU. A GPU that hangs makes `/health` answer 503 until a restart. Details and failsafes:
+split loads on one GPU. A GPU that hangs makes `/health` answer 503 with `"status": "error"` until a restart, also
+while a model loads (its 503 says `"loading"` or `"compiling"`). Details and failsafes:
 [docs/multi-gpu.md](multi-gpu.md). `ARC_TP_SIM=1` runs the split on one GPU (a correctness test).

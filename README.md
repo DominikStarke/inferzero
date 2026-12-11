@@ -209,7 +209,8 @@ engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never t
   - A slow link sets the pace: with one card in an x4 slot at 2.4 GB/s (issue #19, the 27B UD-Q5_K_XL) the prompt over
     2 cards is half of one card's (620 against 1,223 tok/s). A layer split for such links is planned, not built.
   - Batched slots work over a split model.
-  - A GPU that hangs makes the request fail and `/health` answer 503; the server itself stays up.
+  - A GPU that hangs makes the request fail and `/health` answer 503 with `"status": "error"` (a model that loads
+    answers 503 too, with `"loading"` or `"compiling"`); the server itself stays up.
   - A model that cannot be split loads on one GPU.
 
 Not built yet: DFlash2 drafting on a split model (off there). MTP drafting works on the tensor split since 2026-12-10.

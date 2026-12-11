@@ -9,6 +9,7 @@
 #include "../src/gpu_order.h"
 #include "ze_min.h"
 #include "io_beat.h"  // (g_kernel_builds: a program build counted as a split model's sign of life, ClRt::build)
+#include "../src/load_progress.h"  // (kernel_compiled: the warm-up's count)
 #include "gemm/kind.h"  // (gemm::kind_of: ARC_GRF=256 ignored on Xe-LP, zrt::grf_xe_lp)
 #ifdef _WIN32
 #include <dxgi1_4.h>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <source_location>
 #include <stdexcept>
 #include <fstream>
@@ -188,6 +190,13 @@ struct Dev {
   ze_command_list_handle_t cl_tp = nullptr;  // (see tp_copy_list)
   ze_event_handle_t tp_ev[32] = {};          // (see tp_event)
   std::vector<ze_event_handle_t> ev_free;  // (see ev_get)
+  // (a long prompt's progress: an event after each layer, passed in order by the sync() that waits anyway: mark_add)
+  std::vector<ze_event_handle_t> mark_ev;
+  std::vector<int64_t> mark_v;
+  uint64_t mark_w = 0, mark_r = 0;       // (marks queued; marks passed)
+  uint64_t mark_from = 0;                // (the first mark that is mark_fn's, see marks_for)
+  std::function<void(int64_t)> mark_fn;  // (called with a mark's value once the GPU has passed it: inside sync(), so it
+                                         //  must not throw nor use the engine; may be empty)
   double ev_ns_per_tick = 0;
   uint64_t ev_mask = ~0ull;
   std::vector<Mapping>* maps = nullptr;  // (see clEnqueueMapBuffer)
@@ -746,6 +755,58 @@ inline void wait_plain(const Dev& d, W w, const char* what) {
     while (ns > m && !wait_max_ns.compare_exchange_weak(m, ns)) {}
   }
 }
+// How far the GPU is in the work queued, for a long prompt's progress (Engine::forward): an event is signalled on the
+// immediate list where mark_add(v) stands, and the next sync() first waits for each of them in order, calling
+// Dev::mark_fn(v), then for the rest as before. No wait is added (that sync() waited for all of it), nothing polls.
+// Not on a split model's thread (its waits have their own limit and abort, sync() below)
+inline void mark_add(int64_t v) {
+  if (tp_guarded) return;
+  Dev& d = D();
+  const uint32_t kMarks = 256;
+  if (d.mark_ev.empty()) {
+    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, kMarks};
+    ze_event_pool_handle_t pool = nullptr;
+    ZE_CHECK(zeEventPoolCreate(ctx_of(d), &pd, 1, &d.dev, &pool));
+    std::vector<ze_event_handle_t> ev(kMarks);
+    for (uint32_t i = 0; i < kMarks; ++i) {
+      ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, i, 0, 0};
+      ZE_CHECK(zeEventCreate(pool, &ed, &ev[i]));
+    }
+    d.mark_v.assign(kMarks, 0);
+    d.mark_ev = std::move(ev);
+  }
+  if (d.mark_w - d.mark_r >= kMarks) return;  // (the GPU is that far behind: this one left out)
+  const size_t i = (size_t)(d.mark_w % kMarks);
+  d.mark_v[i] = v;
+  ZE_CHECK(zeCommandListAppendBarrier(imm_k(d), d.mark_ev[i], 0, nullptr));
+  ++d.mark_w;
+}
+// the marks, then the rest of the list, within one timeout in all (a Level Zero wait for wait_plain: one limit for the
+// whole, as the sync without marks, so a hang is found as soon. The time inside mark_fn, which may write to a slow
+// client, counts too: the GPU runs on meanwhile, and a wait of 0 for work that is done succeeds, so only a GPU still
+// busy past the limit fails)
+inline ze_result_t marks_and_list(Dev& d, uint64_t timeout) {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  auto left = [&]() -> uint64_t {
+    if (timeout == UINT64_MAX) return UINT64_MAX;
+    const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+    return ns < timeout ? timeout - ns : 0;
+  };
+  while (d.mark_r != d.mark_w) {
+    const size_t i = (size_t)(d.mark_r % d.mark_ev.size());
+    if (const ze_result_t r = zeEventHostSynchronize(d.mark_ev[i], left()); r != ZE_RESULT_SUCCESS) return r;
+    if (const ze_result_t r = zeEventHostReset(d.mark_ev[i]); r != ZE_RESULT_SUCCESS) return r;
+    const bool mine = d.mark_r++ >= d.mark_from;  // (not a mark of a pass that an exception ended)
+    if (mine && d.mark_fn) d.mark_fn(d.mark_v[i]);
+  }
+  return zeCommandListHostSynchronize(d.cl, left());
+}
+// from here on the marks queued are fn's (null: nobody's); those before it, not passed yet, report to nobody
+inline void marks_for(Dev& d, std::function<void(int64_t)> fn) {
+  d.mark_from = d.mark_w;
+  d.mark_fn = std::move(fn);
+}
 inline void sync() {
   Dev& d = D();
   if (launch_stats_on()) ++sync_n;
@@ -757,7 +818,7 @@ inline void sync() {
   const WaitNote wn;
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
-    wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "the work it was given");
+    wait_plain(d, [&d](uint64_t t) { return marks_and_list(d, t); }, "the work it was given");  // (a prompt's progress)
     d.sync_gen.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -2598,6 +2659,7 @@ struct ClRt {
       uint8_t* bp = bin.data();
       zrt::rcl::getProgramInfo(prog, 0x1166, sizeof(bp), &bp, nullptr);
       zrt::rcl::releaseProgram(prog);
+      loadp::kernel_compiled();  // (the server's warm-up counts them in its progress line, src/load_progress.h)
       if (!path.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(cache_dir, ec);

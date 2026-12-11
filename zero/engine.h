@@ -1152,6 +1152,19 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // ~40: 1.25 -> 1.4)
     const int few = q2mm_ ? 32 : 40;
     const int step = !keep_rows && !w8_resident && !stream_ && n <= few && max_chunk >= 64 ? 8 : max_chunk;
+    // (progress inside a chunk, from the layers the GPU has finished: zrt::mark_add. A 4,096-token chunk is ~22 s on a
+    //  125H; not for a short one, nor a layer split's stage, whose layers are not the prompt's share done. A mark
+    //  submits the list being recorded (ARC_BATCH), so there one every 8 layers; short is under 1,024 tokens on a
+    //  discrete GPU, well under a second, and under 256 on an integrated one, where a dense model's 512 take seconds)
+    const size_t mark_every = zrt::batching(zrt::D()) ? 8 : 1;
+    const int mark_min = zrt::integrated() ? 256 : 1024;
+    struct ProgFn {
+      zrt::Dev& d;
+      ProgFn(zrt::Dev& d_, Engine& e, int n) : d(d_) {
+        if (e.progress) zrt::marks_for(d, [&e, n](int64_t v) { if (e.progress) e.progress((int)v, n); });
+      }
+      ~ProgFn() { zrt::marks_for(d, nullptr); }  // (marks left by an exception: the next sync passes them, unreported)
+    } prog_fn{zrt::D(), *this, n};
     for (int c0 = 0; c0 < n; c0 += step) {
       if (c0 > 0 && cancelled()) throw Cancelled();  // between chunks the state is complete
       const int T = std::min(step, n - c0);
@@ -1165,8 +1178,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         if (has_ple()) ple_embed_tokens(tokens + c0, T);
       }
       media_pos(tokens + c0, T);
+      const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
         run_layer(L, T, Mp);
+        const size_t ln = (size_t)(&L - layers_.data()) + 1;
+        if (marks && (ln % mark_every == 0 || ln == layers_.size()))
+          zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
         if (by_layer && &L != &layers_.back() && cancelled()) cancel_block(pos);
       }
       pos += T;
@@ -1391,7 +1408,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     return host_rows(logits_host_);
   }
 
-  // Optional progress callback for long prompts: (tokens-equivalent done, total).
+  // Optional progress callback for long prompts: (tokens-equivalent done, total); a layer at a time, in forward()'s
+  // chunks once the GPU has finished it. Called on forward()'s thread, inside its waits: no engine call from it.
   std::function<void(int, int)> progress;
   // Optional cancellation of prompt processing (the server: its client went away), polled between chunks and, with
   // just-in-time weights (where a block of the prompt takes seconds to minutes), after every layer. forward() then

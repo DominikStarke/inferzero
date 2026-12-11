@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, the server: a long prompt's progress as the GPU finishes each layer** (`zero/clrt.h` `mark_add` /
+  `marks_and_list`, `zero/engine.h` `forward`, `tools/server_chat.h`): an event after each layer of a prompt piece of
+  256 tokens or more (1,024 on a discrete GPU), read by the wait that was there before; no wait added. Where kernels
+  are recorded in lists (`ARC_BATCH`, Alchemist's default), a mark submits the list, so there one every 8 layers.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, precise mode, a 9,871-token prompt streamed to `serverz`, A (main)
+    B B A:
+
+    | | A | B | B | A |
+    |---|---|---|---|---|
+    | first count | 650 ms | 63 ms | 50 ms | 613 ms |
+    | longest time without a new count | 20.3 s | 1.0 s | 1.2 s | 20.6 s |
+    | prompt, tok/s | 208.9 | 201.1 | 208.8 | 204.4 |
+
+    The prompt's speed: -0.8 %, within the spread of either side (A 2.2 %, B 3.8 %). The same text.
+  - The same logits bit for bit with the marks on and off (`ARC_PP_MARKS=1`, `--dump-logits`, + 16 tokens): precise
+    A0357BBF05FA0C37 (4,096) and CFC2ADEE5C08829B (8,192), fast FEB169BA9FB84B6B and C67BAC3ACCEA5EEE; 40 counts each,
+    in order. No memory added on the GPU but the events.
+  - With `ARC_BATCH=64` (the laptop, Qwen4 precise, 4,096 tokens, marks off / on / on / off): 253.5 / 249.9 / 255.6 /
+    258.6 tok/s, -1.3 % with the marks (drift 2.0 % / 2.3 %); 5 counts, the same logits. Not measured on a discrete
+    card, where a launch costs more.
+  - Not on a model split over several GPUs: there one count a piece, as before, after one at the start.
+
 - **2026-12-11, tried and dropped: one token's experts summed inside the MoE down kernel (step 2c of
   [plan-b60-generation.md](plan-b60-generation.md)).** The last of a token's experts to finish a row group of
   `moe_down_q` added them up, so the `moe_combine` launch went. Not on main: branch `feat/moe-comb`, 93d75856 and

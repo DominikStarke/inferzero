@@ -2277,7 +2277,10 @@ function Show-LoadBar {
       $msg.Text = "Loading: $($Matches[2])  ($pct %, $secs s)"
     } else {
       $loadBar.Style = "Marquee"
-      $msg.Text = "Loading: $($Matches[2])  ($secs s)"
+      $step = $Matches[2]
+      # (kernels really being compiled: a phase of its own, "Compiling kernels: N so far", not "Loading")
+      $phase = $(if ($step -like "compiling kernels*") { "C" + $step.Substring(1) } else { "Loading: $step" })
+      $msg.Text = "$phase  ($secs s)"
     }
   } else {
     $loadBar.Style = "Marquee"

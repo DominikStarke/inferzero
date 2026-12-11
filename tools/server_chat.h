@@ -419,14 +419,25 @@
     // the blocks it completed, so a request that continues the prompt goes on from there.
     bool gone = false;
     auto client_gone = [&] { return gone || (gone = rs.client_gone()); };
+    size_t reported = 0;  // (the count only grows, up to the prompt's size)
     auto report = [&](size_t d) {
+      d = reported = std::min(std::max(d, reported), P.size());
       if (stream && !gone && !rs.sse_comment("prefill " + std::to_string(d) + "/" + std::to_string(P.size()))) gone = true;
+    };
+    // (from inside a piece, a layer at a time: at most ~7 a second)
+    auto report_t = std::chrono::steady_clock::now();
+    auto report_in = [&](size_t d) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - report_t < std::chrono::milliseconds(150)) return;
+      report_t = now;
+      report(d);
     };
     struct Unhook {  // the engine's callbacks refer to this request
       Engine& e;
       ~Unhook() { e.cancel = nullptr; e.progress = nullptr; }
     } unhook{eng_};
     eng_.cancel = client_gone;
+    report(done);  // (the total and the cached part at once: the first piece takes ~22 s on a 125H)
     // --slots: before each piece of the prompt, a waiting request in another slot may take a step (then the engine is
     // bound to this slot and its callbacks set again)
     auto prompt_turn = [&] {
@@ -443,7 +454,7 @@
           while (done < upto) {
             prompt_turn();
             const size_t base = done, to = std::min(upto, done + piece);
-            eng_.progress = [&](int d, int) { report(base + d); };
+            eng_.progress = [&](int d, int) { report_in(base + d); };
             logits = eng_.forward(P.data() + done, (int)(to - done));
             eng_.progress = nullptr;
             cached_.insert(cached_.end(), P.begin() + done, P.begin() + to);
@@ -456,7 +467,10 @@
           if (client_gone()) return false;
           prompt_turn();
           const size_t n = std::min<size_t>(upto - done, eng_.max_chunk);
+          const size_t base = done;
+          eng_.progress = [&](int d, int) { report_in(base + d); };
           logits = eng_.forward(P.data() + done, (int)n);
+          eng_.progress = nullptr;
           cached_.insert(cached_.end(), P.begin() + done, P.begin() + done + n);
           done += n;
           report(done);

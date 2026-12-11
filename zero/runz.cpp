@@ -1426,6 +1426,18 @@ static int run_main(int argc, char** argv) {
     }
   }
 
+  // ARC_PP_MARKS=1 (a test): the prompt's progress as serverz takes it (Engine::progress, a mark after each layer,
+  // zrt::mark_add), counted, so --dump-logits compares the logits and --bench-pp the speed with the marks and without
+  if (getenv("ARC_PP_MARKS") && atoi(getenv("ARC_PP_MARKS")) != 0)
+    eng.progress = [calls = 0, last = 0, back = 0](int d, int total) mutable {
+      back += d < last || d > total;
+      ++calls;
+      last = d;
+      if (d < total) return;
+      zlog::eprintf("ARC_PP_MARKS: %d counts, the last %d of %d, %d out of order\n", calls, d, total, back);
+      calls = last = back = 0;
+    };
+
   // --spill-scan (docs/spills.md): the kernel forms this model takes on this GPU, each with the driver's spill bytes.
   // The load's are recorded already (its start and self-checks included); then short passes of each row class the
   // engine tells apart: 1 (generation), 2, 4, 8 (the 2-8-row GEMVs and expert forms), 9, 16 (the smallest GEMM and
