@@ -80,6 +80,29 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, a Q8_0 file's HC mixers load as the file's own blocks** (`zero/engine_load.h` `hc_q8_rows`,
+  `src/quants.h` `copy_rows_q8_0`):
+  - Before: `hc_mixer_weight` dequantized a mixer, requantized it with each block's scale at largest / 127, and kept
+    the result only where every value came back. ISTA-DASLab's Qwen4-35B-A3B GSQ-RCO IQ3_S has its 160 main mixers in
+    Q8_0 (the file's header), and its owners' logs say "0 as Q8_0 ... 160 as f32", in both modes: the scales it was
+    quantized with are not those. The exact rows were one copy away.
+  - After: the file's blocks are copied (the padding zeros), still compared with the f32 values one by one.
+
+    | That file, calculated from the shapes | f32 | Q8_0 |
+    |---|---|---|
+    | the 160 mixers, GPU memory and read once a token | 1.38 GB | 0.37 GB |
+
+  - What they cost there (Andr010's B60, 2026-12-09, `ARC_FN_PRECISE=0`): `hc_gemm_f32` 1,032 of 2,412 ms of a 4K
+    prompt (1,650 tok/s), `hc_up1` + `hc_down1` 5.0 of 14.5 ms a generated token (65.8 tok/s). **The speed with this
+    change is not measured yet** (asked on #121).
+  - The prompt on that file now takes `ARC_HC_W8` on the GPU kinds that have it by default (it needs Q8 rows), so its
+    logits change there. On the UD-IQ4_XS file that form is KL 0.0038 / 0.0017 against 0.0023 / 0.0012 with f32
+    mixers (prose / code, 2026-12-08). Not measured on the GSQ-RCO file.
+  - The laptop, Qwen4 UD-IQ4_XS (82 mixers Q8_0, 80 Q6_K), before and after the same logits: precise 9AA50FBB9DF72536,
+    fast 73B43D2E7F77DB23, fast with `ARC_FN_HCBF16=0` 5C78FBE1E7DE5E20. `tests/test_quant_rows.cpp` copies blocks
+    with such scales bit for bit, and checks that requantizing them does not.
+  - The server's automatic context is worked out again once for these models (its key: `hcb8f`).
+
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
   - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,
