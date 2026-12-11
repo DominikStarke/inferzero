@@ -96,8 +96,8 @@ That property is what every speed change is held to:
     The kernel's extra time takes back what the launches saved. The fast mode, and `qin` 0 at 4,096, were not timed.
   - **One wrong result, not explained.** A precise run of 512 + 16 tokens gave the logits B8027C85A4C151A5, not
     EE15E23252AF67B1. Two earlier runs of the same command were right, and so were 10 fresh runs later under CPU load.
-    In one process (512 + 32 tokens), 29 repeats idle and 40 under load equalled their first run. It is not proven that the sum caused it. The fences
-    and the count in the ISA (ocloc 26.40, mtl-h) are in the order intended.
+    In one process (512 + 32 tokens), 29 repeats idle and 40 under load equalled their first run. It is not
+    proven that the sum caused it. The fences and the count in the ISA (ocloc 26.40, mtl-h) are in the order intended.
   - **The counts outlive an error.** A failed SSD read between a split layer's two down launches left the hits' count
     behind, and every later layer summed too early. 1f5109f4 starts them at zero again; an error forced there gives a
     clean run's logits with it and wrong ones without.
