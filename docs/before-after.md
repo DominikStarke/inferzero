@@ -80,6 +80,37 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, layer-by-layer prompts: the experts a segment reads stay at the back of the cache's list until it ends**
+  (`zero/xcache.h` `SegmentOrder`, `forward_layer_major`). It concerns prompts of several chunks in one call: runz
+  without `--feed-step`, and DeepSeek-V4.1 with `ARC_DS_LM`. The server feeds Qwen4 chunk by chunk and is unchanged.
+  - **The cause, found by reading and a simulation.** An expert a prompt reads goes to the back of the list, as its
+    next use is a whole sweep away. Chunk by chunk that holds. Layer by layer, the segment's second chunk used it
+    again at once and took it to the front, where it pushed out experts the next layers needed. The counters below
+    agree.
+  - **Measured.** The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, 16,384 tokens in 8,192-token segments, a fresh process
+    per run, a warm run first, then A O N N O A (A: chunks, `--feed-step`; O: layer by layer before; N: after).
+    Means, the drift between a form's two runs in brackets; experts = read ahead + read on demand:
+
+    | Mode, cache, chunk | A tok/s | O tok/s | N tok/s | A experts | O experts | N experts |
+    |---|---|---|---|---|---|---|
+    | precise, auto (81 % of the experts), 4,096 | 180.4 (1.7 %) | 180.8 (1.8 %) | 183.5 (1.5 %) | 9,263 | 18,173 | 4,889 |
+    | precise, auto, 2,048 | 174.2 (1.1 %) | - | 174.9 (1.6 %) | 13,142 | - | 3,291 |
+    | precise, 4 GB (26 %), 4,096 | 192.3 (1.8 %) | 195.0 (0.4 %) | 197.3 (0.4 %) | 33,059 | 20,315 | 16,542 |
+    | precise, 4 GB, 2,048 | 176.4 (1.1 %) | 183.9 (2.1 %) | 183.8 (2.2 %) | 66,065 | 20,322 | 16,549 |
+    | fast, auto, 4,096 | 369.6 (8.0 %) | - | 343.7 (3.0 %) | 7,165 | - | 3,585 |
+
+  - **The gain is in the reads.** At auto and 4,096 the prompt's SSD reads fell from ~31 to ~8.4 GB (A: ~15.9;
+    without the cache's 14.5 GB fill at the load), and N is 1.5 % faster than O, within the drift. At 4 GB and 2,048, N
+    is 4.2 % faster than A, but so was O: that gain is the layer-by-layer order's own, not this change's.
+  - **The fast mode is open.** The laptop slowed down during that round (A 385.0, then 354.2), so its -7 % proves
+    nothing either way; the repeat was stopped after one timed run.
+  - **The logits are equal:** Qwen4 in both modes, A = O = N (6F78CEAD489D628E precise, EFAB82999ADD1D7D fast). A
+    small DeepSeek-V4.1 with random weights (`make_tiny_deepseek41`), 1,536 tokens in chunks of 256: `ARC_DS_LM` at 1,
+    2 and 3 chunks a segment, before and after, with caches of 100 %, 64 % and 38 % of the experts, on one GPU and as
+    `ARC_TP_SIM=1 --gpus 2`. There the experts read ahead fell at 2 / 3 chunks from 398 / 254 to 206 / 138 (64 %) and
+    from 427 / 283 to 345 / 231 (38 %).
+  - **Not measured:** a discrete card, whose missing experts may come from RAM over PCIe, and the real DeepSeek.
+
 - **2026-12-11, the server: a long prompt's progress as the GPU finishes each layer** (`zero/clrt.h` `mark_add` /
   `marks_and_list`, `zero/engine.h` `forward`, `tools/server_chat.h`): an event after each layer of a prompt piece of
   256 tokens or more (1,024 on a discrete GPU), read by the wait that was there before; no wait added. Where kernels

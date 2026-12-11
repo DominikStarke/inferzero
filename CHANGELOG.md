@@ -6,6 +6,12 @@
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by
   sheetsg77).
 
+- **MoE models, long prompts run layer by layer: far fewer experts read from the SSD.** When a prompt went through the
+  layers once per 8,192 tokens instead of once per chunk, the expert cache threw out experts the next layers still
+  needed. On the laptop, Qwen4 35B-A3B now reads 4,889 experts instead of 18,173 for a 16K prompt, with the same output
+  bit for bit; the speed is about the same there. This is for `runz` prompts fed in one call and for DeepSeek-V4.1 with
+  `ARC_DS_LM=1`. The server feeds Qwen4 chunk by chunk as before.
+
 - **Server and web UI: a long prompt's progress shows at once and moves steadily.** The count came only after each
   whole piece of the prompt, 4,096 tokens, ~22 s on a Core Ultra 5 125H: "processing prompt…" stood still until then.
   The total and the cached part now show as soon as the prompt starts, and the count moves as the GPU finishes each
