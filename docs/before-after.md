@@ -101,8 +101,8 @@ That property is what every speed change is held to:
   - KL on the GSQ-RCO file, the laptop (Core Ultra 5 125H), 2026-12-12: its part 1 (SHA256 4177fa74...) with the
     UD-IQ4_XS file's part 2 (the same n-gram table, at another precision: ISTA's own n-gram file was not downloaded), so
     these are that pair's numbers, not the published file's. Against `tools/ref_forward` (f32) on the same pair, 480
-    positions each; mean (max), same top token without the reference's near-ties (< 0.08 nats). f32: the mixers as before
-    (`ARC_HC_Q8EXACT=0`); Q8_0: this change (the prompt with `ARC_HC_W8`, the laptop's default). Q8_0 with f32 inputs
+    positions each; mean (max), same top token without the reference's near-ties (< 0.08 nats). f32: the mixers as
+    before (`ARC_HC_Q8EXACT=0`); Q8_0: this change (the prompt with `ARC_HC_W8`, the laptop's default). Q8_0 with f32 inputs
     (`ARC_HC_W8=0`) gave f32's numbers exactly in every prompt row.
 
     | Text, mode, pass | f32 | Q8_0 |
@@ -182,8 +182,8 @@ That property is what every speed change is held to:
   - **Where the +6.0 points came from** (hansong80, #125, comments 7616081060-7616158177): the list of 20 reproduces,
     1,796 -> 1,903 tok/s (+6.0 %; the absolute level moves a few percent from day to day), and 18 of them, without
     `gemv` / `gemv_v`, give +5.6 %. That gain is in the plain pass (run 1); the profiled pass, a kernel at a time, gains
-    only `decode_w8`'s ~37 ms (1,804 -> 1,834). So ~90 ms is overlap between kernels, which no kernel table shows. In the
-    27B's prompt the release changes only the decode and `conv_state_update` (0.3 ms) of that list (`gated_norm_quant`
+    only `decode_w8`'s ~37 ms (1,804 -> 1,834). So ~90 ms is overlap between kernels, which no kernel table shows. In
+    the 27B's prompt the release changes only the decode and `conv_state_update` (0.3 ms) of that list (`gated_norm_quant`
     does not run there), and the release's own +5.6-6.0 % above agrees. lact-lab's A770 shows no gain from
     `conv_state_update` and `gated_norm_quant` in a Qwen4 prompt (0.26 ms both ways; 16.2 and 16.35 ms). How one small
     kernel's register file can change the overlap of the big ones around it is not known.
