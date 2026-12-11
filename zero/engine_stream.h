@@ -981,7 +981,8 @@
     cl_mem tab = xc_->xtab[L.il];
     int NN = G * N, xo = xoff(L, i);
     if (sl) {
-      cl_kernel k = kernel("decode", "-DXCACHE -DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) + extra, "decode_w8_sl");
+      cl_kernel k = kernel("decode", w8dec_grf() + "-DXCACHE -DQT=" + std::to_string(type) + " -DSL_NSB=" +
+                                         std::to_string(nsb) + extra, "decode_w8_sl");
       set_args(k, 0, tab, NN, K, tabs_, moe_wq_, moe_wh_, tab, e0, N, xo);
       size_t g1 = (size_t)NN * nsb, l1 = (size_t)16 * nsb;
       run("decode_w8", k, 1, &g1, &l1);

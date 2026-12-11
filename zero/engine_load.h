@@ -69,7 +69,11 @@
       k_gdn_conv1_ = kernel("ops", co + " -DCONV_UPD", "gdn_conv");
     }
     k_conv_upd_ = p("conv_state_update");
-    k_gnorm_ = hp.hc ? kernel("ops", "-DGATE_SIGMOID", "gated_norm_quant") : kernel("ops", h8f_defs_, "gated_norm_quant");
+    const std::string gn = hp.hc ? "-DGATE_SIGMOID" : h8f_defs_;
+    k_gnorm_ = kernel("ops", gn, "gated_norm_quant");
+    // (a prompt chunk's own, over 8 rows, chunk_grf: the same two kernels where it asks for no other register file)
+    k_conv_upd_c_ = kernel("ops", chunk_grf(9), "conv_state_update");
+    k_gnorm_c_ = kernel("ops", chunk_grf(9) + gn, "gated_norm_quant");
     // (ARC_KV_V4R: V stored rotated in 4 bits by attn_prep, rotated back by the gate; every V reader built with it too:
     //  att below, attn_ps_kernel, attn_decode_rows, qsa_attention, attnfx_defs, the H8 gate in layer_attn)
     if (kv_v4r()) {

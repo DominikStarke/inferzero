@@ -100,8 +100,9 @@
           CL_CHECK(clEnqueueCopyBuffer(cl_.queue, gq, L.abin, 0, 0, (size_t)Tq * 2 * nv * 4, 0, nullptr, nullptr));
         }
         if (!upd1) {
-          set_args(k_conv_upd_, 0, bq, L.conv_state, C, Tq);
-          run("conv_state_update", k_conv_upd_, 1, &g1, &l1);
+          cl_kernel ku = T > 8 ? k_conv_upd_c_ : k_conv_upd_;
+          set_args(ku, 0, bq, L.conv_state, C, Tq);
+          run("conv_state_update", ku, 1, &g1, &l1);
         }
       }
       // (mode 3 without XMX, or its check failed: gdn_recur, not gdn_chunk, which the 125H runs 10-14x slower)
@@ -161,10 +162,11 @@
       return;
     }
     if (!norm_done) {
-      set_args(k_gnorm_, 0, o_, zc, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);
+      cl_kernel kn = T > 8 ? k_gnorm_c_ : k_gnorm_;
+      set_args(kn, 0, o_, zc, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      if (wide_rows(T)) run_rows_wide("gated_norm_quant", k_gnorm_, Di, T);
-      else run("gated_norm_quant", k_gnorm_, 2, gws, lws);
+      if (wide_rows(T)) run_rows_wide("gated_norm_quant", kn, Di, T);
+      else run("gated_norm_quant", kn, 2, gws, lws);
     }
     if (hp.hc) tp_out_hc("gemm_ssm_out", L.ssm_out, Mp, a_out);  // (Flash Next: the block output, into hco_)
     else tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
