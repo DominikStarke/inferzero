@@ -344,6 +344,7 @@ ARC_QWEN_PS	attention	yes	kind	alias of ARC_ATTN_PLAN's ps keys (a one-line note
 ARC_REPLAY	command submission	no	kind	stays hidden: test / log / profile
 ARC_REPLAY_PROBE	command submission	no	kind	stays hidden: test / log / profile
 ARC_RG_IMUL	the prompt GEMMs	yes	docs	retire
+ARC_ROPE_TAB	attention	yes	sweep,kind	opt-in everywhere (bit for bit; one launch a pass more, each attention layer's shorter): the A770 to measure
 ARC_SELF_CHECK	tests	no	docs	stays: the failsafe
 ARC_SELFTEST_ADVANCED	tests	no	none	stays hidden: test / log / profile
 ARC_SELFTEST_DRAFT	tests	no	none	stays hidden: test / log / profile

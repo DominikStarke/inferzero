@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11 (unreleased)
+
+- **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention
+  layer. The same output bit for bit. On a Core Ultra 5 125H the step before each layer's attention takes a third of
+  the time, too small a part there to show in the speed. Meant for the Arc A770, where that step is slow; not measured
+  there yet.
+
 ## 2026-12-11: released as 2026.12.11.02
 
 - **Arc A770 / A750: Qwen4 and Flash Next generate ~2.5 % faster in the precise mode.** The attention for one token

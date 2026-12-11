@@ -348,6 +348,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_REPLAY",
     "ARC_REPLAY_PROBE",
     "ARC_RG_IMUL",
+    "ARC_ROPE_TAB",
     "ARC_SELFTEST_ADVANCED",
     "ARC_SELFTEST_DRAFT",
     "ARC_SELFTEST_FIELDS",
