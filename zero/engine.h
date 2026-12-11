@@ -1216,8 +1216,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     deferred_ = false;
     ring_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
-    struct SegN { int& v; ~SegN() { v = 0; } } seg_n{seg_n_};  // (the experts' deep prefetch, see stream_layer)
+    // (the experts' deep prefetch, see stream_layer, and their order in the cache, xcache.h SegmentOrder)
+    struct SegN {
+      Engine& e;
+      ~SegN() {
+        e.seg_n_ = 0;
+        if (e.xc_) e.xc_->seg.end();
+      }
+    } seg_n{*this};
     seg_n_ = n;
+    if (xc_) xc_->seg.begin();
     cl_mem x_saved = x_;
     // (any exception, not only a cancel: x_ is the engine's own buffer again, not a chunk's view)
     struct XBack { cl_mem& p; cl_mem s; ~XBack() { p = s; } } x_back{x_, x_saved};

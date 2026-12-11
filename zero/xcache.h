@@ -148,6 +148,24 @@ inline Plan choose(const std::vector<uint64_t>& lrec, int NE, uint64_t bytes) {
 }
 }  // namespace xpools
 
+// Where a prompt's expert goes in the LRU list. A prompt walks the layers in turn, so an expert it brings into the
+// cache goes to the back: at the front it would push out the next layers' experts each time (see XCache::ensure). Chunk
+// by chunk its first use is its last of the sweep. A layer-major prompt (Engine::forward_layer_major) uses the layer
+// again for each further chunk of its segment: there it stays at the back until the segment ends (2026-12-11; before,
+// the second chunk's hit took it to the front, and a segment read again most of what the one before had read).
+// A segment has a number of its own, never used again, so nothing is to be undone when an error or a cancel ends it.
+struct SegmentOrder {
+  uint32_t now = 0, last = 0;  // (the running segment, 0: none; the last number given)
+  std::vector<uint32_t> in;    // key -> the segment that brought it into the cache last (0: none did)
+  void begin() { now = ++last; }
+  void end() { now = 0; }
+  void enter(size_t key) { in[key] = now; }
+  // a cached expert used: to the back? (fresh: read ahead for this use, XCache::fresh_; keep_front: XCache's)
+  bool back(size_t key, bool prompt, bool fresh, bool keep_front) const {
+    return prompt && !keep_front && (fresh || (now != 0 && in[key] == now));
+  }
+};
+
 #ifndef XCACHE_POOLS_ONLY
 #include "expert_store.h"
 #include <system_error>
@@ -193,6 +211,7 @@ struct XCache {
   // statistics (generation / verification lookups; prompt lookups separately)
   uint64_t hits = 0, misses = 0, p_hits = 0, p_reads = 0, pf_reads = 0, rounds = 0;
   std::vector<uint8_t> fresh_;  // key -> read by a deep prefetch, not used since (see ensure)
+  SegmentOrder seg;             // (the engine begins and ends a layer-major prompt's segments)
   double read_ms = 0, wait_ms = 0;
 
   // Gives the cache's GPU and host memory back (the server switches models in one process: a 35B cache of 8.5 GiB
@@ -407,6 +426,7 @@ struct XCache {
     pool_of.assign(NL, -1);
     where.assign((size_t)NL * NE, -1);
     fresh_.assign((size_t)NL * NE, 0);
+    seg.in.assign((size_t)NL * NE, 0);
     // (+ one row: an expert id of NE, which the routing kernel leaves when a row's logits are NaN, reads the next
     // row's entry; every entry always holds a valid address, see set_cache)
     xaddr = (uint64_t*)zrt::host_alloc((size_t)(NL + 1) * NE * 8);
@@ -1145,6 +1165,7 @@ struct XCache {
       push_back(P, sl);  // (as the prompt's misses in ensure: see there)
       xaddr[key] = (uint64_t)P.addr[sl];
       fresh_[key] = 1;
+      seg.enter(key);
       todo.push_back({e, P.addr[sl]});
     }
     if (todo.empty()) return;
@@ -1440,7 +1461,8 @@ struct XCache {
     // hits first, to the front (the victims below skip this call's experts anyway); a prompt's experts that a deep
     // prefetch read stay at the back, as its misses go there: a prompt walks the layers in turn, and an LRU list that
     // takes every new expert to the front then loses the next layers' experts each time (Qwen3.6 35B, 97 % cached:
-    // 7637 records read for a 9000-token prompt instead of 846)
+    // 7637 records read for a 9000-token prompt instead of 846). The same for what a layer-major segment brought in,
+    // until it ends: SegmentOrder
     for (size_t i = 0; i < n; ++i) {
       const int e = ids[i];
       if (!mine(e) || seen[e]) continue;
@@ -1450,7 +1472,7 @@ struct XCache {
       if (prompt) ++p_hits; else ++hits;
       uint8_t& fr = fresh_[(size_t)l * NE + e];
       unlink(P, s);
-      if (prompt && fr && !keep_front) push_back(P, s); else push_front(P, s);
+      if (seg.back((size_t)l * NE + e, prompt, fr != 0, keep_front)) push_back(P, s); else push_front(P, s);
       fr = 0;
       xa[e] = (uint64_t)P.addr[s];
     }
@@ -1538,6 +1560,7 @@ struct XCache {
       const size_t key = (size_t)l * NE + e;
       P.key[s] = (int)key;
       where[key] = s;
+      seg.enter(key);
       if (prompt && !keep_front) push_back(P, s); else push_front(P, s);
       xa[e] = (uint64_t)P.addr[s];
     }
