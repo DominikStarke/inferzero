@@ -94,7 +94,7 @@ That property is what every speed change is held to:
 
   - What they cost there (Andr010's B60, 2026-12-09, `ARC_FN_PRECISE=0`): `hc_gemm_f32` 1,032 of 2,412 ms of a 4K
     prompt (1,650 tok/s), `hc_up1` + `hc_down1` 5.0 of 14.5 ms a generated token (65.8 tok/s). **The speed with this
-    change is not measured yet** (asked on #121).
+    change is not measured yet.**
   - The prompt on that file now takes `ARC_HC_W8` on the GPU kinds that have it by default (it needs Q8 rows), so its
     logits change there. On the UD-IQ4_XS file that form is KL 0.0038 / 0.0017 against 0.0023 / 0.0012 with f32
     mixers (prose / code, 2026-12-08). Not measured on the GSQ-RCO file.
