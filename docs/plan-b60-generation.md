@@ -55,6 +55,119 @@ For each step:
 - the launch budget must not go OVER;
 - the before-after row gives the plan's expected ms next to the measured ms.
 
+## Step 2's design (2026-12-11)
+
+### What a one-token MoE layer runs today
+
+Qwen4, one token, no expert-cache split (`zero/engine_moe.h` `layer_moe`), nine launches. Per-token times are from
+Andr010's B60 (the table above, GSQ IQ3_S) and the laptop (main 0b643c9d, UD-IQ4_XS precise, `--bench-pp 512 --n 128
+--prof-gen`, `ARC_XCPU=0`):
+
+| # | launch | what it does | B60 ms | laptop ms |
+|---|---|---|---|---|
+| 1 | `gemm_router_sh` | the router's rows with the shared expert's gate and up, one GEMV | 0.47 | 2.23 |
+| 2 | `gemm_router` | the f32 / BF16 router (HC models) | 0.53 | 1.57 |
+| 3 | `moe_route` (`moe_route1`) | top-k, the weights, the tile list (NU tiles) | ┐ | 0.55 |
+| 4 | `moe_gateup` (`moe_gateup_q`) | the NU experts' gate and up rows, SwiGLU into `mh_` (f32) | 1.78 | 6.40 |
+| 5 | `moe_quant` | `mh_` to int8 (`mhq_` / `mhsc_`; the residual plane too in precise mode) | │ 0.49 | 0.29 |
+| 6 | `swiglu_quant` | the shared expert's SwiGLU and int8 | │ | 0.44 |
+| 7 | `gemm_down_sh` | the shared expert's down GEMV into `msh_` | 0.24 | 1.23 |
+| 8 | `moe_down` (`moe_down_q`) | the NU experts' down rows into `my_`, one row per slot | 1.22 | 5.11 |
+| 9 | `moe_combine` | the residual + the NU slots in order + `sgate` x the shared row | ┘ | 0.28 |
+
+Facts that shape the design:
+- **Gate / up and down are already one launch each over all NU experts:** the tile list is the grid's second
+  dimension (`expert.h` `mm_expert_small_gu` / `_dn`). What is left is the launches around them (5, 6, 7, 9) and how
+  the two big ones fill the GPU.
+- **The laptop is GPU-bound** (98 % busy, ~3.5 us of host time a launch), so launches cost it little: launches 5, 6
+  and 9 are ~1 ms of 58 a token. The B60's launches cost more (~2.5 us each, plus a ramp per kernel), and its five
+  small MoE launches are 0.73 ms of 17.4.
+- **Down cannot join gate / up in one launch** without a grid-wide wait (every slot's whole `h` comes before any down
+  row). A spin wait across work-groups is not allowed here (a hung kernel froze the laptop, docs/gpu-failsafe.md), so
+  the floor is two launches for the experts, with everything else folded into them.
+- **`-DDN_QIN` exists** (2026-12-10, `ARC_MOE_DN_QIN=1`, opt-in): `moe_down_q` quantizes the slot's f32 `h` itself,
+  which removes launch 5. It is limited to one pass (not `Q2F`, so not precise mode) and to unpadded F.
+
+### The steps
+
+Each is a plan key, off by default on every kind, decided per kind by the sweep (as `fz` / `fcomb` / `fgate`).
+
+- **2a, `qin`: launch 5 into moe_down's prologue, in both modes.** Extend `DN_QIN` to `Q2F`: each work-group
+  quantizes its slot's 512 values in two planes (int8, then the residual's int8 with its own scale), with the same
+  per-32 arithmetic as `moe_quant`'s `-DQ2M` form (round to nearest even, the same scale expressions). The work is
+  repeated by every row group of a slot, but it is F floats (512 for Qwen4), cheap next to the slot's down rows.
+  Bit for bit: the same quantized bytes, checked by `--dump-logits`, and by an ISA check that both kernels compute the
+  scales the same way (no contraction differences: `-cl-mad-enable` is on in both programs). One launch less a layer.
+  Built (2026-12-11): also on the staged-window path (Q4_K / Q5_K / Q2_K / Q3_K, which have no vector decoder; the
+  laptop's Qwen4 has Q4_K down rows), each step's block quantized once for the sub-group's rows. The laptop's Qwen4
+  bit for bit in both modes at 512 / 4K. Its register file and rows from ocloc 26.40's spill scan (five devices,
+  every down type): the precise mode at 256, the codebook types IQ1_S / IQ3_XXS / IQ3_S at 2 rows; the fast mode at
+  the plan's own, but six types at more than 2 rows at 256 (`zero/gemm/strategies/expert.h`).
+- **2b, `shd`: launches 6 and 7 as one more tile of moe_down.** The shared expert becomes tile NU: its down rows from
+  `L.down_sh`, its input `swiglu(gate_sh, up_sh)` from launch 1's output, quantized in the prologue as 2a does, its
+  row written to `msh_` with weight 1 (`moe_combine` keeps applying `sgate`). Only where `down_sh`'s type is one
+  `moe_down_q` decodes and its row count is E. **Not bit for bit by construction:** `gemm_down_sh` is the dense GEMV
+  (`linear`, its own route, rows and sum order) and `swiglu_quant` quantizes per its own form. Two ways:
+  - (i) reproduce the dense GEMV's order in the extra tile (the same per-row lane split and reduction): bit for bit,
+    but it ties moe_down's code to the GEMV route's form on each kind;
+  - (ii) take moe_down's order and check the KL (token by token, both modes, the 0.015 limit).
+
+  The design takes (ii) first, since it is simpler. If the KL is not at the noise floor (~1e-5), it goes to (i). Two
+  launches less a layer.
+- **2c, `comb`: launch 9 into moe_down's epilogue, by the last tile to finish each row group.** This is `fcomb`'s
+  pattern (`ops_attn.cl`), with its memory-model note. Each work-group writes its slot's rows, then a device-scope
+  release fence, the sub-group barrier and one count per row group (`E / rows` counters, zeroed when made). The
+  work-group that reads NU - 1 (NU with 2b) takes an acquire and computes exactly `moe_combine`'s expression for its
+  rows: the NU slots through `inv` in order k = 0..NU-1, then `x0 + (v + sgate * s0)`, written the same way. It then
+  sets the count back to 0. Bit for bit if the compiler forms the same operations: checked by the dumps and by
+  `kernel_isa` (fma or not on `sgate * s0 + v`). If they differ, the expression is written with explicit `fma` or
+  none, matching `moe_combine`'s ISA. One launch less a layer.
+- **2d, the waves: rows per sub-group chosen by the GPU's thread count.** gate / up launches NU x F x 2 / `gu_rows`
+  rows' worth of sub-groups (Qwen4: 8 x 512 = 4,096 row pairs); a B60 has 1,280 hardware threads (20 Xe cores x 8
+  EUs x 8). A grid of 1.6 waves leaves 40 % of the second wave idle. The rule: the `gu_rows` / `gu_rl` / `dn_rows` /
+  `dn_rl` form (all bit for bit with each other, `ARC_MOE_GR_*` / `ARC_MOE_RL_*`) whose sub-group count is closest
+  above a whole number of waves, among the forms the kind's rows allow. The thread count comes from Level Zero
+  (`numEUsPerSubslice x numSubslicesPerSlice x numSlices x numThreadsPerEU`), as the planner's input. Measured by
+  the sweep against today's per-kind rows; it becomes a kind's default only where it wins.
+- **2e (accuracy, separate): the router as Q8 rows**, opt-in, with the KL checked in both modes before any default.
+  It is not in the launch count; it is the f32 router's bytes (0.53 ms on the B60).
+
+After 2a-2c, a one-token layer runs 5 launches (router_sh, router, route, gate / up, down) instead of 9: 160 fewer a
+Qwen4 token (820 now on the laptop). The plan's ~2 ms a token on the B60 needs 2d as well: the five small launches
+are 0.73 ms, and the rest is gate / up and down at 33 % / 26 % of the bandwidth.
+
+### Where it goes
+
+- The plan keys: `ARC_MOE_PLAN=qin=1,shd=1,comb=1` parsed in `zero/gemm` like `ARC_ATTN_PLAN` (left-out values
+  noted), defaults per kind in `kind_defaults.h` (a `KindMoe` part of the entry), read by `plan_experts`
+  (`zero/gemm/strategies/expert.h`), printed in its `ARC_GEMM_PLAN` line. 2d's choice in the same plan, with
+  `ARC_MOE_GR_*` / `ARC_MOE_RL_*` still overriding it. A new switch: `gen-switch-list` and the registry.
+- The kernels: `decode_moe.cl` `moe_down_q` under `-DDN_QIN` (2a's `Q2F` form), `-DDN_SH` (2b), `-DDN_COMB` (2c).
+  Each `#error`s on what it does not support (the split's partial tile lists: 2c only where the launch has the whole
+  layer, so not with `ARC_XSPLIT`'s two launches or `ARC_XCPU`'s CPU slots, whose `my_` rows arrive after the GPU's).
+- `tests/test_moe_plan.cpp`: the keys, the defaults per kind, the left-out values, 2d's choice on the B60's,
+  the laptop's and an A770's thread counts.
+
+### The sweep's part: `gpu_sweep -MoeDec` / `--moe-dec`
+
+The same shape as `-AttnDec`:
+- candidates are the forms off the kind's default: `qin`, `shd`, `comb`, the three together, and 2d's form;
+- each is run A B B A as tg128 after 512 and 4K prompts, with `--prof-gen`;
+- the table gives tok/s, the MoE kernels' ms (gate / up, down, and the small launches it removes), the launches a
+  token, and the logits at 4K: "same" for 2a / 2c / 2d, the KL for 2b;
+- `-Quick` keeps 512 only.
+
+The run sets `ARC_XCPU=0`, so the split's lists don't vary the logits (the facts below). The same owners run it with
+`-AttnDec` in one command: `-Phases A -AttnDec -MoeDec`.
+
+### Order and checks
+
+1. 2a (bit for bit), then 2c (bit for bit), each with the laptop's dump and spill checks (mtl, bmg-g21 / -g31 with
+   ocloc 26.40, dg2), a before-after row and the launch budget.
+2. 2d with its test cases.
+3. 2b with the KL check.
+4. The sweep part with 2a, so owners can run it from the first build.
+
 ## Facts for the measurements
 
 - **With `ARC_XCPU` on (the default on B-series cards when a MoE model streams its experts), the logits depend on the

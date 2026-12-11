@@ -5,7 +5,7 @@
 #   bash bench/gpu_sweep.sh --model <Qwen3.8 27B or another dense gguf> [--moe-model <35B-A3B or Flash Next gguf>]
 #        [--dflash <DFlash2 drafter folder>] [--device N] [--quick] [--phases GPXDTKM] [--contexts 512,4096,32768,max]
 #        [--xw-args "..."] [--fresh] [--attn-contexts 4096,16384,32768] [--attn-plans "plan;plan;..."] [--attn-abba]
-#        [--attn-all] [--attn-kit] [--attn-dec] [--grf [--grf-models a.gguf,b.gguf]] [--wait-s 600]
+#        [--attn-all] [--attn-kit] [--attn-dec] [--moe-dec] [--grf [--grf-models a.gguf,b.gguf]] [--wait-s 600]
 # --grf (alone: the phases below not run): the register-file sweep (ARC_GRF, zero/clrt.h). Per model (--model,
 #   --moe-model, --grf-models; Qwen4 / Flash Next in both modes, the precise default and ARC_FN_PRECISE=0) the logits at
 #   ARC_GRF=all=128 and all=256 against the defaults (a short prompt, --n 8), then at pp4096, pp16384 (--quick: not run)
@@ -54,6 +54,11 @@
 #      (attention + attn_combine + attn_gate_quant's ms); 32K for those whose both 4K pairs beat the drift (--quick:
 #      none); each candidate's plan line (T 1 -> attn_fa) and its 4K logits. --attn-dec (with --phases A): that part
 #      alone, --moe-model's precise mode only;
+#      --moe-dec (with --phases A; alone or with --attn-dec): the MoE layer's one-token part (docs/plan-b60-generation.md
+#      step 2): the plan keys of ARC_MOE_PLAN (qin: the down kernel quantizing h itself, no moe_quant launch), each
+#      flipped from the kind's default, on --moe-model in both modes where it has two: tg128 after a 512 and a 4K prompt
+#      (--quick: 512 only), A B B A, with --prof-gen and ARC_LAUNCH_STATS=1 (the MoE kernels' ms, the launches a token);
+#      each candidate's plan line (MoE plan: ...) and its 4K logits;
 #   then for G / P / M:
 #      H  the winners' logits against the defaults (a short prompt, --dump-logits, sha256): "same", or "differs: needs
 #         a KL check" (such a value can't be a default without one). Every logits run with ARC_XCPU=0 but ARC_XCPU's
@@ -90,7 +95,7 @@ die() { echo "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
 MODEL=""; MOE_MODEL=""; DEVICE=""; QUICK=0; PHASES="GPXDTKM"; DFLASH=""; CONTEXTS=""; XW_ARGS=""; FRESH=0
-ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; ATTN_DEC=0; GRF=0; GRF_MODELS=(); WAIT_S=600
+ATTN_CONTEXTS=""; ATTN_PLANS=""; ATTN_ABBA=0; ATTN_ALL=0; ATTN_KIT=0; ATTN_DEC=0; MOE_DEC=0; GRF=0; GRF_MODELS=(); WAIT_S=600
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -104,6 +109,7 @@ while [ $# -gt 0 ]; do
     --attn-all) ATTN_ALL=1; shift ;;
     --attn-kit) ATTN_KIT=1; shift ;;
     --attn-dec) ATTN_DEC=1; ATTN_KIT=1; shift ;;  # (the kit's decode part alone)
+    --moe-dec) MOE_DEC=1; ATTN_KIT=1; shift ;;  # (the MoE layer's one-token part, alone or with --attn-dec)
     --grf) GRF=1; shift ;;
     --grf-models) [ $# -ge 2 ] || die "--grf-models needs files (a.gguf,b.gguf)"; IFS=',' read -r -a GRF_MODELS <<< "$2"; shift 2 ;;
     --contexts) [ $# -ge 2 ] || die "--contexts needs a list (512,4096,32768,max)"; CONTEXTS="$2"; shift 2 ;;
@@ -269,7 +275,7 @@ UNSET=()
 for item in "${GEN[@]}" "${PP[@]}" "${MOE[@]}"; do n="${item%%|*}"; [[ "$n" == ARC_* ]] && UNSET+=(-u "$n"); done
 UNSET+=(-u ARC_GEMM_XW_TM -u ARC_GEMM_XW_NC -u ARC_BENCH_RUNS -u ARC_GEMM_XW_BIG -u ARC_GEMM_XW_EPI2 -u ARC_GEMM_XW_DB
         -u ARC_GEMM_XW_SLM_TILE -u ARC_GEMM_XW_SLM_WG -u ARC_GEMM_XW_SLM_CPS -u ARC_GEMM_XW_PTR -u ARC_GEMM_XW_WGX -u ARC_GEMM_XW_LOCK -u ARC_GEMM_XW_2D -u ARC_GEMM_XW_C_RND
-        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI -u ARC_GDN_NORM_EPI
+        -u ARC_GEMM_XW_PF -u ARC_GEMM_XW_PFD -u ARC_GEMM_XW_PFL -u ARC_ATTN_PLAN -u ARC_GEMM_PLAN -u ARC_FN_PRECISE -u ARC_GDN_CONV_EPI -u ARC_GDN_NORM_EPI -u ARC_MOE_PLAN -u ARC_LAUNCH_STATS
         -u ARC_GRF)
 [ -n "$DEVICE" ] && export ZE_AFFINITY_MASK="$DEVICE"
 
@@ -668,7 +674,10 @@ kit_hash() {  # model sset
   if [ -f "$hf" ]; then progress "(saved) the logits of $2"; progress_done; s="$(cat "$hf")"; KH="${s%%|*}"; KH_NOTE="${s#*|}"; return; fi
   rm -f "$TMP/kl.bin"; attn_ids 4096
   run "$1" "$2" --tokens-file "$AI" --n 8 --dump-logits "$TMP/kl.bin" --must-fit
-  KH_NOTE="$(grep -aoE '(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI): .*' "$OUT" | head -n 1 | sed -E 's/^(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI): //')"
+  KH_NOTE="$(grep -aoE '(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI|ARC_MOE_PLAN=[^:]*): .*' "$OUT" | head -n 1 | sed -E 's/^(ARC_ATTN_PLAN=[^:]*|ARC_GDN_(CONV|NORM)_EPI|ARC_MOE_PLAN=[^:]*): //')"
+  # (a MoE key asked for that no layer took: zero/gemm/strategies/expert.h moe_plan_skip's line)
+  local sk; sk="$(grep -aoE 'MoE plan: .*\(not on .*' "$OUT" | sed -E 's/^MoE plan: //' | paste -sd ';' - | sed 's/;/; /g')"
+  [ -n "$sk" ] && KH_NOTE="${KH_NOTE:+$KH_NOTE; }$sk"
   if grep -aq 'inferzero: does not fit' "$OUT"; then KH=nofit
   else KH="$(sha256sum "$TMP/kl.bin" 2> /dev/null | cut -c1-16)"; [ -n "$KH" ] || KH=failed; fi
   [ "$KH" != failed ] && printf '%s|%s' "$KH" "$KH_NOTE" > "$hf"
@@ -871,23 +880,119 @@ dec_model() {  # index
   done
   return 0
 }
+# --- the MoE layer's one-token part (--moe-dec; docs/plan-b60-generation.md step 2): the keys of ARC_MOE_PLAN
+# (zero/gemm/moe_plan.h), each flipped from the kind's default, then all flipped where there are several; tg128 after
+# 512 / 4K (A B B A, --prof-gen, ARC_LAUNCH_STATS=1): tok/s, the MoE kernels' ms, the launches a token
+mdec_keys() {  # ("MoE plan: qin 0 ...", ARC_GEMM_PLAN=1's line, in $OUT) -> MK_KEYS MK_VALS (in their order)
+  local l; local -a t; MK_KEYS=(); MK_VALS=()
+  l="$(grep -aoE 'MoE plan: .*' "$OUT" | grep -v '(not on ' | head -n 1 | sed -E 's/^MoE plan: //')"
+  read -r -a t <<< "$l"
+  local k; for ((k = 0; k + 1 < ${#t[@]}; k += 2)); do [[ "${t[$((k + 1))]}" =~ ^[0-9]+$ ]] && { MK_KEYS+=("${t[$k]}"); MK_VALS+=("${t[$((k + 1))]}"); }; done
+  return 0
+}
+mdec_cands() {  # (after mdec_keys) -> M_CANDS
+  M_CANDS=(); local k s=""
+  for ((k = 0; k < ${#MK_KEYS[@]}; k++)); do M_CANDS+=("${MK_KEYS[$k]}=$((1 - MK_VALS[$k]))"); s+="${s:+,}${MK_KEYS[$k]}=$((1 - MK_VALS[$k]))"; done
+  [ ${#MK_KEYS[@]} -gt 1 ] && M_CANDS+=("$s")
+  return 0
+}
+mdec_set() { MS="${1:+$1 }${2:+ARC_MOE_PLAN=$2 }ARC_GEMM_PLAN=1 ARC_LAUNCH_STATS=1"; }  # base plan -> MS
+# tg128 after a prompt, --prof-gen -> MR "tg moe launches", MR_NOFIT, MR_PLAN, MR_NOTE, MR_FAIL
+mdec_run() {  # model sset context
+  run "$1" "$2" --bench-pp "$3" --n 128 --prof-gen --must-fit
+  MR_NOFIT=0; grep -aq 'inferzero: does not fit' "$OUT" && MR_NOFIT=1
+  local tg ms ln
+  tg="$(tg_of)"
+  ms="$(prof_rows | LC_ALL=C awk -F '\t' '$1 ~ /^(moe_route|moe_gateup|moe_quant|swiglu_quant|gemm_down_sh|moe_down|moe_combine)$/ { s += $2 } END { printf "%.1f", s + 0 }')"
+  ln="$(grep -aoE 'launches: [0-9.]+ per token' "$OUT" | tail -n 1 | grep -oE '[0-9.]+')"
+  MR="${tg:-0} $ms ${ln:-0}"
+  MR_PLAN="$(grep -aoE 'MoE plan: .*' "$OUT" | sed -E 's/^MoE plan: //' | paste -sd ';' - | sed 's/;/; /g')"
+  MR_NOTE="$(grep -aoE 'ARC_MOE_PLAN=[^:]*: .*' "$OUT" | head -n 1 | sed -E 's/^ARC_MOE_PLAN=[^:]*: //')"
+  MR_FAIL="$(err_of)"
+}
+mdec_abba() {  # model sdef s context -> MA_A1 MA_B1 MA_B2 MA_A2, MA_OK, MA_DRIFT, MA_WIN, MA_NOFIT, MA_NOTE, MA_PLAN, MA_FAIL
+  MA_NOFIT=0; MA_OK=0; MA_WIN=0; MA_DRIFT=0; MA_NOTE=""; MA_PLAN=""; MA_FAIL=""
+  mdec_run "$1" "$2" "$4"; MA_A1="$MR"; local f1="$MR_FAIL"
+  [ "$MR_NOFIT" = 1 ] && { MA_NOFIT=1; return 0; }
+  mdec_run "$1" "$3" "$4"; MA_B1="$MR"; MA_NOTE="$MR_NOTE"; MA_PLAN="$MR_PLAN"; local f2="$MR_FAIL"
+  mdec_run "$1" "$3" "$4"; MA_B2="$MR"; local f3="$MR_FAIL"
+  mdec_run "$1" "$2" "$4"; MA_A2="$MR"
+  read -r MA_OK MA_DRIFT MA_WIN <<< "$(LC_ALL=C awk -v a="$MA_A1" -v b="$MA_B1" -v c="$MA_B2" -v d="$MA_A2" 'BEGIN {
+    split(a, A1, " "); split(b, B1, " "); split(c, B2, " "); split(d, A2, " ")
+    ok = A1[1] > 0 && B1[1] > 0 && B2[1] > 0 && A2[1] > 0; dr = ok ? A2[1] / A1[1] - 1 : 0; if (dr < 0) dr = -dr
+    bar = 1 + (dr > 0.005 ? dr : 0.005); w = ok && B1[1] > A1[1] * bar && B2[1] > A2[1] * bar
+    printf "%d %.6f %d", ok, dr, w }')"
+  [ "$MA_OK" = 1 ] || MA_FAIL="$(printf '%s\n' "$f2" "$f3" "$f1" "$MR_FAIL" | grep -m1 .)"
+  return 0
+}
+mdec_model() {  # index
+  local i=$1 m="${E_M[$1]}" c x sdef lg h0 nofit k; local -a cands=() live=() ctx=(512 4096); declare -A KHS
+  echo; echo "=== A, the MoE layer's one-token part: ${E_LABEL[$i]}"
+  [ "${E_H0[$i]}" = nofit ] && { echo "skipped: a 4,096-token context does not fit this GPU (runz --must-fit)"; return 0; }
+  mdec_set "${E_BASE[$i]}" ""; sdef="$MS"
+  # (the kind's defaults from a short run's plan line)
+  run "$m" "$sdef" --bench-pp 64 --n 4 --must-fit
+  mdec_keys
+  [ ${#MK_KEYS[@]} -gt 0 ] || { echo "skipped: no 'MoE plan' line (not a MoE model, or an older build)"; return 0; }
+  echo "the defaults' MoE plan: $(for ((k = 0; k < ${#MK_KEYS[@]}; k++)); do printf '%s %s ' "${MK_KEYS[$k]}" "${MK_VALS[$k]}"; done | sed 's/ $//')"
+  mdec_cands; cands=("${M_CANDS[@]}")
+  echo "${#cands[@]} candidates: $(printf '%s  ' "${cands[@]}" | sed 's/  $//')"
+  kit_hash "$m" "$sdef"; h0="$KH"
+  for x in "${cands[@]}"; do
+    mdec_set "${E_BASE[$i]}" "$x"; kit_hash "$m" "$MS"; KHS[$x]="$KH"
+    if [[ "$KH_NOTE" =~ left\ out|not\ known ]]; then echo "$x: left out: $KH_NOTE"; else [ -n "$KH_NOTE" ] && echo "$x: $KH_NOTE"; live+=("$x"); fi
+  done
+  [ "$QUICK" = 1 ] && ctx=(512)
+  for c in "${ctx[@]}"; do
+    echo
+    [ ${#live[@]} -gt 0 ] || { echo "--- tg128 after $c tokens: no candidate"; continue; }
+    echo "--- tg128 after $c tokens: A B B A (--bench-pp $c --n 128 --prof-gen, ARC_LAUNCH_STATS=1)"
+    printf '%-26s %8s %8s %8s %8s %9s %7s %9s %9s %4s  %s\n' "plan (tg128 tok/s)" A B B A "B vs A" drift "MoE ms" launches wins "logits at 4K"
+    nofit=0
+    for x in "${live[@]}"; do
+      mdec_set "${E_BASE[$i]}" "$x"
+      mdec_abba "$m" "$sdef" "$MS" "$c"
+      [ "$MA_NOFIT" = 1 ] && { nofit=1; break; }
+      if [ "${KHS[$x]}" = "$h0" ]; then lg=same; elif [ "${KHS[$x]}" = failed ] || [ "${KHS[$x]}" = nofit ]; then lg="${KHS[$x]}"; else lg="differs: needs a KL check"; fi
+      if [ "$MA_OK" != 1 ]; then printf '%-26s failed: %s\n' "$x" "${MA_NOTE:-${MA_FAIL:-no timing}}"; continue; fi
+      LC_ALL=C awk -v x="$x" -v lg="$lg" -v a="$MA_A1" -v b="$MA_B1" -v c="$MA_B2" -v d="$MA_A2" -v dr="$MA_DRIFT" -v w="$MA_WIN" 'BEGIN {
+        split(a, A1, " "); split(b, B1, " "); split(c, B2, " "); split(d, A2, " ")
+        pa = (A1[1] + A2[1]) / 2; pb = (B1[1] + B2[1]) / 2; am = (A1[2] + A2[2]) / 2; bm = (B1[2] + B2[2]) / 2; al = (A1[3] + A2[3]) / 2; bl = (B1[3] + B2[3]) / 2
+        printf "%-26s %8.2f %8.2f %8.2f %8.2f %9s %7s %9s %9s %4s  %s\n", x, A1[1], B1[1], B2[1], A2[1],
+          (pa > 0 ? sprintf("%+.1f %%", (pb / pa - 1) * 100) : ""), sprintf("%.1f %%", 100 * dr), (am > 0 ? sprintf("%+.1f %%", (bm / am - 1) * 100) : ""),
+          (bl - al > 0 ? sprintf("+%.0f", bl - al) : sprintf("%.0f", bl - al)), (w == 1 ? "yes" : "no"), lg }'
+      printf '%-26s its plan: %s\n' "" "${MA_PLAN:-(no plan line)}"
+    done
+    [ "$nofit" = 1 ] && echo "$c tokens skipped: the context does not fit this GPU (runz --must-fit)"
+  done
+  return 0
+}
 attn_kit() {  # kind
-  local i j tot per32 nc ok dup; local -a gd=() cs de=()
-  echo; echo "=== A, the attention kit ($([ "$ATTN_DEC" = 1 ] && echo "--attn-dec, its decode part alone" || echo "--attn-kit")): GPU kind $1"
+  local i j tot per32 nc ok dup alone=""; local -a gd=() cs de=() me=()
+  [ "$ATTN_DEC" = 1 ] && alone="--attn-dec"; [ "$MOE_DEC" = 1 ] && alone="${alone:+$alone }--moe-dec"
+  echo; echo "=== A, the attention kit ($([ -n "$alone" ] && echo "$alone, alone" || echo "--attn-kit")): GPU kind $1"
   phase_start "A kit" 1
-  [ -n "$MODEL" ] && [ "$ATTN_DEC" != 1 ] && kit_prep "$MODEL" "" "$(basename -- "$MODEL"), the defaults" 0 "$1"
+  [ -n "$MODEL" ] && [ -z "$alone" ] && kit_prep "$MODEL" "" "$(basename -- "$MODEL"), the defaults" 0 "$1"
   if [ -n "$MOE_MODEL" ]; then
     kit_prep "$MOE_MODEL" "" "$(basename -- "$MOE_MODEL"), the defaults" 0 "$1"
-    [ "${E_ROUTE[$((E_N - 1))]}" = attn_fa ] && [ "$ATTN_DEC" != 1 ] && kit_prep "$MOE_MODEL" "ARC_FN_PRECISE=0" "$(basename -- "$MOE_MODEL"), the fast mode (ARC_FN_PRECISE=0)" 1 "$1"
+    # (the fast mode: the kit's own share, and --moe-dec's second mode)
+    [ "${E_ROUTE[$((E_N - 1))]}" = attn_fa ] && { [ -z "$alone" ] || [ "$MOE_DEC" = 1 ]; } && kit_prep "$MOE_MODEL" "ARC_FN_PRECISE=0" "$(basename -- "$MOE_MODEL"), the fast mode (ARC_FN_PRECISE=0)" 1 "$1"
   fi
   for ((i = 0; i < E_N; i++)); do [ "${E_ROUTE[$i]}" = attn_fa ] && [ "${E_QSA[$i]}" = 0 ] && de+=("$i"); done
-  if [ "$ATTN_DEC" = 1 ]; then
-    [ ${#de[@]} -gt 0 ] || { echo "skipped: --attn-dec needs --moe-model with a precise mode (Qwen4 / Flash Next; attn_fa in its plan)"; return 0; }
-    read -r tot per32 <<< "$(for j in "${de[@]}"; do read -r -a cs <<< "${E_DC[$j]}"; echo "${#cs[@]} ${E_EST[$j]}"; done |
-      LC_ALL=C awk '{ L = $2; t4 = $3; g = $4; tot += $1 * (2 * L + 1.25 * t4 + 4 * (2 * L + 1.125 * t4 + 4 * g)); q = 4 * (L + 10 * t4 + 2 * g); if (q > p) p = q }
+  # (--moe-dec: --moe-model in each of its modes)
+  for ((i = 0; i < E_N; i++)); do [ "${E_M[$i]}" = "$MOE_MODEL" ] && me+=("$i"); done
+  if [ -n "$alone" ]; then
+    [ "$ATTN_DEC" = 1 ] && [ ${#de[@]} = 0 ] && echo "--attn-dec skipped: it needs --moe-model with a precise mode (Qwen4 / Flash Next; attn_fa in its plan)"
+    [ "$MOE_DEC" = 1 ] && [ ${#me[@]} = 0 ] && echo "--moe-dec skipped: it needs --moe-model"
+    read -r tot per32 <<< "$( { [ "$ATTN_DEC" = 1 ] && for j in "${de[@]}"; do read -r -a cs <<< "${E_DC[$j]}"; echo "a ${#cs[@]} ${E_EST[$j]}"; done
+        [ "$MOE_DEC" = 1 ] && for j in "${me[@]}"; do echo "m 1 ${E_EST[$j]}"; done; } |
+      LC_ALL=C awk -v q="$QUICK" '{ L = $3; t4 = $4; g = $5
+        if ($1 == "a") { tot += $2 * (2 * L + 1.25 * t4 + 4 * (2 * L + 1.125 * t4 + 4 * g)); p4 = 4 * (L + 10 * t4 + 2 * g); if (p4 > p) p = p4 }
+        else { tot += 3 * L + 2.5 * t4 + 4 * (2 * L + 0.25 * t4 + 2 * g); if (q != 1) tot += 4 * (L + 1.125 * t4 + 2 * g) } }
         END { printf "%d %d", tot, p }')"
-    echo "expected time: ~$(fmt_t "$tot"), plus ~$(fmt_t "$per32") for each candidate that goes on to 32K"
-    for j in "${de[@]}"; do dec_model "$j"; done
+    echo "expected time: ~$(fmt_t "${tot:-0}")$([ "$ATTN_DEC" = 1 ] && [ ${#de[@]} -gt 0 ] && [ "$QUICK" != 1 ] && echo ", plus ~$(fmt_t "${per32:-0}") for each attention candidate that goes on to 32K")"
+    if [ "$ATTN_DEC" = 1 ]; then for j in "${de[@]}"; do dec_model "$j"; done; fi
+    if [ "$MOE_DEC" = 1 ]; then for j in "${me[@]}"; do mdec_model "$j"; done; fi
     return 0
   fi
   # (the GDN epi per DeltaNet model, never in the precise mode: its two-pass activations keep the separate gdn_conv)
