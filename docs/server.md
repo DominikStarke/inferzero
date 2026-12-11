@@ -181,8 +181,8 @@
   generation unchanged). Where it pays off, how it is turned on and off, and the results:
   [docs/npu-experiment.md](npu-experiment.md).
 - Several GPUs (`--gpus N`, inferzero): `--split tensor` (the default: every layer cut over the GPUs) or `--split
-  layer` (each GPU a range of layers, also for unlike cards); `--tensor-split 3,1` gives the GPUs shares other than
-  equal ([multi-gpu.md](multi-gpu.md)).
+  layer` (each GPU a range of layers, also for unlike cards; without `--tensor-split` the shares follow each GPU's
+  free memory, since 2026-12-10); `--tensor-split 3,1` gives the GPUs shares of your own ([multi-gpu.md](multi-gpu.md)).
 - Copy drafting (`--copy-draft`): drafts copied from an earlier place in the context where the last tokens appear,
   for edits of code or text already in the conversation ([options.md](options.md#copy-drafting---copy-draft)).
 - The log: `--log-dir D` puts the log file in D (default `~/.inferzero/logs`, [logging.md](logging.md)); runz has
@@ -316,10 +316,11 @@ Several GPUs and GPU tuning:
 .\bench\gpu_sweep.ps1 -Model model.gguf                      # every setting, tile and drafting mode swept on this GPU
 ```
 
-What to run on a discrete Arc card (B580 / B60 / B70, A770 / A750 / A580): [docs/xe2-tuning.md](xe2-tuning.md).
+What to run on a discrete Arc card (B580 / B570 / Pro B50 / B60 / B65 / B70, A770 / A750 / A580 / A380, a Data
+Center GPU Max): [docs/xe2-tuning.md](xe2-tuning.md).
 
-`--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next and
-DeepSeek-V4.1), and each reads 1/N of the weights per token:
+`--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next,
+Qwen4 and DeepSeek-V4.1; not Inkling 2), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split.
 

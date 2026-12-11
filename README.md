@@ -52,8 +52,8 @@ You need:
 - an Intel Core Ultra with Arc integrated graphics;
 - 16 GB of RAM for the 4B / E4B models, 32 GB for the 12B-35B ones.
 
-Discrete Arc cards work too, experimentally: the B-series (Xe2: B580, Pro B60, Pro B70) and the A-series
-(Alchemist: A770, A750, A580). A user runs 1-4 Arc Pro B60s, another two A770s, and one model can be split over
+Discrete Arc cards work too, experimentally: the B-series (Xe2: B580, B570, Pro B50 / B60 / B65 / B70), the
+A-series (Alchemist: A770, A750, A580, A380) and the Data Center GPU Max. A user runs 1-4 Arc Pro B60s, another two A770s, and one model can be split over
 several cards (`--gpus N`). See [Discrete GPUs](#discrete-arc-gpus-experimental).
 
 **Linux** (Ubuntu 24.04 or newer): download `inferzero-<version>-linux-x64.tar.gz` from the same release, unpack it,
@@ -118,14 +118,14 @@ these rows: [docs/models.md](docs/models.md).
 | Family | Models | Input | Drafts tokens with |
 |---|---|---|---|
 | Qwen3.5 / 3.6 / 3.8 | 0.8B-27B dense, 35B-A3B MoE, Flash Next (512 experts) | text, images (`mmproj`) | MTP block, DFlash2 |
-| Qwen4 (experimental) | 35B-A3B MoE (unsloth's UD-IQ4_XS), on Flash Next's path: speed untuned, a faster version comes later | text, images (`mmproj-BF16`) | MTP block |
+| Qwen4 (experimental) | 35B-A3B MoE (unsloth's UD-IQ4_XS), on Flash Next's path: precise mode by default, `--fast` opt-in | text, images (`mmproj-BF16`) | MTP block |
 | DeepSeek-V4.1 | Flash (384 experts: ISTA's GSQ-RCO IQ2_XS, Unsloth's UD-Q8_K_XL), one GPU or several | text | |
 | Gemma 4 | E4B, 12B, 26B-A4B MoE, 31B (Google's QAT Q4_0) | text, images, audio | Gemma 4 assistant drafters |
 | Inkling 2 | Mini (26B looped MoE, 128 experts; every quant type, NVFP4 UD files included) | text | DSpark drafter (both file layouts) |
 | OCR | Xiaomi-OCR-0 | images, PDFs | |
 | Speech to text | Qwen3-ASR, Whisper large-v3 | audio, video | |
 
-GGUF files as they are (IQ1-IQ4, Q2_K-Q8_0, Q5_1, MXFP4, NVFP4; F16 / BF16 matrices taken as Q8_0 at load, but a MoE
+GGUF files as they are (IQ1-IQ4, Q2_K-Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, MXFP4, NVFP4; F16 / BF16 matrices taken as Q8_0 at load, but a MoE
 model's experts in quantized types only: a BF16 MoE GGUF is refused before its expert file is written); the architectures, weight types and each
 model's details: [docs/models.md](docs/models.md).
 
@@ -142,8 +142,8 @@ kept on the card): an Arc B580 12 GB runs Qwen3.8 27B that way.
 
 ## Discrete Arc GPUs (experimental)
 
-Arc B-series cards (Xe2: B580, Pro B60, Pro B70) and A-series cards (Alchemist: A770, A750, A580) run the same
-engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never takes; Alchemist cards take the Arc
+Arc B-series cards (Xe2: B580, B570, Pro B50 / B60 / B65 / B70), A-series cards (Alchemist: A770, A750, A580,
+A380) and the Data Center GPU Max (Xe-HPC, defaults of its own since 2026-11-21) run the same engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never takes; Alchemist cards take the Arc
 140T's preset (H8 on the 8-lane XMX GEMM). Measured by users (Qwen3.8 27B GSQ-RCO IQ3_S unless named):
 - **One Pro B60** ([issue #4](https://github.com/rizagp/inferzero/issues/4)): 4K prompt 1,874 tok/s under Linux with the
   FFN's gate and up in one GEMM launch (skipzx-lab, issue #57, release 2026.11.20.03, where it is the default; 1,800
@@ -176,7 +176,8 @@ engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never t
   `ARC_GEMM_SPLIT=17`, the default on Alchemist since 2026.11.18.02), generation 21.6-22.7 tok/s, 30.1-31.3 with MTP, with `ARC_BATCH=64`, the default on Alchemist on Windows since 2026.11.18.08 and under Linux since 2026.11.21.06 (12.6-12.8 without).
   Qwen3.5 4B: 4K prompt 4,821 tok/s through the preset (2026.11.18.02, the default since 2026.11.18.03), generation
   37.8-38.2; Qwen3.5 9B: 2,969-3,017 (2026.11.17.08). Under Linux (skipzx-lab, issue #45, release 2026.11.18.08,
-  xe driver, the card held to 150 W): 27B 4K prompt **1,528 tok/s** (the copy into local memory with its addresses set once, 2026.11.21.10's default; 1,491 with main d252b86's, the 32 x 32 tile through local memory, the default since
+  xe driver, the card held to 150 W): 27B 4K prompt **1,772-1,774 tok/s** with the matrix instructions in their split
+  form (`ARC_GEMM_XW_DPASW`, the default on Alchemist since 2026-11-23; 1,703.7-1,715.0 without), 1,528 tok/s (the copy into local memory with its addresses set once, 2026.11.21.10's default; 1,491 with main d252b86's, the 32 x 32 tile through local memory, the default since
   2026-11-21; 1,289 before it, with a tile per GEMM shape and
   the 32 x 16 GEMMs' reads one step ahead; 16K 1,190), generation 22.4-22.9 tok/s, **48.6 with MTP** on a real coding prompt (2026-11-21); 4B 80.7-82.1 (105.7 with MTP), 9B 51.2-51.6 (84.4).
 - **Arc 140T** (the Core Ultra 9 285H's iGPU, [issue #5](https://github.com/rizagp/inferzero/issues/5)): 4K prompt
@@ -207,7 +208,9 @@ engine, with switches of their own in `zero/xe2/` that the laptop's iGPU never t
     81, a host round trip each. `ARC_TP_DEVSYNC=1` (opt-in since 2026.11.24.02, hibagus) lets the GPUs meet on their
     own (two Pro B70s with `ARC_TP_P2P=1`: +7-10 %); not measured on two A770s yet (no peer access there).
   - A slow link sets the pace: with one card in an x4 slot at 2.4 GB/s (issue #19, the 27B UD-Q5_K_XL) the prompt over
-    2 cards is half of one card's (620 against 1,223 tok/s). A layer split for such links is planned, not built.
+    2 cards is half of one card's (620 against 1,223 tok/s). For such links, `--split layer` gives each GPU a range
+    of layers instead (since 2026-11-21; Qwen dense, standard MoE, Flash Next and Qwen4): on two A770s, one in a PCIe
+    3.0 x4 slot, Qwen4 generated 42.0 tok/s against the tensor split's 16.9 (lact-lab, #151, 2026-12-10).
   - Batched slots work over a split model.
   - A GPU that hangs makes the request fail and `/health` answer 503 with `"status": "error"` (a model that loads
     answers 503 too, with `"loading"` or `"compiling"`); the server itself stays up.
