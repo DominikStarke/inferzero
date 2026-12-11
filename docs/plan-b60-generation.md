@@ -114,7 +114,8 @@ Each is a plan key, off by default on every kind, decided per kind by the sweep 
 
   The design takes (ii) first, since it is simpler. If the KL is not at the noise floor (~1e-5), it goes to (i). Two
   launches less a layer.
-- **2c, `comb`: launch 9 into moe_down's epilogue, by the last tile to finish each row group.** This is `fcomb`'s
+- **2c, `comb`: launch 9 into moe_down's epilogue, by the last tile to finish each row group. Dropped (2026-12-11):**
+  built on `feat/moe-comb`, not merged; why is in [before-after.md](before-after.md). The design was: this is `fcomb`'s
   pattern (`ops_attn.cl`), with its memory-model note. Each work-group writes its slot's rows, then a device-scope
   release fence, the sub-group barrier and one count per row group (`E / rows` counters, zeroed when made). The
   work-group that reads NU - 1 (NU with 2b) takes an acquire and computes exactly `moe_combine`'s expression for its
@@ -132,29 +133,28 @@ Each is a plan key, off by default on every kind, decided per kind by the sweep 
 - **2e (accuracy, separate): the router as Q8 rows**, opt-in, with the KL checked in both modes before any default.
   It is not in the launch count; it is the f32 router's bytes (0.53 ms on the B60).
 
-After 2a-2c, a one-token layer runs 5 launches (router_sh, router, route, gate / up, down) instead of 9: 160 fewer a
-Qwen4 token (820 now on the laptop). The plan's ~2 ms a token on the B60 needs 2d as well: the five small launches
-are 0.73 ms, and the rest is gate / up and down at 33 % / 26 % of the bandwidth.
+After 2a and 2b, a one-token layer runs 6 launches (router_sh, router, route, gate / up, down, `moe_combine`) instead of
+9: 120 fewer a Qwen4 token (820 on the laptop before 2a). The plan's ~2 ms a token on the B60 needs 2d as well: the
+five small launches are 0.73 ms, and the rest is gate / up and down at 33 % / 26 % of the bandwidth.
 
 ### Where it goes
 
-- The plan keys: `ARC_MOE_PLAN=qin=1,shd=1,comb=1` parsed in `zero/gemm` like `ARC_ATTN_PLAN` (left-out values
+- The plan keys: `ARC_MOE_PLAN=qin=1,shd=1` parsed in `zero/gemm` like `ARC_ATTN_PLAN` (left-out values
   noted), defaults per kind in `kind_defaults.h` (a `KindMoe` part of the entry), read by `plan_experts`
   (`zero/gemm/strategies/expert.h`), printed in its `ARC_GEMM_PLAN` line. 2d's choice in the same plan, with
   `ARC_MOE_GR_*` / `ARC_MOE_RL_*` still overriding it. A new switch: `gen-switch-list` and the registry.
-- The kernels: `decode_moe.cl` `moe_down_q` under `-DDN_QIN` (2a's `Q2F` form), `-DDN_SH` (2b), `-DDN_COMB` (2c).
-  Each `#error`s on what it does not support (the split's partial tile lists: 2c only where the launch has the whole
-  layer, so not with `ARC_XSPLIT`'s two launches or `ARC_XCPU`'s CPU slots, whose `my_` rows arrive after the GPU's).
+- The kernels: `decode_moe.cl` `moe_down_q` under `-DDN_QIN` (2a's `Q2F` form), `-DDN_SH` (2b).
+  Each `#error`s on what it does not support.
 - `tests/test_moe_plan.cpp`: the keys, the defaults per kind, the left-out values, 2d's choice on the B60's,
   the laptop's and an A770's thread counts.
 
 ### The sweep's part: `gpu_sweep -MoeDec` / `--moe-dec`
 
 The same shape as `-AttnDec`:
-- candidates are the forms off the kind's default: `qin`, `shd`, `comb`, the three together, and 2d's form;
+- candidates are the forms off the kind's default: `qin`, `shd`, the two together, and 2d's form;
 - each is run A B B A as tg128 after 512 and 4K prompts, with `--prof-gen`;
 - the table gives tok/s, the MoE kernels' ms (gate / up, down, and the small launches it removes), the launches a
-  token, and the logits at 4K: "same" for 2a / 2c / 2d, the KL for 2b;
+  token, and the logits at 4K: "same" for 2a / 2d, the KL for 2b;
 - `-Quick` keeps 512 only.
 
 The run sets `ARC_XCPU=0`, so the split's lists don't vary the logits (the facts below). The same owners run it with
@@ -162,7 +162,7 @@ The run sets `ARC_XCPU=0`, so the split's lists don't vary the logits (the facts
 
 ### Order and checks
 
-1. 2a (bit for bit), then 2c (bit for bit), each with the laptop's dump and spill checks (mtl, bmg-g21 / -g31 with
+1. 2a (bit for bit; 2c after it was built and dropped), with the laptop's dump and spill checks (mtl, bmg-g21 / -g31 with
    ocloc 26.40, dg2), a before-after row and the launch budget.
 2. 2d with its test cases.
 3. 2b with the KL check.
