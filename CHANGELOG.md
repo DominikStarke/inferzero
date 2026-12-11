@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-11 (unreleased)
+- **Linux: what to do when the server hangs at startup on a card without a monitor (#148).** On an Arc Pro B50 in a
+  Proxmox VM, the `xe` driver's search for a monitor blocked the server. The Linux part of
+  [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by
+  sheetsg77).
+
 
 - **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates ~1 % faster in the precise mode.** One
   launch fewer a MoE layer (`qin` below, now on by default there): on the laptop's 125H, Qwen4 35B-A3B 1.4 % faster
