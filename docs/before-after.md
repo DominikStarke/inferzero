@@ -185,8 +185,8 @@ That property is what every speed change is held to:
     only `decode_w8`'s ~37 ms (1,804 -> 1,834). So ~90 ms is overlap between kernels, which no kernel table shows. In
     the 27B's prompt the release changes only the decode and `conv_state_update` (0.3 ms) of that list
     (`gated_norm_quant` does not run there), and the release's own +5.6-6.0 % above agrees. lact-lab's A770 shows no
-    gain from `conv_state_update` and `gated_norm_quant` in a Qwen4 prompt (0.26 ms both ways; 16.2 and 16.35 ms). How one small
-    kernel's register file can change the overlap of the big ones around it is not known.
+    gain from `conv_state_update` and `gated_norm_quant` in a Qwen4 prompt (0.26 ms both ways; 16.2 and 16.35 ms).
+    How one small kernel's register file can change the overlap of the big ones around it is not known.
   - **Spills:** ocloc 26.40: the decode, dg2-g10 and arl-h, every form over 18 weight types (plain, `-DXCACHE`,
     `-DW8_MINS`, `-DIQ3T`, `SL_NSB` 2-16), 440 builds at 128 and 256; the other three kernels, dg2-g10, 10 builds: 0
     scratch messages. The laptop's driver agrees on the decode forms the 27B, 35B and Qwen4 take at 256
