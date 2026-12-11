@@ -2,7 +2,7 @@
 
 ## 2026-12-11 (unreleased)
 
-- **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 / Flash Next generate ~1 % faster in the precise mode.** One
+- **Core Ultra 100H iGPUs (Meteor Lake, Xe-LPG): Qwen4 generates ~1 % faster in the precise mode.** One
   launch fewer a MoE layer (`qin` below, now on by default there): on the laptop's 125H, Qwen4 35B-A3B 1.4 % faster
   after a 4K prompt and 0.9 % after 512, the MoE kernels 4 % shorter; the fast mode about the same speed. The same
   output bit for bit. `ARC_MOE_PLAN=qin=0` gives the old form. The Arc 140T and other GPUs: unchanged.
