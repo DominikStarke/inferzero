@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-11 (unreleased)
+## 2026-12-11: released as 2026.12.11.02
 
 - **Arc A770 / A750: Qwen4 and Flash Next generate ~2.5 % faster in the precise mode.** The attention for one token
   runs one sub-group a work-group instead of 16, as on the Core Ultra 100H: on hansong80's A770, Qwen4 35B-A3B 37.7 ->
