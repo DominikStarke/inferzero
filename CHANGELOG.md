@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-12 (unreleased)
+## 2026-12-12: released as 2026.12.12.01
 
 - **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention
   layer. The same output bit for bit. On a Core Ultra 5 125H the step before each layer's attention takes a third of
@@ -16,7 +16,8 @@
 - **Arc A770 / A750 (and any GPU whose driver spills it): a smaller form of the 27B's prompt GEMM against a spill.**
   An A770's driver printed "kernel gemm spills 256 bytes per thread" on every 27B prompt (lact-lab, #125). The engine
   now rebuilds that kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for
-  another GEMM form. The same output bit for bit; drivers that do not spill it keep the build they had. Not yet confirmed on that card.
+  another GEMM form. The same output bit for bit; drivers that do not spill it keep the build they had.
+  Not yet confirmed on that card.
 
 - **Qwen4 35B-A3B from ISTA-DASLab's GSQ-RCO files: ~1 GB less GPU memory, and ~1 GB less read for every generated
   token.** 160 of the model's matrices (its hyper-connection mixers) are 8-bit in the file, but were loaded as 32-bit
