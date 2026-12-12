@@ -105,6 +105,13 @@ That property is what every speed change is held to:
     MaineTim's Pro B60 (Linux, #121, 7642309331), Qwen4 GSQ-RCO IQ3_S precise, tg128 after 512: 65.58 / 65.57 / 65.55
     without, 66.30 / 66.36 / 66.24 with (+1.1 %).
 
+- **2026-12-12, a one-GPU run on the best-linked of alike cards (#162)** (`ClRt::link_order`, `zero/clrt.h`)
+  - Before: the driver's first card. After: with `ARC_GPU_ORDER` not set, the first of the order a split already
+    used (`gpu_order.txt`); unlike cards, iGPUs and links within 15 % keep the driver's first.
+  - lact-lab, Windows 11, 2x A770 16 GB (GPU 0 PCIe 3.0 x4, 1.82 GB/s; GPU 1 PCIe 4.0 x16, 16.11 GB/s), driver
+    32.0.101.9175, Qwen3.5-9B UD-Q4_K_XL, one run each: load 5,613 -> 3,049 ms, tg8 48.84 -> 51.59 tok/s; the logits
+    equal (SHA256 18A29644F061F6A7...).
+
 - **2026-12-12, one token's expert forms on a Pro B60, precise mode: the defaults stay** (MaineTim, Linux,
   2026.12.12.01, #121, 7642309331; Qwen4 GSQ-RCO IQ3_S, tg128 after 512, three measured runs each in a mirrored order):
   defaults 65.58 / 65.57 / 65.55 tok/s; `ARC_MOE_GR_GU=2` 64.86 / 64.75 / 64.83 (-1.1 %); `ARC_MOE_RL_DN=2` 64.98 /

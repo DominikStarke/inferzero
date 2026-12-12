@@ -9,6 +9,12 @@
   comes from the model file or its own, and reads its experts where they have a buffer of their own, which no check
   did. Logging only.
 
+- **Two or more identical Arc cards: a model on one GPU now runs on the card with the faster link.** It ran on the
+  driver's first card, also when that one sat in a slow slot. On two A770s (PCIe 3.0 x4 and 4.0 x16) a 9B loads in 3.0
+  instead of 5.6 s and generates 51.6 instead of 48.8 tok/s, the same output bit for bit (lact-lab, #162). The start
+  says which card is used. Your own choice still comes first: `ARC_GPU_ORDER=0` is the driver's first card, `1` its
+  second; in the launcher Advanced > GPU order, on Linux `--gpu-order`. Different cards keep the driver's order.
+
 - **Arc Pro B60 and the other B-series cards up to 1,280 threads (B580, B570, Pro B50 / B65): Qwen4 and Flash Next's
   fast mode back to its faster form on every file.** 2026.12.12.01 took the one-token experts' gate / up form (row
   groups of 4) away from files with Q4_K / Q5_K / IQ4_XS experts, because a B70 was slower with it. A B60 is faster
