@@ -598,11 +598,25 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   void launch_flops(uint64_t bytes, uint64_t flops, bool f16_xmx = false) {
     lb_bytes_ = bytes, lb_ops_ = flops, lb_xmx_ = f16_xmx, lb_kind_ = f16_xmx ? 2 : 1;
   }
+  // (--prof-gen of a drafted generation: each launch also under the part of the step it belongs to, so a kernel the
+  //  drafter and the verification pass share can be told apart; prof_ms and the others above keep their names and sums.
+  //  kDraft: mtp_draft and every pass of the MTP block (its rows of accepted drafts, its upkeep in a plain step))
+  enum ProfPart : uint8_t { kPlain, kDraft, kVerify, kSettle, kProfParts };
+  struct PartStat { double ms = 0, bytes = 0; int n = 0, nb = 0; };  // (nb: the launches whose bytes are known)
+  std::map<std::string, std::array<PartStat, kProfParts>> prof_parts;
+  uint8_t prof_part_ = kPlain;
+  struct PartScope {
+    uint8_t &p, was;
+    PartScope(Engine& e, ProfPart q) : p(e.prof_part_), was(e.prof_part_) { p = q; }
+    ~PartScope() { p = was; }
+    PartScope(const PartScope&) = delete;
+    PartScope& operator=(const PartScope&) = delete;
+  };
   // (--prof only: the current MoE chunk's slots per expert, engine_moe.h; empty when not profiling or not known)
   std::vector<int> prof_cnt_;
   void prof_clear() {
     prof_ms.clear(), prof_n.clear(), prof_bytes.clear(), prof_ops.clear(), prof_ops_x.clear(), prof_nb.clear();
-    prof_ops_f.clear(), prof_ops_h.clear();
+    prof_ops_f.clear(), prof_ops_h.clear(), prof_parts.clear();
   }
   // (runz's --prof on a tensor split: a shard's pending events into prof_ms, on its own GPU (zrt::cur set by the caller);
   //  the shards' passes do not collect them themselves)
@@ -1790,7 +1804,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     CL_CHECK(clEnqueueNDRangeKernel(cl_.queue, k, dims, nullptr, gws, lws, 0, nullptr, profile ? &e : nullptr));
     if (profile) {
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
-                         lb_bytes_, lb_ops_, lb_xmx_, lb_kind_});
+                         lb_bytes_, lb_ops_, lb_xmx_, lb_kind_, prof_part_});
       prof_kn[events_.back().n].insert(k->name);
     }
     if (plan_on()) {  // (after the launch: the group size clrt chose is set)
@@ -1810,8 +1824,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (!profile) return;
     clFinish(cl_.queue);
     for (auto& ev : events_) {
-      prof_ms[ev.n] += ClRt::event_ms(ev.e);
+      const double ms = ClRt::event_ms(ev.e);
+      prof_ms[ev.n] += ms;
       prof_n[ev.n]++;
+      PartStat& ps = prof_parts[ev.n][ev.part];
+      ps.ms += ms, ps.n++;
+      if (ev.bytes) ps.bytes += (double)ev.bytes, ps.nb++;
       if (ev.bytes) {
         prof_bytes[ev.n] += (double)ev.bytes, prof_nb[ev.n]++;
         (ev.kind == 1 ? prof_ops_f : ev.kind == 2 ? prof_ops_h : ev.xmx ? prof_ops_x : prof_ops)[ev.n] += (double)ev.ops;

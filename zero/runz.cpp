@@ -292,6 +292,44 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
   return b;
 }
 
+// --prof-gen of a drafted generation: the same launches apart by the part of the step, after the table above, whose
+// rows and names stay as they are. (A row here has a "|" after its name, so the scripts that read the first table skip it.)
+static void print_draft_parts(Engine& e, int steps) {
+  static const char* const nm[Engine::kProfParts] = {"plain", "drafting", "verification", "roll-back"};
+  std::array<Engine::PartStat, Engine::kProfParts> sum{};
+  std::vector<std::pair<double, std::string>> rows;
+  for (const auto& [n, ps] : e.prof_parts) {
+    double ms = 0;
+    for (int i = 0; i < Engine::kProfParts; ++i) {
+      ms += ps[i].ms;
+      sum[i].ms += ps[i].ms, sum[i].bytes += ps[i].bytes, sum[i].n += ps[i].n, sum[i].nb += ps[i].nb;
+    }
+    rows.push_back({ms, n});
+  }
+  std::sort(rows.rbegin(), rows.rend());
+  const auto cell = [&](const Engine::PartStat& p) {
+    char b[96];
+    if (!p.n) return std::string(" | ") + std::string(31, ' ') + "-";
+    snprintf(b, sizeof b, " | %8.3f ms %6.1f x %9.3f MB%s", p.ms / steps, (double)p.n / steps, p.bytes / 1e6 / steps,
+             p.nb == p.n ? " " : "*");
+    return std::string(b);
+  };
+  printf("drafted steps, GPU time by part, per step (%d steps): ms, launches, bytes read + written "
+         "(*: not all known)\n", steps);
+  std::string h = "  part                ", t = "  all kernels         ";
+  for (int i = 1; i < Engine::kProfParts; ++i) {
+    char b[64];
+    snprintf(b, sizeof b, " | %-32s", nm[i]);
+    h += b, t += cell(sum[i]);
+  }
+  printf("%s\n%s\n", h.c_str(), t.c_str());
+  for (const auto& [ms, n] : rows) {
+    printf("  %-20s", n.c_str());
+    for (int i = 1; i < Engine::kProfParts; ++i) printf("%s", cell(e.prof_parts[n][i]).c_str());
+    printf("\n");
+  }
+}
+
 // With ARC_GRF set (the register-file sweep, bench/gpu_sweep -Grf): each profile row's kernels by their build names,
 // the names ARC_GRF's list takes ("grf-names <row>: <kernel> ..."; not a table row)
 static void print_grf_names(Engine& e, const std::vector<std::pair<double, std::string>>& rows) {
@@ -1099,6 +1137,7 @@ static int run_main(int argc, char** argv) {
   EngineOptions eo;
   bool prof = false, show = false, prof_gen = false, kl_decode = false, slots_check = false, must_fit = false;
   bool sample_check = false;
+  int prof_steps = 0;  // (the drafted steps --prof-gen's table covers, for print_draft_parts)
   int bench_batch = 0;
   std::string split_mode = "tensor";  // (--split tensor | layer: zero/mgpu/engine_tp.h or engine_pp.h)
   std::vector<double> split_shares;   // (--tensor-split a,b,...: each GPU's share of the layers with --split layer)
@@ -2683,6 +2722,14 @@ static int run_main(int argc, char** argv) {
     auto t1 = std::chrono::steady_clock::now();
     int steps = 0, accepted = 0, drafted = 0, copy_steps = 0, copy_drafted = 0, copy_accepted = 0;
     double mtp_draft_ms = 0, mtp_verify_ms = 0, mtp_done_ms = 0;  // (where an MTP step's time goes, 2026-11-18)
+    // (ARC_LAUNCH_STATS=1: each part's launches and host waits; the verification passes by their rows)
+    struct StepPart { uint64_t ln = 0, sy = 0; } sp_draft, sp_verify, sp_done;
+    std::map<int, int> verify_rows;
+    const auto sp_add = [](StepPart& p, uint64_t& ln, uint64_t& sy) {
+      const uint64_t l = zrt::launch_n, s = zrt::sync_n;
+      p.ln += l - ln, p.sy += s - sy;
+      ln = l, sy = s;
+    };
     if (eng.has_mtp) {
       // speculative decoding with the MTP block: up to two drafts per step, verified by one main-model pass
       const size_t V = eng.hp.n_vocab;
@@ -2699,13 +2746,17 @@ static int run_main(int argc, char** argv) {
         gen.push_back(tok);
         if (tok == vocab.eos || (int)gen.size() >= n_gen) break;
         const auto c0 = std::chrono::steady_clock::now();
+        uint64_t s_ln = zrt::launch_n, s_sy = zrt::sync_n;
         hist.resize(toks.size());
         hist.insert(hist.end(), gen.begin(), gen.end() - 1);
         const std::vector<int> drafts = eng.mtp_draft(tok, eng.opt.mtp_drafts, &hist);
         const bool copied = eng.last_draft_copy();
         const auto c1 = std::chrono::steady_clock::now();
+        sp_add(sp_draft, s_ln, s_sy);
         const auto& lv = eng.verify(tok, drafts);
         const auto c2 = std::chrono::steady_clock::now();
+        sp_add(sp_verify, s_ln, s_sy);
+        ++verify_rows[1 + (int)drafts.size()];
         mtp_draft_ms += std::chrono::duration<double, std::milli>(c1 - c0).count();
         mtp_verify_ms += std::chrono::duration<double, std::milli>(c2 - c1).count();
         int acc = 0, next = argmax_row(lv, 0);
@@ -2721,6 +2772,7 @@ static int run_main(int argc, char** argv) {
         const auto c3 = std::chrono::steady_clock::now();
         eng.verify_done(acc);
         mtp_done_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c3).count();
+        sp_add(sp_done, s_ln, s_sy);
         ++steps;
         drafted += (int)drafts.size();
         accepted += acc;
@@ -2769,6 +2821,19 @@ static int run_main(int argc, char** argv) {
     if (steps)
       printf("MTP time: drafting %.1f ms, verification %.1f ms (%.1f ms a pass), verify_done %.1f ms\n", mtp_draft_ms,
              mtp_verify_ms, mtp_verify_ms / steps, mtp_done_ms);
+    if (steps && (zrt::launch_stats || prof_gen)) {
+      std::string vr;
+      for (const auto& [r, n] : verify_rows)
+        vr += (vr.empty() ? "" : ", ") + std::to_string(n) + " of " + std::to_string(r) + " rows";
+      printf("drafted steps: %d; verification passes: %s\n", steps, vr.c_str());
+    }
+    if (steps && zrt::launch_stats) {
+      const double ns = steps;
+      printf("per drafted step%s: drafting %.1f launches, %.1f host waits; verification %.1f, %.1f; "
+             "verify_done %.1f, %.1f\n", prof_gen ? " (the profile's own waits included)" : "", sp_draft.ln / ns,
+             sp_draft.sy / ns, sp_verify.ln / ns, sp_verify.sy / ns, sp_done.ln / ns, sp_done.sy / ns);
+    }
+    if (prof_gen) eng.collect_profile_pub(), prof_steps = steps;  // (the last verify_done's launches)
     if (eng.dsp_on() && eng.dsp_cmp_n_)  // (ARC_DSP_CMP=1: the GPU chain's drafts against the host's)
       printf("DSpark compare: %llu of %llu drafts the same on the GPU chain as on the host's (up to the first that differs)\n",
              (unsigned long long)eng.dsp_cmp_same_, (unsigned long long)eng.dsp_cmp_n_);
@@ -2791,6 +2856,7 @@ static int run_main(int argc, char** argv) {
       printf("  %-20s %8.2f ms  %5.1f%%  (%d launches)%s\n", n.c_str(), ms, 100 * ms / total, eng.prof_n[n],
              prof_bw(eng, n, ms).c_str());
     print_grf_names(eng, rows);
+    if (prof_steps) print_draft_parts(eng, prof_steps);
   }
   return 0;
 }
