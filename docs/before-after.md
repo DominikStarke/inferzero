@@ -115,6 +115,32 @@ That property is what every speed change is held to:
     32.0.101.9175, Qwen3.5-9B UD-Q4_K_XL, one run each: load 5,613 -> 3,049 ms, tg8 48.84 -> 51.59 tok/s; the logits
     equal (SHA256 18A29644F061F6A7...).
 
+- **2026-12-12, `ARC_XALL` for passes of 2-8 rows too, bit for bit** (`zero/engine_moe.h`: verification passes and
+  batched slots, where every expert is in the GPU's cache)
+  - The laptop's 125H, default settings, `tests/draft_prompt_code.txt`, `ARC_XALL=0` against the default:
+
+    | Model | Run | Logits, both | Drafts accepted | Host waits a token, off -> on |
+    |---|---|---|---|---|
+    | Qwen3.6-35B-A3B UD-IQ4_XS, all cached | `--mtp`, 96 tokens | DA7137B32EEC16C8 | 71 of 115 | 16.0 -> 4.4 |
+    | | plain, 48 tokens | B2F13FB65126A6FB | - | 41.0 -> 1.0 (as before 12-12) |
+    | Qwen4-35B-A3B UD-IQ4_XS, partly cached | `--mtp`, 48 tokens | FCD34C1189668EBA | 32 of 47 | 19.9 -> 19.9 |
+
+    `--slots-check` passes both ways on both models, with `--mtp` too on the 35B.
+  - The 35B `--mtp`, 256 tokens, A B B A (A off): 35.42 / 36.44 / 36.35 / 36.08 tok/s, waits 14.4 -> 3.8 a token. +1.8 %
+    with the two A runs 1.9 % apart: not clear on the laptop. No discrete card measured.
+- **2026-12-12, `ARC_MTP_VOCAB=32768` on Qwen4: stays opt-in** (no code change)
+  - The laptop, Qwen4-35B-A3B UD-IQ4_XS, fast, `--mtp`, A B B A (A: the whole head), 256 tokens (Chinese 100). The text
+    was the same in all four runs of each prompt:
+
+    | Prompt | Drafts accepted, A -> B | tok/s, A B B A | Drafting, ms, A B B A |
+    |---|---|---|---|
+    | code | 183 of 211 -> 182 of 214 | 26.16 / 32.84 / 33.30 / 29.74 | 1,995 / 868 / 870 / 1,938 |
+    | story | 124 of 306 -> 116 of 325 | 15.92 / 19.38 / 19.71 / 17.95 | 2,761 / 1,112 / 1,138 / 2,730 |
+    | a Chinese story | 39 of 138 -> 25 of 162 | 12.88 / 13.09 / 14.15 / 15.02 | 1,359 / 617 / 618 / 1,317 |
+
+    The A runs are 13-17 % apart, so no percentage. On code and the story both B runs beat both A runs; on Chinese no
+    gain and far fewer drafts accepted, which is why it is no default. A B70 to measure on code (#122).
+
 - **2026-12-12, one token's expert forms on a Pro B60, precise mode: the defaults stay** (MaineTim, Linux,
   2026.12.12.01, #121, 7642309331; Qwen4 GSQ-RCO IQ3_S, tg128 after 512, three measured runs each in a mirrored order):
   defaults 65.58 / 65.57 / 65.55 tok/s; `ARC_MOE_GR_GU=2` 64.86 / 64.75 / 64.83 (-1.1 %); `ARC_MOE_RL_DN=2` 64.98 /
