@@ -293,7 +293,8 @@ static std::string prof_bw(Engine& e, const std::string& n, double ms) {
 }
 
 // --prof-gen of a drafted generation: the same launches apart by the part of the step, after the table above, whose
-// rows and names stay as they are. (A row here has a "|" after its name, so the scripts that read the first table skip it.)
+// rows and names stay as they are. (A row here has a "|" after its name, so the scripts that read the first table skip
+// it.)
 static void print_draft_parts(Engine& e, int steps) {
   static const char* const nm[Engine::kProfParts] = {"plain", "drafting", "verification", "roll-back"};
   std::array<Engine::PartStat, Engine::kProfParts> sum{};
