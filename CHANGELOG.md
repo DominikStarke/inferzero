@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-12 (unreleased)
+
+- **Arc Pro B60 and the other B-series cards up to 1,280 threads (B580, B570, Pro B50 / B65): Qwen4 and Flash Next's
+  fast mode back to its faster form on every file.** 2026.12.12.01 took the one-token experts' gate / up form (row
+  groups of 4) away from files with Q4_K / Q5_K / IQ4_XS experts, because a B70 was slower with it. A B60 is faster
+  with it on the same Qwen4 UD-Q4_K_XL: 73.2 against 72.3 tok/s (skipzx-lab, #122). It is the card's size that
+  decides, not the weight type: cards of the B60's size and smaller have it for every type again (only the B60 is
+  measured), a B70 only for the codebook types (IQ1 / IQ2 / IQ3), not measured there yet. The same output bit for bit.
+  `ARC_MOE_RL_GU=1` / `=4` still force either.
+
+- **Arc A770 / A750: dense models generate ~1 % faster.** The 27B on two A770s: 22.80 -> 23.06 tok/s (lact-lab,
+  Windows) and 22.52 -> 22.80 (skipzx-lab, Linux), measured with `ARC_GVROWS=2`, now the default there for dense
+  models' single tokens (a drafter's verification passes keep their form). The same output bit for bit.
+
+- **Arc 140T / 130T: faster generation.** The one-token matrix products use 256 registers a thread. Measured with
+  `ARC_GEMV_GRF=256`: Qwen4 in the fast mode +2.8 % on UD-Q4_K_XL (pengsolaris) and about +10 % on UD-IQ4_XS (tof06),
+  the 27B about +5 % (tof06). The same output bit for bit. `ARC_GEMV_GRF=128` gives the old form.
+
 ## 2026-12-12: released as 2026.12.12.01
 
 - **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention

@@ -765,7 +765,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  2026-11-08, ~0.35 GB on the 27B)
     p140_ = p140_wanted();  // (the Arc 140T preset, zero/xe2/engine_xe2.h: it needs H8)
     if (!p140_ && p140_off_resident() && !opt.dry)  // (why it is off where it would apply: issue #35, an A770's 4B)
-      zlog::eprintf("inferzero: Arc 140T preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
+      zlog::eprintf("inferzero: XMX + H8 preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
                     "--budget 0 decodes them just in time and turns it on\n", opt.w8_budget_gb);
     h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/xe2/engine_xe2.h)
     // (replay, the generation steps from recorded mutable command lists, was removed on 2026-12-05 (the user): neutral
@@ -917,7 +917,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     if (p140_ && first_for_device("p140")) {
       const bool res = p140_res_;
-      zlog::eprintf("inferzero: Arc 140T preset: XMX + H8 for prompt chunks of %d+ tokens, %s DP4a below (ARC_140T=0: off)\n",
+      zlog::eprintf("inferzero: XMX + H8 preset (Arc 140T, A-series): for prompt chunks of %d+ tokens, %s DP4a below "
+                    "(ARC_140T=0: off)\n",
                     p140_min(res), res ? "resident" : "just-in-time");
     }
     if (!opt.dry) x16_init();  // (the f16 XMX prompt GEMM: zero/xe2/engine_xe2.h)

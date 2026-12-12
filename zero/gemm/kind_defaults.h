@@ -208,6 +208,9 @@ struct GpuDefaults {
   // projection's row groups (both modes), gate / up's rows a sub-group in two passes (the precise mode) and its row
   // groups in one (the fast mode). Set for the B-series in defaults_for; ARC_MOE_* still win
   int moe_hc_rl_dn = 0, moe_hc_gr_gu_2p = 0, moe_hc_rl_gu_1p = 0;
+  bool moe_hc_rl_gu_any = false;  // moe_hc_rl_gu_1p for every expert type, not only the codebook ones (by threads)
+  int gemv_v_rows = 0;      // dense models, one token: gemv_v's rows a sub-group, as ARC_GVROWS (0: by type)
+  bool gemv_grf256 = false;  // the one-token GEMV in 256 registers, as ARC_GEMV_GRF=256
   bool moe_grf128 = false;  // moe_gemm's tiles in 128 registers: the entry's, where DPAS is offered
   // the W8 tile's layouts with mins (gemm.cl QTYPE 102 / 103) at their former tokens a step (TP 16 / 8): the kinds with
   // 64-byte registers (the entry's lanes16), where those forms never spilled (ocloc 26.40, bmg-g21 / bmg-g31 / lnl-m /
@@ -323,10 +326,22 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  precise, generation +1.6 %. Precise: ARC_MOE_GR_GU=4 + ARC_MOE_RL_DN=4; fast: ARC_MOE_RL_GU=4 + ARC_MOE_RL_DN=4,
   //  not GR_GU=4, whose one-pass form spilled at 128 registers there. One token only (GR_GU's switch also sets the
   //  prompt tiles' rows; this default does not). Bit for bit on the laptop (docs/before-after.md 2026-12-10). The kind
-  //  holds the B580 / B570 / Pro B50 / B65 / B70 too: unmeasured there, their owners asked to confirm. The fast gate /
-  //  up R 4 only for the codebook types since 2026-12-12 (a B70's Q4_K / Q5_K experts slower with it, #122): see
-  //  plan_experts, zero/gemm/strategies/expert.h)
-  if (k == Kind::Xe2HPG) d.moe_hc_rl_dn = 4, d.moe_hc_gr_gu_2p = 4, d.moe_hc_rl_gu_1p = 4;
+  //  holds the B580 / B570 / Pro B50 / B65 / B70 too, their owners asked to confirm.
+  //  The fast gate / up by the thread count since 2026-12-12: with R 4 a token's launch is 1,024 sub-groups, 0.8 of a
+  //  B60's 1,280 threads and 0.5 of a B70's 2,048. Qwen4 UD-Q4_K_XL, moe_gateup over 128 tokens, R 4 against R 1: a
+  //  B60 177.7 / 201.6 ms (skipzx-lab, #122), a B70 238 / 168 ms, and 174 / 163 on UD-IQ4_XS (WitcherWanderer, #122).
+  //  So R 4 for every type up to 1,280 threads; above, only for the codebook types, as before: unmeasured there)
+  if (k == Kind::Xe2HPG) {
+    d.moe_hc_rl_dn = 4, d.moe_hc_gr_gu_2p = 4, d.moe_hc_rl_gu_1p = 4;
+    d.moe_hc_rl_gu_any = threads > 0 && threads <= 1280;
+  }
+  // (Alchemist, 2026-12-12, the 27B GSQ IQ3_S tg128, A B B A, #125: 22.80 -> 23.06 tok/s (lact-lab, Windows), 22.52 ->
+  //  22.80 (skipzx-lab, Linux), kernels batched as by default. Dense models only: hansong80's
+  //  Qwen4 the same either way)
+  d.gemv_v_rows = k == Kind::XeHPG ? 2 : 0;
+  // (the 140T / 130T, 2026-12-12, A B B A, #127: Qwen4 fast UD-Q4_K_XL 18.38 -> 18.90 tok/s (pengsolaris, Linux),
+  //  UD-IQ4_XS about +9.7 % and the 27B GSQ IQ3_S about +5 % (tof06, Windows). Slower on the B-series and a Max)
+  d.gemv_grf256 = k == Kind::XeLPGPlus;
 
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
