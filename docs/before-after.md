@@ -125,6 +125,9 @@ That property is what every speed change is held to:
   - Spills, ocloc 26.40, `gemv` / `gemv_v` at 1, 2 and 4 rows, 15 types, plain and two-pass: 0 scratch messages at 256
     on arl-h in every form; 0 on dg2-g10 at 2 rows and 128.
   - The new builds themselves are not measured on these cards yet; the switches they equal are.
+  - Bit for bit on the laptop (512-token prompt, 24 tokens): the 27B 6385AA688380101B on main, with this change, and
+    with `ARC_GVROWS=2` or `ARC_GEMV_GRF=256`; Qwen4 UD-IQ4_XS fast 9420ED2AF0E41FE4 on main, with this change, and
+    with `ARC_MOE_RL_GU=4` or `ARC_GEMV_GRF=256`. The laptop's own defaults do not change; no spill line in any run.
 
 - **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)** (corrected above: the
   card's size decides, not the type)
