@@ -24,6 +24,11 @@
   `ARC_GEMV_GRF=256`: Qwen4 in the fast mode +2.8 % on UD-Q4_K_XL (pengsolaris) and about +10 % on UD-IQ4_XS (tof06),
   the 27B about +5 % (tof06). The same output bit for bit. `ARC_GEMV_GRF=128` gives the old form.
 
+- **Arc A-series and B-series: Qwen models generate 1-3 % faster.** The rotary angles are now computed once a pass
+  there by default (`ARC_ROPE_TAB`, opt-in in 2026.12.12.01). The 27B on an A770: 22.6 -> 23.2 tok/s (lact-lab);
+  Qwen4 in the precise mode on a Pro B60: 65.6 -> 66.3 (MaineTim). The other cards of both series are not measured.
+  The same output bit for bit; 2 MB more GPU memory at a chunk of 8,192. `ARC_ROPE_TAB=0` turns it off.
+
 - **Opt-in: `ARC_HC_DOWN_WAVE=1`, for Qwen4 on an Arc Pro B70.** One of Qwen4's mixer steps started 2,176 GPU threads
   a launch where a B70 has 2,048, so a few ran after the others. With the switch the same work fits in 2,048. The same
   output bit for bit. Not measured on a B70 yet (#122).

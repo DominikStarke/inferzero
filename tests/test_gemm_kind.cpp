@@ -55,6 +55,9 @@ int main() {
                                       d(K::XeLPG, 896).gemv_v_rows == 0);
   def("the one-token GEMV at 256 on the 140T only",
       d(K::XeLPGPlus, 1024).gemv_grf256 && !d(K::XeLPG, 896).gemv_grf256 && !d(K::XeHPG, 4096).gemv_grf256);
+  def("the rotary table on Alchemist and the B-series, not on the iGPUs",
+      d(K::XeHPG, 4096).rope_tab && d(K::Xe2HPG, 1280).rope_tab && d(K::Xe2HPG, 2048).rope_tab &&
+          !d(K::XeLPG, 896).rope_tab && !d(K::XeLPGPlus, 1024).rope_tab && !d(K::Xe3LPG, 0).rope_tab);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails ? 1 : 0;
 }
