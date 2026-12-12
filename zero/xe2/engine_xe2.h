@@ -271,7 +271,7 @@
   // (125H, 32 GB) now caches all of the 35B's and Inkling 2 Mini's experts. With ARC_XALL=1 they were bit for bit, host
   // waits 41 -> 1 and 49 -> 1 a token, and tg A B B A 21.39 / 21.50 -> 22.24 / 21.82 and 11.33 / 11.33 -> 11.52 /
   // 11.52 tok/s (docs/design-step-waits.md). A model not all cached (Flash Next) checks all_in once a token and goes on
-  // as before. ARC_XALL=0 / 1
+  // as before. Since 2026-12-12 also the passes of 2-8 rows (verification, batched slots). ARC_XALL=0 / 1
   // ARC_GDN_L1PF (zero/engine_load.h, kernels/ops.cl gdn_recur): token t+D's DeltaNet operands prefetched into L1.
   // 2 by default on discrete cards since 2026-11-15: a Pro B70's 27B 4K prompt, gdn_recur 293 -> 263 ms, 2,216 ->
   // 2,247 tok/s, logits identical over 18,566 tokens (joshdev-de, issue #27; 2 / 4 the same, further ahead slower).
