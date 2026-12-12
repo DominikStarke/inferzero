@@ -27,6 +27,8 @@ Columns:
 The f32 HC mixers are this file's single largest block of bytes: ~1.4 GB of the 3.56 GB a token, 5.2 ms (160 mixers in
 f32, 2 in BF16). The engine stores a mixer in Q8 only where the file's own Q8_0 / Q6_K comes back bit for bit
 (`engine_load.h` hc_mixer_weight). As Q8_0 they would be 0.37 GB, and the floor 5.6 ms (~178 tok/s): step 3b.
+**Correction, 2026-12-11:** the 160 mixers are Q8_0 in this file. The loader requantized them with other scales, which
+did not come back, and fell back to f32. It now takes the file's own blocks: exact, and the 0.37 GB above.
 
 The attention's 1.34 ms at only ~512 keys is the occupancy problem at shallow depth too: each layer's decode attention
 runs a few work-groups for 133 us, far from any byte floor. Step 1 is measured at this depth as well as at 4K and 32K.
@@ -48,8 +50,8 @@ A token takes ~1,000 launches. The small kernels between the products take 3-15 
    prologue and moe_combine in its epilogue. Each expert's sums keep their order (bit for bit where it can). The
    router as Q8 rows only with KL checked in both modes. Expected: ~2 ms a token instead of 4.6.
 3. **(b) f32 HC mixers stored as Q8_0 where they don't come back exact: measured, not taken (2026-12-11, below).**
-   Fast mode already loads every mixer as Q8_0 (`engine_load.h` `load_hc_down` / `hc_mixer_weight` keep f32 / BF16
-   rows only in precise mode), so only a precise-mode opt-in was left.
+   Not needed since the correction above: the file's mixers are Q8_0 and load exactly. (This step said that fast mode
+   loads every mixer as Q8_0. It does not: `ARC_FN_HCBF16`, on by default, keeps the exact rows in both modes.)
 
 For each step:
 - the launch budget must not go OVER;

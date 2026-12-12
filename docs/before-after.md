@@ -104,7 +104,7 @@ That property is what every speed change is held to:
 - **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)**
   (`zero/gemm/strategies/expert.h` plan_experts; the default of 2026-12-10 below):
   - A Pro B70 (#122, comment 7615741448, its kit log), Qwen4 35B-A3B UD-Q4_K_XL (gate / up Q4_K / Q5_K) fast,
-    2026.12.11.02: moe_gateup 168 -> 238 ms over 128 tokens with the default's R 4, tg128 100.4 -> 94.5 tok/s;
+    2026.12.11.01: moe_gateup 168 -> 238 ms over 128 tokens with the default's R 4, tg128 100.4 -> 94.5 tok/s;
     `ARC_MOE_RL_GU=1` alone gave the 100.4 back.
   - Why, from the code: R groups of rows a sub-group save a work-group's staging of the type's decode table
     (moe_stage). The IQ1 / IQ2 / IQ3 types stage a codebook; Q4_K / Q5_K stage none, a bare barrier, so R 4 only made
@@ -134,6 +134,63 @@ That property is what every speed change is held to:
     the same as without.
   - Speed: not measured; the A770 owner is asked for the 27B pp4096 and the spill line.
 
+- **2026-12-11, a Q8_0 file's HC mixers load as the file's own blocks** (`zero/engine_load.h` `hc_q8_rows`,
+  `src/quants.h` `copy_rows_q8_0`):
+  - Before: `hc_mixer_weight` dequantized a mixer, requantized it with each block's scale at largest / 127, and kept
+    the result only where every value came back. ISTA-DASLab's Qwen4-35B-A3B GSQ-RCO IQ3_S has its 160 main mixers in
+    Q8_0 (the file's header), and its owners' logs say "0 as Q8_0 ... 160 as f32", in both modes: the scales it was
+    quantized with are not those. The exact rows were one copy away.
+  - After: the file's blocks are copied (the padding zeros), still compared with the f32 values one by one.
+
+    | That file, calculated from the shapes | f32 | Q8_0 |
+    |---|---|---|
+    | the 160 mixers, GPU memory and read once a token | 1.38 GB | 0.37 GB |
+
+  - What they cost there (Andr010's B60, 2026-12-09, `ARC_FN_PRECISE=0`): `hc_gemm_f32` 1,032 of 2,412 ms of a 4K
+    prompt (1,650 tok/s), `hc_up1` + `hc_down1` 5.0 of 14.5 ms a generated token (65.8 tok/s). **The speed with this
+    change is not measured yet.**
+  - The prompt on that file now takes `ARC_HC_W8` on the GPU kinds that have it by default (it needs Q8 rows), so its
+    logits change there. On the UD-IQ4_XS file that form is KL 0.0038 / 0.0017 against 0.0023 / 0.0012 with f32
+    mixers (prose / code, 2026-12-08).
+  - KL on the GSQ-RCO file, the laptop (Core Ultra 5 125H), 2026-12-12: its part 1 (SHA256 4177fa74...) with the
+    UD-IQ4_XS file's part 2 (the same n-gram table, at another precision: ISTA's own n-gram file was not downloaded), so
+    these are that pair's numbers, not the published file's. Against `tools/ref_forward` (f32) on the same pair, 480
+    positions each; mean (max), same top token without the reference's near-ties (< 0.08 nats). f32: the mixers as
+    before (`ARC_HC_Q8EXACT=0`); Q8_0: this change (the prompt with `ARC_HC_W8`, the laptop's default). Q8_0 with
+    f32 inputs (`ARC_HC_W8=0`) gave f32's numbers exactly in every prompt row.
+
+    | Text, mode, pass | f32 | Q8_0 |
+    |---|---|---|
+    | prose, precise, prompt | 0.00714 (0.165), 98.5 % | 0.00666 (0.171), 98.7 % |
+    | prose, precise, token by token | 0.00666 (0.160), 98.7 % | 0.00654 (0.148), 98.7 % |
+    | code, precise, prompt | 0.00956 (0.290), 98.5 % | 0.00960 (0.269), 98.5 % |
+    | code, precise, token by token | 0.01001 (0.345), 97.6 % | 0.00989 (0.342), 97.8 % |
+    | USAGE, precise, prompt | 0.00949 (0.291), 97.9 % | 0.01013 (0.184), 97.6 % |
+    | USAGE, precise, token by token | 0.00918 (0.387), 98.1 % | 0.00864 (0.303), 98.1 % |
+    | prose, fast, prompt | 0.01963 (0.943), 94.7 % | 0.02023 (0.946), 96.9 % |
+    | prose, fast, token by token | 0.02060 (0.555), 94.3 % | 0.01804 (0.825), 95.4 % |
+    | code, fast, prompt | 0.02396 (1.043), 95.0 % | 0.02221 (1.247), 95.4 % |
+    | code, fast, token by token | 0.01854 (0.569), 95.0 % | 0.01689 (0.419), 97.6 % |
+    | USAGE, fast, prompt | 0.01707 (0.354), 96.6 % | 0.01733 (0.435), 97.2 % |
+    | USAGE, fast, token by token | 0.01910 (0.422), 96.4 % | 0.01678 (0.463), 96.4 % |
+
+    The precise mode stays under 0.015 with either; the fast mode is above it with either, as that mode is allowed
+    (up to ~0.05). The same top token is under 98 % with f32 itself on two precise rows (code token by token 446 /
+    457, USAGE prompt 457 / 467), so 98 % is this pair's limit here, not the change's. Q8_0's one row below f32's is
+    USAGE's prompt, 456 / 467: a single token in 467, with the max KL 0.291 -> 0.184. On the other eleven rows Q8_0
+    is equal or higher.
+  - The mixers' 8-bit values hold -128 in 1,062,265 of their 10,567,680 blocks, and 664,960 blocks have negative
+    scales: `hc_gemm_q8s` and the W8 GEMMs multiply signed int8 with DP4a into int32 and the scales as floats, which
+    takes both.
+  - GPU memory there (runz's line, precise / fast): 18.79 / 18.56 GiB allocated by the engine with f32 mixers, 17.84 /
+    17.61 GiB with Q8_0; every expert cached (12.98 GiB) both ways.
+  - The laptop, Qwen4 UD-IQ4_XS (82 mixers Q8_0, 80 Q6_K), before and after the same logits: precise 9AA50FBB9DF72536,
+    fast 73B43D2E7F77DB23, fast with `ARC_FN_HCBF16=0` 5C78FBE1E7DE5E20; with `--mtp` 41F66C7AFDC0CC04 /
+    1BCE8B8224B15536 (precise / fast) and the same drafts; as a split of 2 (`ARC_TP_SIM=1`) F56346DD28B59C10 /
+    544E0C8C36914589.
+  - `tests/test_quant_rows.cpp` copies blocks with such scales bit for bit, and checks that requantizing them does not.
+  - The server's automatic context is worked out again once for these models (its key: `hcb8f`).
+
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
   - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,
@@ -158,8 +215,7 @@ That property is what every speed change is held to:
   `prompt_grf`). Both: the W8 decode in front of the prompt GEMMs. Alchemist also: `gated_norm_quant`,
   `conv_state_update` and Qwen4's `hc_gate_mean_quant`, over 8 rows only. One token and 2-8 rows run the same builds as
   before, so generation should not change.
-  - **This build's own speed is not measured yet.** The owners' numbers below come from forcing registers with
-    `ARC_GRF` on earlier builds:
+  - The owners' numbers in this table come from forcing registers with `ARC_GRF` on earlier builds:
 
     | GPU | Run | Before | With it |
     |---|---|---|---|
@@ -177,9 +233,18 @@ That property is what every speed change is held to:
     but only because `ARC_XMX_TRY` builds it at 128. `attn_combine`, `gemv` and `gemv_v` run for 1-8 rows and stay at 128, the prompt's
     last row through the head included. The other three are the decode, `conv_state_update` and `gated_norm_quant`,
     all at 256 here.
-  - **Where +3.8 of the +6.0 points come from is not known.** lact-lab's A770 shows no gain from `conv_state_update`
-    and `gated_norm_quant` in a Qwen4 prompt (0.26 ms both ways; 16.2 and 16.35 ms). They are at 256 because the 27B's
-    list had them there.
+  - **Measured on the release, 2026.12.11.02** (lact-lab's A770, #125, comment 7618666445; PCIe 4.0 x16,
+    `ARC_GPU_ORDER=1`, A B B A after warm-ups; A the default, B `ARC_PROMPT_GRF=128`): 27B IQ3_S pp4096 1,935.8 /
+    1,965.4 tok/s against 1,832.9 / 1,853.9 (+5.6 % / +6.0 %); tg64 22.51 against 22.52 (no generation loss). So the
+    list's prompt gain is kept without its generation cost.
+  - **Where the +6.0 points came from** (hansong80, #125, comments 7616081060-7616158177): the list of 20 reproduces,
+    1,796 -> 1,903 tok/s (+6.0 %; the absolute level moves a few percent from day to day), and 18 of them, without
+    `gemv` / `gemv_v`, give +5.6 %. That gain is in the plain pass (run 1); the profiled pass, a kernel at a time, gains
+    only `decode_w8`'s ~37 ms (1,804 -> 1,834). So ~90 ms is overlap between kernels, which no kernel table shows. In
+    the 27B's prompt the release changes only the decode and `conv_state_update` (0.3 ms) of that list
+    (`gated_norm_quant` does not run there), and the release's own +5.6-6.0 % above agrees. lact-lab's A770 shows no
+    gain from `conv_state_update` and `gated_norm_quant` in a Qwen4 prompt (0.26 ms both ways; 16.2 and 16.35 ms).
+    How one small kernel's register file can change the overlap of the big ones around it is not known.
   - **Spills:** ocloc 26.40: the decode, dg2-g10 and arl-h, every form over 18 weight types (plain, `-DXCACHE`,
     `-DW8_MINS`, `-DIQ3T`, `SL_NSB` 2-16), 440 builds at 128 and 256; the other three kernels, dg2-g10, 10 builds: 0
     scratch messages. The laptop's driver agrees on the decode forms the 27B, 35B and Qwen4 take at 256

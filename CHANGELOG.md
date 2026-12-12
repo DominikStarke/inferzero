@@ -18,6 +18,13 @@
   now rebuilds that kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for
   another GEMM form. The same output bit for bit; drivers that do not spill it keep the build they had. Not yet confirmed on that card.
 
+- **Qwen4 35B-A3B from ISTA-DASLab's GSQ-RCO files: ~1 GB less GPU memory, and ~1 GB less read for every generated
+  token.** 160 of the model's matrices (its hyper-connection mixers) are 8-bit in the file, but were loaded as 32-bit
+  floats in both modes. They are now used as the file has them. On an Arc Pro B60 they took 43 % of a 4K prompt's time
+  and about a third of each generated token's in the fast mode; the speed with this change is not measured yet. Other
+  files, Unsloth's included, already loaded them as 8-bit: unchanged, bit for bit. Accuracy against a 32-bit
+  reference stays as with the 32-bit mixers (precise mode under 0.015 on prose, code and USAGE).
+
 ## 2026-12-11: released as 2026.12.11.02
 
 - **Arc A770 / A750: Qwen4 and Flash Next generate ~2.5 % faster in the precise mode.** The attention for one token
