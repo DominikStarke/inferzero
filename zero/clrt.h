@@ -287,10 +287,16 @@ inline bool opt_prefix(const std::string& o, const std::string& t) {
 //    ops_attn.cl; the same grid, each head's sums in the same order). cbetti's B580 (#123, Linux, compute runtime
 //    26.05) spilled the QSA forms 3,392 / 4,288 bytes a thread at 256 with FA_U1; the laptop driver's compiler for
 //    bmg-g21 192 / 207 scratch messages -> 0 with it; ocloc 26.40 builds GQ 8 without a spill (2026-12-10)
+//  - gemm's H8R layout (QTYPE 111, the H8 prompt GEMMs' default) on DP4a at 8 tokens a step instead of 16 (-DTP=8).
+//    lact-lab's A770 (#125, Windows, 2026.12.11.02) printed it spilling 256 bytes a thread at 256 registers on every
+//    27B prompt; ocloc 26.40 dg2-g10 / mtl-h build TP 16 and TP 8 at 256 without a spill (2,832 / 2,777
+//    instructions). A token's dot product is one integer sum over K at either, so the results are the same bit for
+//    bit. Not the XMX form, nor one with TM or TP set (2026-12-12)
 // The defines to add to kernel `name` built with o, or nullptr; an empty name: any kernel (build() keeps the source)
 inline const char* narrow_form(const std::string& name, const std::string& o) {
-  if ((name.empty() || name == "gemm") && opt_has(o, "-DQTYPE=101") && !opt_has(o, "-DACT32") &&
-      !opt_prefix(o, "-DTP=") && !opt_prefix(o, "-DTM=") && !opt_has(o, "-DXMX") && !opt_has(o, "-DMOE_TILES"))
+  if ((name.empty() || name == "gemm") && (opt_has(o, "-DQTYPE=101") || opt_has(o, "-DQTYPE=111")) &&
+      !opt_has(o, "-DACT32") && !opt_prefix(o, "-DTP=") && !opt_prefix(o, "-DTM=") && !opt_has(o, "-DXMX") &&
+      !opt_has(o, "-DMOE_TILES"))
     return "-DTP=8";
   if ((name.empty() || name == "moe_rg") && opt_has(o, "-DMOE_RG") && !opt_prefix(o, "-DRG_TH=") &&
       !opt_prefix(o, "-DRG_TM=") && !opt_has(o, "-DRG_XMX") && !opt_has(o, "-DRG_SG8"))

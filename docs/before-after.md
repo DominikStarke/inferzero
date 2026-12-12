@@ -120,6 +120,20 @@ That property is what every speed change is held to:
     with and without the cache).
   - Speed after: not measured; the B70 owner is asked to run it.
 
+- **2026-12-12, the H8R prompt GEMM's narrower form on drivers that spill it (#125)** (`zero/clrt.h` `narrow_form`):
+  - lact-lab's A770 (Windows, 2026.12.11.02) printed "kernel gemm spills 256 bytes per thread to memory (build options:
+    -cl-std=CL3.0 -cl-mad-enable -cl-intel-256-GRF-per-thread -DQTYPE=111)" on every 27B run, at either
+    `ARC_PROMPT_GRF`: gemm.cl's H8R layout on DP4a, 16 tokens a step, the 27B prompt GEMMs' default there.
+  - ocloc 26.40 builds it without a spill at 256 registers (dg2-g10 / mtl-h: 0 scratch lines, 2,832 instructions), so
+    only that driver's compiler spills it. At 8 tokens a step (`-DTP=8`): 0 scratch lines, 2,777 instructions.
+  - Now: the rebuild on spill's narrower form takes it, `-DTP=8` (as for layout 101 since 2026-12-09): only where the
+    driver reports a spill, and kept only if it spills less. Not the XMX form, nor one with TM or TP set.
+  - Answers the same: a token's dot product is one integer sum over K at either step. The laptop with the narrower forms
+    forced (`ARC_SPILL_REBUILD=2`, the log: "-DTP=8 used ... -DQTYPE=111"), `ARC_H8=1`, `runz --text-file
+    tests/gemm_golden_prompt.txt --n 16 --dump-logits`: Qwen3.5 4B 70906E39A9EE61BB and Qwen3.8 27B 5BBD0D45B20C102E,
+    the same as without.
+  - Speed: not measured; the A770 owner is asked for the 27B pp4096 and the spill line.
+
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
   - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,
