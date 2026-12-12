@@ -101,6 +101,25 @@ That property is what every speed change is held to:
     split of 2 (`ARC_TP_SIM=1`) E0A0F497DD1F5D1C. `--slots-check` and `--snap-test` pass with it (4B, Qwen4).
   - Memory: 2 MB at a chunk of 8,192, only with the switch.
 
+- **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)**
+  (`zero/gemm/strategies/expert.h` plan_experts; the default of 2026-12-10 below):
+  - A Pro B70 (#122, comment 7615741448, its kit log), Qwen4 35B-A3B UD-Q4_K_XL (gate / up Q4_K / Q5_K) fast,
+    2026.12.11.02: moe_gateup 168 -> 238 ms over 128 tokens with the default's R 4, tg128 100.4 -> 94.5 tok/s;
+    `ARC_MOE_RL_GU=1` alone gave the 100.4 back.
+  - Why, from the code: R groups of rows a sub-group save a work-group's staging of the type's decode table
+    (moe_stage). The IQ1 / IQ2 / IQ3 types stage a codebook; Q4_K / Q5_K stage none, a bare barrier, so R 4 only made
+    the grid 4 times smaller. The GSQ file the B60s measured it on has codebook types in 39 of its 41 layers' gate /
+    up (27 IQ3_S, 7 IQ3_XXS, the rest IQ2 / IQ1_M), one Q4_K.
+  - Now: R 4 where gate and up are both IQ1_S / IQ1_M / IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S; else 1, as before
+    2026-12-10 (IQ4_XS too: unmeasured). The down projection's R 4 and the precise mode unchanged.
+  - Answers the same: R only orders the row groups a sub-group takes; each row's terms are as before (the bit-for-bit
+    checks in the row of 2026-12-10). The laptop and every kind but the B-series are unchanged.
+  - Instructions, ocloc 26.40, bmg-g21 and bmg-g31 the same, moe_gateup_q TM 1 R 1 / 2 / 4 at 128 registers, without
+    the expert cache: Q4_K 522 / 542 / 542, Q5_K 587 / 601 / 601, Q6_K 451 / 771 / 772, IQ3_XXS 685 / 1,122 / 1,129,
+    IQ3_S 654 / 1,097 / 1,099, IQ4_XS 611 / 1,066 / 1,073; 0 scratch lines in all 192 forms (Q2_K-IQ4_XS, 128 / 256,
+    with and without the cache).
+  - Speed after: not measured; the B70 owner is asked to run it.
+
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
   - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,

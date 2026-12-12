@@ -1,11 +1,17 @@
 # Changelog
 
-## 2026-12-11 (unreleased)
+## 2026-12-12 (unreleased)
 
 - **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention
   layer. The same output bit for bit. On a Core Ultra 5 125H the step before each layer's attention takes a third of
   the time, too small a part there to show in the speed. Meant for the Arc A770, where that step is slow; not measured
   there yet.
+
+- **Arc B-series: Qwen4 and Flash Next in the fast mode no longer slower on Q4_K / Q5_K experts.** The one-token
+  experts' gate / up form chosen on 2026-12-10 (row groups of 4) now applies only where the experts use a codebook
+  (the IQ1 / IQ2 / IQ3 types, as in the GSQ files the B60s measured it on). On a B70 with Qwen4 UD-Q4_K_XL it made
+  generation slower, 100.4 -> 94.5 tok/s (#122). Other files get the form from before 2026-12-10; the output is the
+  same bit for bit with either. `ARC_MOE_RL_GU=4` still forces it for any type.
 
 ## 2026-12-11: released as 2026.12.11.02
 

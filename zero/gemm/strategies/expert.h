@@ -120,8 +120,18 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   static const int rl_gu_e = getenv("ARC_MOE_RL_GU") ? std::clamp(atoi(getenv("ARC_MOE_RL_GU")), 1, 8) : 0,
                    rl_dn_e = getenv("ARC_MOE_RL_DN") ? std::clamp(atoi(getenv("ARC_MOE_RL_DN")), 1, 8) : 0;
   // (the HC models' own where the kind sets them: GpuDefaults::moe_hc_rl_gu_1p (one pass, the fast mode) and
-  //  moe_hc_rl_dn)
-  const int rl_gu_d = hc1 && !q2_ && gd.moe_hc_rl_gu_1p ? gd.moe_hc_rl_gu_1p : gd.moe_rl_gu;
+  //  moe_hc_rl_dn). The gate / up one only where gate and up both stage a codebook (moe_stage's GRID_OFF: the IQ1 /
+  //  IQ2 / IQ3 types), the GSQ file's types where B60s measured it (its layers' gate / up: 27 IQ3_S, 7 IQ3_XXS, the
+  //  rest IQ2 / IQ1_M but one Q4_K). R groups save the work-group's staging of that table; Q4_K / Q5_K stage none
+  //  (moe_stage is a bare barrier there), so R 4 only cut the grid 4 times: a B70's Qwen4 UD-Q4_K_XL fast (#122,
+  //  2026-12-11) moe_gateup 168 -> 238 ms over 128 tokens, tg128 100.4 -> 94.5 tok/s. IQ4_XS (a 4-word table) and
+  //  the other types stay at 1 until a card measures them; ARC_MOE_RL_GU=n for any type)
+  const auto codebook = [](uint32_t t) {
+    return t == GGML_IQ1_S || t == GGML_IQ1_M || t == GGML_IQ2_XXS || t == GGML_IQ2_XS || t == GGML_IQ2_S ||
+           t == GGML_IQ3_XXS || t == GGML_IQ3_S;
+  };
+  const bool rl_gu_type = codebook(L.ex_type[0]) && codebook(L.ex_type[1]);
+  const int rl_gu_d = hc1 && !q2_ && gd.moe_hc_rl_gu_1p && rl_gu_type ? gd.moe_hc_rl_gu_1p : gd.moe_rl_gu;
   const int rl_dn_d = hc1 && gd.moe_hc_rl_dn ? gd.moe_hc_rl_dn : gd.moe_rl_dn;
   x.gu_rl = tm == 1 ? (rl_gu_e ? rl_gu_e : rl_gu_d) : 1;
   // (not NVFP4's down rows: Inkling's form (-DFV) spilled 32 bytes a thread on Meteor Lake with R 4, ocloc 26.40)
