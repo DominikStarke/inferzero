@@ -175,19 +175,24 @@ The run sets `ARC_XCPU=0`, so the split's lists don't vary the logits (the facts
 The target: the code chat in the fast mode at 200 tok/s. WitcherWanderer's B70 (#122, 7619238773) gave 142.2 with
 `ARC_MOE_RL_GU=1`, 541 of 655 drafts accepted: ~3.5 tokens a step, ~24.5 ms; 200 tok/s needs ~17.5.
 
-**Where the counts come from:** the laptop's 125H, Qwen4 UD-IQ4_XS, fast mode, 3 drafts, `--prof-gen` and
-`ARC_LAUNCH_STATS=1`. The prompt was one that makes the model repeat a token, so nearly every draft was accepted: to be
-taken again on real text (the parts' averages and the experts' MB move with it, a pass's launches do not). A B70 takes
-some other forms, and none of this is timed there.
+**Where the counts come from:** the laptop's 125H, Qwen4 UD-IQ4_XS, fast mode, 3 drafts, 256 tokens on real text
+(`tests/draft_prompt_code.txt`, `tests/draft_prompt_story.txt`), `--prof-gen`, 2026-12-12. A B70 takes some other
+forms, and none of this is timed there.
 
-| Part of a step | Launches | Host waits | MB read + written (where known) |
-|---|---|---|---|
-| drafting | 78 | 9 | 1,390 |
-| the verification pass (2 or 4 rows) | 1,192 | 47 | 3,334 |
-| `verify_done` | 13 | 0.4 | - |
-| (a plain token) | 734 | 41 | |
+| A step | Code: ms, launches, MB (where known) | Story: ms, launches, MB (where known) |
+|---|---|---|
+| drafts accepted; tokens a pass | 183 of 211; 3.51 | 124 of 306; 1.95 |
+| verification passes of 2 / 3 / 4 rows | 2 / 4 / 67 | 28 / 31 / 72 |
+| drafting | 23.8, 100, 1,532 | 18.6, 78, 1,224 |
+| ... its output head alone | 16.3, 2.9, 1,209 | 13.2, 2.3, 977 |
+| the verification pass | 89.5, 1,206, 3,682 | 82.6, 1,194, 3,395 |
+| `verify_done` (the roll-back after a refused draft) | 1.1, 19, - | 3.6, 61, - |
 
-**The verification pass's launches against a plain token's** (1,201 against 734 in the profiled run):
+Host waits, without the profile's own: 47 a verification pass, 41 a plain token (734 launches), on a prompt that made
+the model repeat a token; not taken again on real text.
+
+**The verification pass's launches against a plain token's** (1,201 against 734, the repeating prompt's
+4-row passes):
 
 | A plain token | 2-8 rows | More launches |
 |---|---|---|
