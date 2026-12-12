@@ -6,12 +6,13 @@
   fast mode back to its faster form on every file.** 2026.12.12.01 took the one-token experts' gate / up form (row
   groups of 4) away from files with Q4_K / Q5_K / IQ4_XS experts, because a B70 was slower with it. A B60 is faster
   with it on the same Qwen4 UD-Q4_K_XL: 73.2 against 72.3 tok/s (skipzx-lab, #122). It is the card's size that
-  decides, not the weight type: these cards have it for every type again, a B70 only for the codebook types (IQ1 /
-  IQ2 / IQ3), not measured there yet. The same output bit for bit. `ARC_MOE_RL_GU=1` / `=4` still force either.
+  decides, not the weight type: cards of the B60's size and smaller have it for every type again (only the B60 is
+  measured), a B70 only for the codebook types (IQ1 / IQ2 / IQ3), not measured there yet. The same output bit for bit.
+  `ARC_MOE_RL_GU=1` / `=4` still force either.
 
 - **Arc A770 / A750: dense models generate ~1 % faster.** The 27B on two A770s: 22.80 -> 23.06 tok/s (lact-lab,
   Windows) and 22.52 -> 22.80 (skipzx-lab, Linux), measured with `ARC_GVROWS=2`, now the default there for dense
-  models without drafting's verification passes. The same output bit for bit.
+  models' single tokens (a drafter's verification passes keep their form). The same output bit for bit.
 
 - **Arc 140T / 130T: faster generation.** The one-token matrix products use 256 registers a thread. Measured with
   `ARC_GEMV_GRF=256`: Qwen4 in the fast mode +2.8 % on UD-Q4_K_XL (pengsolaris) and about +10 % on UD-IQ4_XS (tof06),

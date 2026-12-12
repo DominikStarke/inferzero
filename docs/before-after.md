@@ -114,6 +114,7 @@ That property is what every speed change is held to:
 
     With R 4 a token's launch is 1,024 sub-groups: 0.8 of a B60's threads, 0.5 of a B70's. So R 4 for every type up to
     1,280 threads, as before 12-12; on a B70 only for the codebook types, unmeasured there.
+    The B580 / B570 / Pro B50 / B65 follow from their thread counts: not measured on any of them.
   - Alchemist, dense models, one token: gemv_v's matrices at 2 rows a sub-group (as `ARC_GVROWS=2`). The 27B GSQ
     IQ3_S tg128: 22.52 (first run) / 22.80 -> 23.05 / 23.06 / 23.06 tok/s (lact-lab, 7618666445), 22.52 / 22.52 ->
     22.80 / 22.79 (skipzx-lab, 7632664295). hansong80's Qwen4: no clear change (7617394044), so not the MoE models.
