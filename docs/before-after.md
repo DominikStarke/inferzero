@@ -101,6 +101,21 @@ That property is what every speed change is held to:
     split of 2 (`ARC_TP_SIM=1`) E0A0F497DD1F5D1C. `--slots-check` and `--snap-test` pass with it (4B, Qwen4).
   - Memory: 2 MB at a chunk of 8,192, only with the switch.
 
+- **2026-12-12, `ARC_HC_DOWN_WAVE=1` (opt-in): `hc_down1` in one wave on a Pro B70 (#122), bit for bit**
+  (`hc_tail_ok`, zero/engine_flashnext.h; `-DHC_TAIL`, ops_flashnext.cl):
+  - A launch 2,176 -> 2,048 sub-groups, a B70's hardware threads: the last 16 rows go one each to the first sub-group
+    of the other 16 work-groups. No launch more or fewer.
+  - Its speed on a B70: not measured. On the laptop (125H, not the target), Qwen4 UD-IQ4_XS, tg128 after 512 tokens,
+    A B B A: precise 17.72 / 17.78 without, 17.59 / 17.63 with (-0.8 %); fast 19.49 / 19.40 and 19.41 / 19.42.
+    `hc_down1` over 128 tokens: precise 493 -> 554 ms, fast 488 -> 517.
+  - Bit for bit, the final kernel off and on, 512-token prompt + 48 tokens: precise 185B435953975E48, fast
+    13EA46839E254B0E (also with `ARC_HC_LFUSE=0`). `--mtp`: the same tokens, checked before the spill fix off and on
+    and after it with the switch on. `--slots-check` passes in both modes, off and on.
+  - A spill found and fixed: the first form spilled 64 bytes a thread on the laptop's driver (the Q8_0 and Q8S forms;
+    ocloc 26.40 showed none). On the GPUs with 8-lane sub-groups its superblock loop is now unrolled by 2: 0 in the
+    nine forms built there. The B-series' build (not changed by that): 0 scratch with ocloc on bmg-g21 and bmg-g31,
+    24 forms each.
+
 - **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)**
   (`zero/gemm/strategies/expert.h` plan_experts; the default of 2026-12-10 below):
   - A Pro B70 (#122, comment 7615741448, its kit log), Qwen4 35B-A3B UD-Q4_K_XL (gate / up Q4_K / Q5_K) fast,

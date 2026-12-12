@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-12 (unreleased)
+
+- **Opt-in: `ARC_HC_DOWN_WAVE=1`, for Qwen4 on an Arc Pro B70.** One of Qwen4's mixer steps started 2,176 GPU threads
+  a launch where a B70 has 2,048, so a few ran after the others. With the switch the same work fits in 2,048. The same
+  output bit for bit. Not measured on a B70 yet (#122).
+
 ## 2026-12-12: released as 2026.12.12.01
 
 - **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention
