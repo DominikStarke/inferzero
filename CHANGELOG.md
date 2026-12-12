@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-12 (unreleased)
+## 2026-12-12: released as 2026.12.12.02
 
 - **Mixture-of-experts models that fit in the GPU's cache: fewer waits with `--mtp` and with several conversations.**
   Checking drafts, or a step of 2-8 conversations, waited for the GPU once a layer to learn which experts it needs,
