@@ -101,7 +101,32 @@ That property is what every speed change is held to:
     split of 2 (`ARC_TP_SIM=1`) E0A0F497DD1F5D1C. `--slots-check` and `--snap-test` pass with it (4B, Qwen4).
   - Memory: 2 MB at a chunk of 8,192, only with the switch.
 
-- **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)**
+- **2026-12-12, three defaults by GPU kind, from the owners' A B B A (#122, #125, #127), bit for bit**
+  (`zero/gemm/kind_defaults.h`; `gemv1_rows`, `gemv_grf256`, `plan_experts`):
+  - The B-series' fast gate / up row groups of 4 by the card's thread count, not the weight type (the row below was
+    wrong on why). Qwen4 35B-A3B UD-Q4_K_XL fast, `moe_gateup` over 128 tokens, and tg128:
+
+    | Card (threads) | R 4 | R 1 | tg128, R 4 / R 1 |
+    |---|---|---|---|
+    | Pro B60 (1,280), skipzx-lab, 7632663416 | 177.7 / 177.7 ms | 201.6 / 201.6 ms | 73.21, 73.27 / 72.25, 72.29 |
+    | Pro B70 (2,048), WitcherWanderer | 238 ms | 168 ms | 94.5 / 100.4 |
+    | the B70, UD-IQ4_XS, 7619238773 | 173.8 / 174.1 ms | 163.5 / 163.1 ms | 99.70, 99.83 / 102.66, 102.95 |
+
+    With R 4 a token's launch is 1,024 sub-groups: 0.8 of a B60's threads, 0.5 of a B70's. So R 4 for every type up to
+    1,280 threads, as before 12-12; on a B70 only for the codebook types, unmeasured there.
+  - Alchemist, dense models, one token: gemv_v's matrices at 2 rows a sub-group (as `ARC_GVROWS=2`). The 27B GSQ
+    IQ3_S tg128: 22.52 (first run) / 22.80 -> 23.05 / 23.06 / 23.06 tok/s (lact-lab, 7618666445), 22.52 / 22.52 ->
+    22.80 / 22.79 (skipzx-lab, 7632664295). hansong80's Qwen4: no clear change (7617394044), so not the MoE models.
+    The 2-8 row passes keep their rule, and so does `ARC_BATCH=0` (1 row).
+  - The 140T / 130T: the one-token GEMV in 256 registers (as `ARC_GEMV_GRF=256`). tg128: Qwen4 fast UD-Q4_K_XL 18.38 /
+    18.38 -> 18.91 / 18.90 (pengsolaris, 7617559749), UD-IQ4_XS 16.19 / 17.16 -> 17.85 / 18.77 (tof06, 7615528805; its
+    A runs 6 % apart), the 27B 5.28 / 5.39 -> 5.63 / 5.64 (tof06).
+  - Spills, ocloc 26.40, `gemv` / `gemv_v` at 1, 2 and 4 rows, 15 types, plain and two-pass: 0 scratch messages at 256
+    on arl-h in every form; 0 on dg2-g10 at 2 rows and 128.
+  - The new builds themselves are not measured on these cards yet; the switches they equal are.
+
+- **2026-12-12, the B-series' fast gate / up row groups only for the codebook types (#122)** (corrected above: the
+  card's size decides, not the type)
   (`zero/gemm/strategies/expert.h` plan_experts; the default of 2026-12-10 below):
   - A Pro B70 (#122, comment 7615741448, its kit log), Qwen4 35B-A3B UD-Q4_K_XL (gate / up Q4_K / Q5_K) fast,
     2026.12.11.01: moe_gateup 168 -> 238 ms over 128 tokens with the default's R 4, tg128 100.4 -> 94.5 tok/s;
