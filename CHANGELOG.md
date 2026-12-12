@@ -8,6 +8,13 @@
   a 125H: 14.4 -> 3.8 waits a token; its speed moved less than runs differ there. Discrete cards are not measured yet.
   The same output bit for bit; a model partly cached runs as before. `ARC_XALL=0` turns it off.
 
+- **`--prof-gen` with `--mtp`: a drafted step's GPU time by part.** A second table after the usual one gives each
+  kernel's time, launches and bytes a step in drafting, verification and roll-back. The number of drafted steps and the
+  verification passes' rows are printed too, and with `ARC_LAUNCH_STATS=1` each part's launches and host waits. It
+  needs a text or token prompt: `--bench-pp`'s generation never drafts. `ARC_XPLACE=2` now says whether the MTP block
+  comes from the model file or its own, and reads its experts where they have a buffer of their own, which no check
+  did. Logging only.
+
 - **Two or more identical Arc cards: a model on one GPU now runs on the card with the faster link.** It ran on the
   driver's first card, also when that one sat in a slow slot. On two A770s (PCIe 3.0 x4 and 4.0 x16) a 9B loads in 3.0
   instead of 5.6 s and generates 51.6 instead of 48.8 tok/s, the same output bit for bit (lact-lab, #162). The start

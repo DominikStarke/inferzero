@@ -546,6 +546,22 @@
         if (gbs > 0) pieces.push_back({pi, c, piece, gbs}), top = std::max(top, gbs);
       }
     }
+    // (the MTP block's experts where they are pinned, pin_mtp_experts: a buffer of their own, in neither the pools nor
+    //  mems_, so no check read it before 2026-12-12)
+    const double mtp_gbs = mtp_xbuf_ ? placement_rate(k, o, mtp_xbuf_, mtp_xbytes_) : 0;
+    top = std::max(top, mtp_gbs);
+    const char* mtp_from = mtp_ext_ ? "the MTP head's own file" : "the model file";
+    if (mode >= 2 && mtp_block_ && mtp_xbuf_)
+      zlog::eprintf("inferzero: ARC_XPLACE: the MTP block (from %s): its experts in a buffer of their own (%.2f GiB): "
+                    "%.0f GB/s%s\n", mtp_from, mtp_xbytes_ / GiB, mtp_gbs,
+                    mtp_gbs > 0 && placement_slow(mtp_gbs, top) ? "  <- system memory" : "");
+    else if (mode >= 2 && mtp_block_)
+      zlog::eprintf("inferzero: ARC_XPLACE: the MTP block (from %s): its experts in the pools below\n", mtp_from);
+    if (mtp_gbs > 0 && placement_slow(mtp_gbs, top))
+      zlog::eprintf("inferzero: warning: the MTP block's experts (%.2f GiB, from %s) are in system memory (read at "
+                    "%.0f GB/s, the card's own memory at %.0f): every draft reads them over PCIe. A shorter --ctx or a "
+                    "smaller --expert-cache-gb leaves the driver room for them\n", mtp_xbytes_ / GiB, mtp_from, mtp_gbs,
+                    top);
     for (const Piece& q : pieces) {
       all_bytes += q.bytes;
       if (placement_slow(q.gbs, top)) slow_bytes += q.bytes, slow_min = std::min(slow_min, q.gbs);
