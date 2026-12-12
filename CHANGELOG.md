@@ -39,12 +39,13 @@
   An A770's driver printed "kernel gemm spills 256 bytes per thread" on every 27B prompt (lact-lab, #125). The engine
   now rebuilds that kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for
   another GEMM form. The same output bit for bit; drivers that do not spill it keep the build they had.
-  Not yet confirmed on that card.
+  It does not help on that card: the smaller form spills there too and the engine keeps the first one (2026-12-12).
 
 - **Qwen4 35B-A3B from ISTA-DASLab's GSQ-RCO files: ~1 GB less GPU memory, and ~1 GB less read for every generated
   token.** 160 of the model's matrices (its hyper-connection mixers) are 8-bit in the file, but were loaded as 32-bit
   floats in both modes. They are now used as the file has them. On an Arc Pro B60 they took 43 % of a 4K prompt's time
-  and about a third of each generated token's in the fast mode; the speed with this change is not measured yet. Other
+  and about a third of each generated token's in the fast mode. Measured on a B60 (MaineTim, #121): the 4K prompt 1,613 ->
+  2,380 tok/s fast and 938 -> 1,170 precise, generation after it 61.5 -> 72.8 and 51.2 -> 60.4 tok/s. Other
   files, Unsloth's included, already loaded them as 8-bit: unchanged, bit for bit. With the GSQ-RCO
   files the answers can differ slightly: in generation on every GPU, and in prompts on the GPUs that run the mixers in
   8-bit. Accuracy against a 32-bit reference is no worse than with the 32-bit mixers within the noise (precise mode

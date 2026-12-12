@@ -100,6 +100,15 @@ That property is what every speed change is held to:
     9AA50FBB9DF72536 and fast 73B43D2E7F77DB23; with `--mtp` 4B 27B89864268729AB, 27B 7124CD2145DB132D; the 4B as a
     split of 2 (`ARC_TP_SIM=1`) E0A0F497DD1F5D1C. `--slots-check` and `--snap-test` pass with it (4B, Qwen4).
   - Memory: 2 MB at a chunk of 8,192, only with the switch.
+  - **Measured by owners on 2026.12.12.01 (2026-12-12):** lact-lab's A770 (Windows, #125, 7642187579), the 27B tg128
+    after 4K, A B B A: 22.60 / 22.55 without, 23.16 / 23.17 with (+2.6 %; median 44.2 -> 43.1 ms), pp4096 unchanged.
+    MaineTim's Pro B60 (Linux, #121, 7642309331), Qwen4 GSQ-RCO IQ3_S precise, tg128 after 512: 65.58 / 65.57 / 65.55
+    without, 66.30 / 66.36 / 66.24 with (+1.1 %).
+
+- **2026-12-12, one token's expert forms on a Pro B60, precise mode: the defaults stay** (MaineTim, Linux,
+  2026.12.12.01, #121, 7642309331; Qwen4 GSQ-RCO IQ3_S, tg128 after 512, three measured runs each in a mirrored order):
+  defaults 65.58 / 65.57 / 65.55 tok/s; `ARC_MOE_GR_GU=2` 64.86 / 64.75 / 64.83 (-1.1 %); `ARC_MOE_RL_DN=2` 64.98 /
+  64.98 / 64.94 (-0.9 %); `ARC_MOE_PLAN=qin=1` 63.15 / 63.13 / 63.15 (-3.7 %). A B70 (2,048 threads) is still to measure.
 
 - **2026-12-12, three defaults by GPU kind, from the owners' A B B A (#122, #125, #127), bit for bit**
   (`zero/gemm/kind_defaults.h`; `gemv1_rows`, `gemv_grf256`, `plan_experts`):
@@ -176,7 +185,9 @@ That property is what every speed change is held to:
     forced (`ARC_SPILL_REBUILD=2`, the log: "-DTP=8 used ... -DQTYPE=111"), `ARC_H8=1`, `runz --text-file
     tests/gemm_golden_prompt.txt --n 16 --dump-logits`: Qwen3.5 4B 70906E39A9EE61BB and Qwen3.8 27B 5BBD0D45B20C102E,
     the same as without.
-  - Speed: not measured; the A770 owner is asked for the 27B pp4096 and the spill line.
+  - **Does not help on the card it was made for (lact-lab, 2026.12.12.01, #125, 7642187579):** the 256-byte spill is
+    still printed on every run and "-DTP=8 used" never is, so that driver spills as much at 8 tokens a step and the
+    engine keeps the first build. pp4096 1,944-1,946 / 1,967-1,970 tok/s, as before. The spill stays open.
 
 - **2026-12-11, a Q8_0 file's HC mixers load as the file's own blocks** (`zero/engine_load.h` `hc_q8_rows`,
   `src/quants.h` `copy_rows_q8_0`):
@@ -191,8 +202,16 @@ That property is what every speed change is held to:
     | the 160 mixers, GPU memory and read once a token | 1.38 GB | 0.37 GB |
 
   - What they cost there (Andr010's B60, 2026-12-09, `ARC_FN_PRECISE=0`): `hc_gemm_f32` 1,032 of 2,412 ms of a 4K
-    prompt (1,650 tok/s), `hc_up1` + `hc_down1` 5.0 of 14.5 ms a generated token (65.8 tok/s). **The speed with this
-    change is not measured yet.**
+    prompt (1,650 tok/s), `hc_up1` + `hc_down1` 5.0 of 14.5 ms a generated token (65.8 tok/s). The speed with
+    this change: below.
+  - **Measured on a Pro B60 (MaineTim, Linux, 2026.12.12.01, #121, 7642309331)**, the GSQ-RCO IQ3_S file, f32 (A) / Q8
+    (B), A B B A a mode, tg128 after 4K. The first run of each form is a warm-up for tg (kernel builds in the steps), so
+    tg has one clean pair a mode:
+
+    | Mode | pp4096 A | pp4096 B | tg128 A | tg128 B | median step |
+    |---|---|---|---|---|---|
+    | fast | 1,612-1,613 | 2,380-2,381 (+48 %) | 61.53 | 72.83 (+18 %) | 16.1 -> 13.6 ms |
+    | precise | 937.5-937.8 | 1,170 (+25 %) | 51.16 | 60.38 (+18 %) | 18.5 -> 15.9 ms |
   - The prompt on that file now takes `ARC_HC_W8` on the GPU kinds that have it by default (it needs Q8 rows), so its
     logits change there. On the UD-IQ4_XS file that form is KL 0.0038 / 0.0017 against 0.0023 / 0.0012 with f32
     mixers (prose / code, 2026-12-08).
