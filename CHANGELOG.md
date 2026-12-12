@@ -2,6 +2,12 @@
 
 ## 2026-12-12 (unreleased)
 
+- **Two or more identical Arc cards: a model on one GPU now runs on the card with the faster link.** It ran on the
+  driver's first card, also when that one sat in a slow slot. On two A770s (PCIe 3.0 x4 and 4.0 x16) a 9B loads in 3.0
+  instead of 5.6 s and generates 51.6 instead of 48.8 tok/s, the same output bit for bit (lact-lab, #162). The start
+  says which card is used. Your own choice still comes first: `ARC_GPU_ORDER=0` is the driver's first card, `1` its
+  second; in the launcher Advanced > GPU order, on Linux `--gpu-order`. Different cards keep the driver's order.
+
 - **Arc Pro B60 and the other B-series cards up to 1,280 threads (B580, B570, Pro B50 / B65): Qwen4 and Flash Next's
   fast mode back to its faster form on every file.** 2026.12.12.01 took the one-token experts' gate / up form (row
   groups of 4) away from files with Q4_K / Q5_K / IQ4_XS experts, because a B70 was slower with it. A B60 is faster
@@ -241,12 +247,6 @@
   +1.6 % (A B B A). The output is bit for bit the same. The other B-series cards (B580, B570, Pro B50, B65, B70) get
   the same forms, not measured there yet; other models and GPUs are unchanged. `ARC_MOE_GR_GU`, `ARC_MOE_RL_GU` and
   `ARC_MOE_RL_DN` still set them.
-
-- **Single-GPU runs on multi-GPU hosts pick the best-linked alike discrete card (`gpu_order.txt`).** When
-  `ARC_GPU_ORDER` and `ZE_AFFINITY_MASK` are unset and `--gpus` is 1, `ClRt::link_order()` now orders all alike
-  discrete GPUs by host-link bandwidth instead of stopping at 1, so a single-GPU run does not land on a slower
-  chipset slot (e.g. PCIe 3.0 x4 instead of PCIe 4.0 x16). On 2x Arc A770 with `Qwen3.5-9B-UD-Q4_K_XL`: load
-  5.6 -> 3.0 s, `tg8` 48.8 -> 51.6 tok/s, bit-identical. `ARC_GPU_ORDER` and `ZE_AFFINITY_MASK` still override it.
 
 - **Removed: AutoRound support (`setup -Models flash-ar4`).** Flash Next with Intel's AutoRound INT4 experts, imported
   into a package, is gone: less code to keep (the importers, the AR4_128 expert type and its kernels, the setup and

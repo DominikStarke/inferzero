@@ -2193,8 +2193,8 @@ struct ClRt {
   // ARC_GPU_ORDER=a,b,...: the driver's GPUs taken in this order (their numbers in the driver's own list, from 0),
   // e.g. 1,2,0 on three cards whose first sits in a PCIe x4 slot. GPU 0 takes the largest shares of a split model,
   // the shared expert and the head, and the server's threads work on it: the best-linked card should be GPU 0 and
-  // the slow one last. GPUs not named follow in the driver's order. Not set: a split's order from the measured host
-  // links (link_order, issue #113), else the driver's order, as before.
+  // the slow one last. GPUs not named follow in the driver's order. One number picks a one-GPU run's card. Not set: the
+  // order from the measured host links on alike discrete cards (link_order), else the driver's.
   static std::vector<int>& gpu_order() {
     static std::vector<int> ord = [] {
       std::vector<int> o;
@@ -2208,10 +2208,8 @@ struct ClRt {
     }();
     return ord;
   }
-  // The GPUs the program will split a model over (--gpus N), set by runz and the server from their arguments before
-  // the first engine starts. Above 1, ze_start orders those first N GPUs by their host links (link_order); at 1
-  // (single-GPU), link_order still orders all alike discrete GPUs so the best-linked card is chosen as GPU 0 unless
-  // ARC_GPU_ORDER or ZE_AFFINITY_MASK overrides it.
+  // The GPUs the program will split a model over (--gpus N; 1: one GPU), set by runz and the server from their
+  // arguments before the first engine starts, for link_order
   static int& split_gpus() {
     static int n = 1;
     return n;
@@ -2228,15 +2226,15 @@ struct ClRt {
   static void enable_sysman() {
     if (use_sysman() && !getenv("ZES_ENABLE_SYSMAN")) plat::set_env("ZES_ENABLE_SYSMAN", "1");
   }
-  // A split's (or single-GPU run's) GPU order from the GPUs' host links (issue #113; the ranking and its cache:
-  // src/gpu_order.h). For --gpus N > 1, the first N GPUs of the driver's list are ordered; for single-GPU runs, all
-  // GPUs the driver (or ZE_AFFINITY_MASK) exposes are ordered. GPU 0 becomes the best-linked of them, a link within
-  // 15 % of the best a tie in the driver's order. Only for alike discrete cards (one device ID, none integrated): on
-  // unlike cards GPU 0's kind decides the kernels, so the driver's order stays. Kept in gpu_order.txt in the data
-  // folder, keyed by the driver's version and the GPUs' PCI addresses and device IDs: a later start reads it, a new
-  // driver or other GPUs time again. Each GPU's copies to and from host memory are timed alone (16 MiB, the best of 3),
-  // in a context of their own made and freed here, before GPU 0 is chosen (the engine's "links:" line comes after the
-  // model is loaded). Any failure: the driver's order
+  // The GPU order where the user chose none, from the GPUs' host links (issue #113, #162; the ranking and its cache:
+  // src/gpu_order.h). The user's choice of cards comes first: with ARC_GPU_ORDER set nothing is timed, and
+  // ZE_AFFINITY_MASK's cards are the only ones seen. A split's first n GPUs are ordered, never others chosen; a one-GPU
+  // run takes the best-linked of all. A link within 15 % of the best is a tie in the driver's order. Only for alike
+  // discrete cards (one device ID, none integrated): on unlike cards GPU 0's kind decides the kernels, so the driver's
+  // order stays. Kept in gpu_order.txt in the data folder, keyed by the driver's version and the GPUs' PCI addresses
+  // and device IDs: a later start reads it, a new driver or other GPUs time again. Each GPU's copies to and from host
+  // memory are timed alone (16 MiB, the best of 3), in a context of their own made and freed here, before GPU 0 is
+  // chosen (the engine's "links:" line comes after the model is loaded). Any failure: the driver's order
   static void link_order(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all) {
     const size_t n = split_gpus() > 1 ? std::min(all.size(), (size_t)split_gpus()) : all.size();
     if (n < 2 || !gpu_order().empty() || !gpufail::pending_probe.empty()) return;
@@ -2279,7 +2277,12 @@ struct ClRt {
     }
     bool same = true;  // (the driver's own order: nothing to change)
     for (size_t k = 0; k < o.size(); ++k) same = same && o[k] == (int)k;
-    if (!same) gpu_order() = o;
+    if (same) return;
+    gpu_order() = o;
+    if (split_gpus() <= 1)
+      zlog::eprintf("inferzero: one GPU: the driver's GPU %d (%s), the best-linked of %zu alike cards. ARC_GPU_ORDER=N "
+                    "picks another (0: the driver's first); cards timed while busy: delete gpu_order.txt\n",
+                    o[0], g[(size_t)o[0]].id.c_str(), n);
   }
   // each of g's GPUs (all[0..g.size()-1]) timed alone: 16 MiB to it and back from host memory, the best of 3 each way
   static bool time_host_links(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all, std::vector<gpuorder::Gpu>& g) {
@@ -2341,7 +2344,7 @@ struct ClRt {
       if (zeDeviceGet(d, &n, nullptr) != 0 || !n) continue;
       std::vector<ze_device_handle_t> all_x(n);
       if (zeDeviceGet(d, &n, all_x.data()) != 0 || !n) continue;
-      // (a split with ARC_GPU_ORDER not set: its GPUs ordered by their host links, issue #113)
+      // (ARC_GPU_ORDER not set: alike cards ordered by their host links, issue #113)
       link_order(d, all_x);
       // (the driver's first GPU, or ARC_GPU_ORDER's / the links' first)
       const std::vector<int>& ord = gpu_order();

@@ -105,6 +105,13 @@ That property is what every speed change is held to:
     MaineTim's Pro B60 (Linux, #121, 7642309331), Qwen4 GSQ-RCO IQ3_S precise, tg128 after 512: 65.58 / 65.57 / 65.55
     without, 66.30 / 66.36 / 66.24 with (+1.1 %).
 
+- **2026-12-12, a one-GPU run on the best-linked of alike cards (#162)** (`ClRt::link_order`, `zero/clrt.h`)
+  - Before: the driver's first card. After: with `ARC_GPU_ORDER` not set, the first of the order a split already
+    used (`gpu_order.txt`); unlike cards, iGPUs and links within 15 % keep the driver's first.
+  - lact-lab, Windows 11, 2x A770 16 GB (GPU 0 PCIe 3.0 x4, 1.82 GB/s; GPU 1 PCIe 4.0 x16, 16.11 GB/s), driver
+    32.0.101.9175, Qwen3.5-9B UD-Q4_K_XL, one run each: load 5,613 -> 3,049 ms, tg8 48.84 -> 51.59 tok/s; the logits
+    equal (SHA256 18A29644F061F6A7...).
+
 - **2026-12-12, one token's expert forms on a Pro B60, precise mode: the defaults stay** (MaineTim, Linux,
   2026.12.12.01, #121, 7642309331; Qwen4 GSQ-RCO IQ3_S, tg128 after 512, three measured runs each in a mirrored order):
   defaults 65.58 / 65.57 / 65.55 tok/s; `ARC_MOE_GR_GU=2` 64.86 / 64.75 / 64.83 (-1.1 %); `ARC_MOE_RL_DN=2` 64.98 /
@@ -750,16 +757,6 @@ That property is what every speed change is held to:
     Q4_K / Q5_K / Q6_K, with and without the expert cache: 0 scratch lines in all 96. (The laptop's mtl builds spill at
     128 even with today's forms, and GR_GU=4 more: there the kernels run at 256 as before; this default is the
     B-series' only.)
-
-- **2026-12-10, single-GPU runs pick the best-linked alike discrete card (`gpu_order.txt`)** (`zero/clrt.h`
-  `ClRt::link_order`):
-  - Before: when `--gpus` is 1, `link_order` stopped at 1 GPU, leaving the driver's GPU 0 even on hosts where
-    GPU 0 sits on a slower chipset PCIe slot.
-  - After: for single-GPU runs without `ARC_GPU_ORDER` or `ZE_AFFINITY_MASK`, `link_order` orders all alike discrete
-    GPUs by host-link bandwidth, picking the fastest-linked card as GPU 0.
-  - Measured on Windows 11, 2x Intel Arc A770 16 GB (GPU 0 PCIe 3.0 x4 ~1.82 GB/s, GPU 1 PCIe 4.0 x16 ~16.11 GB/s,
-    driver 32.0.101.9175), `Qwen3.5-9B-UD-Q4_K_XL`: load 5.6 -> 3.0 s (`5613 -> 3049 ms`), `tg8` 48.8 -> 51.6 tok/s
-    (`48.84 -> 51.59`); logits bit-identical (`SHA256 18A29644F061F6A72AE89080804201FD744DDF5C3844D89A74B74F8C187BDFCA`).
 
 - **2026-12-10, the server's warm-up builds the forms a long prompt and a batched step use (#151)** (`zero/engine.h`
   warm_up_once: with `--slots` > 1 the batched step over 2 .. slots slots; on every start a 64-row chunk (the 9-319 row
