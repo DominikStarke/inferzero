@@ -83,6 +83,17 @@
                       "and kv head instead of %zu)\n", kv_pos_bytes(), 2 * (size_t)hp.head_dim + 8);
     }
     k_attn_prep_ = kernel("ops", sb_opt(256) + v4r_opt(), "attn_prep");
+    // (ARC_ROPE_TAB=1, opt-in until measured: the rotary angles from one table a pass, qrope_table, in place of every
+    //  layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an image's, which have their own
+    //  positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB reads a lane's 16 pairs as one
+    //  run of the table's row, which must not wrap past n_rot / 2 as the old path's e % half_rot does; a file with
+    //  another rope.dimension_count keeps the old path. Every Qwen file known has 64)
+    static const bool rope_tab = getenv("ARC_ROPE_TAB") && atoi(getenv("ARC_ROPE_TAB")) != 0;
+    if (rope_tab && hp.n_rot % 32 == 0 && hp.n_rot > 0 && hp.n_rot <= 256) {
+      k_attn_prep_t_ = kernel("ops", sb_opt(256) + v4r_opt() + " -DROPE_TAB", "attn_prep");
+      k_rope_tab_q_ = p("rope_table_q");
+      qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
+    }
     k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt(), "attn_gate_quant");
     k_gdn_gates_ = p("gdn_gates");
     const std::string big = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq());

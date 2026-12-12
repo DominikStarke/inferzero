@@ -80,6 +80,27 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, the Qwen attention's rotary angles once a pass, `ARC_ROPE_TAB=1` (opt-in)** (`rope_table_q` and
+  `attn_prep` -DROPE_TAB in `zero/kernels/ops_attn.cl`, `zero/engine_qwen.h` `qrope_table`):
+  - Before: every attention layer's `attn_prep` computed cos / sin / pow of the same positions. After: one launch a pass
+    computes them, the layers read them. Batches of several conversations and passes with image rows: as before.
+  - Why: on an A770 `attn_prep` is a large part of the 27B's small launches (#125). Instructions (ocloc 26.40): dg2-g10
+    18,217 -> 1,344, arl-h 18,231 -> 1,344, mtl-h 19,684 -> 1,574, bmg-g21 15,281 -> 1,108, ptl-h 15,214 -> 1,106; 0
+    scratch messages in both forms on all five, and 0 spills in the laptop's `--spill-scan` of the 27B.
+  - The laptop (Core Ultra 5 125H), Qwen3.5 4B, 128 tokens after 512, A B B A (A: off, B: on):
+
+    | | A | B | B | A |
+    |---|---|---|---|---|
+    | tok/s | 19.46 | 19.52 | 19.32 | 19.15 |
+    | `attn_prep` (+ the table), ms a token | 0.52 | 0.15 | 0.15 | 0.50 |
+
+    The speed is inside the drift (+0.6 % on a 1.6 % drift). A 4B prompt: `attn_prep` 9.70 ->
+    4.08 ms. No Arc A-series or B-series card measured yet: off by default everywhere.
+  - Bit for bit, off = on: 4B 70906E39A9EE61BB, 27B 5C199FD26C0DEF20, 35B EF37993715CC7D39, Qwen4 precise
+    9AA50FBB9DF72536 and fast 73B43D2E7F77DB23; with `--mtp` 4B 27B89864268729AB, 27B 7124CD2145DB132D; the 4B as a
+    split of 2 (`ARC_TP_SIM=1`) E0A0F497DD1F5D1C. `--slots-check` and `--snap-test` pass with it (4B, Qwen4).
+  - Memory: 2 MB at a chunk of 8,192, only with the switch.
+
 - **2026-12-11, Alchemist (the A770): attn_fa's decode at one sub-group a work-group (`fz` 16 -> 1)**
   (`zero/gemm/kind_defaults.h` `kAttnXeHPG`), as on the 125H below:
   - hansong80's A770 (Windows, driver 32.0.101.9175, #125), Qwen4 35B-A3B UD-IQ4_XS precise,
