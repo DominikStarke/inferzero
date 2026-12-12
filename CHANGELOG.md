@@ -2,6 +2,12 @@
 
 ## 2026-12-12 (unreleased)
 
+- **Mixture-of-experts models that fit in the GPU's cache: fewer waits with `--mtp` and with several conversations.**
+  Checking drafts, or a step of 2-8 conversations, waited for the GPU once a layer to learn which experts it needs,
+  though every one was already there. Those waits are gone, as they were for plain generation. The 35B with `--mtp` on
+  a 125H: 14.4 -> 3.8 waits a token; its speed moved less than runs differ there. Discrete cards are not measured yet.
+  The same output bit for bit; a model partly cached runs as before. `ARC_XALL=0` turns it off.
+
 - **Two or more identical Arc cards: a model on one GPU now runs on the card with the faster link.** It ran on the
   driver's first card, also when that one sat in a slow slot. On two A770s (PCIe 3.0 x4 and 4.0 x16) a 9B loads in 3.0
   instead of 5.6 s and generates 51.6 instead of 48.8 tok/s, the same output bit for bit (lact-lab, #162). The start
