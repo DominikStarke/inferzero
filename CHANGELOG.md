@@ -23,8 +23,10 @@
   token.** 160 of the model's matrices (its hyper-connection mixers) are 8-bit in the file, but were loaded as 32-bit
   floats in both modes. They are now used as the file has them. On an Arc Pro B60 they took 43 % of a 4K prompt's time
   and about a third of each generated token's in the fast mode; the speed with this change is not measured yet. Other
-  files, Unsloth's included, already loaded them as 8-bit: unchanged, bit for bit. Accuracy against a 32-bit
-  reference stays as with the 32-bit mixers (precise mode under 0.015 on prose, code and USAGE).
+  files, Unsloth's included, already loaded them as 8-bit: unchanged, bit for bit. With the GSQ-RCO
+  files the answers can differ slightly: in generation on every GPU, and in prompts on the GPUs that run the mixers in
+  8-bit. Accuracy against a 32-bit reference is no worse than with the 32-bit mixers within the noise (precise mode
+  under 0.015 on prose, code and USAGE).
 
 ## 2026-12-11: released as 2026.12.11.02
 
