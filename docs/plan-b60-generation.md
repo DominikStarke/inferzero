@@ -170,6 +170,62 @@ The run sets `ARC_XCPU=0`, so the split's lists don't vary the logits (the facts
 3. 2b with the KL check.
 4. The sweep part with 2a, so owners can run it from the first build.
 
+## A drafted step (`--mtp`), toward 200 tok/s on one B70 (2026-12-12)
+
+The target: the code chat in the fast mode at 200 tok/s. WitcherWanderer's B70 (#122, 7619238773) gave 142.2 with
+`ARC_MOE_RL_GU=1`, 541 of 655 drafts accepted: ~3.5 tokens a step, ~24.5 ms; 200 tok/s needs ~17.5.
+
+**Where the counts come from:** the laptop's 125H, Qwen4 UD-IQ4_XS, fast mode, 3 drafts, `--prof-gen` and
+`ARC_LAUNCH_STATS=1`. The prompt was one that makes the model repeat a token, so nearly every draft was accepted: to be
+taken again on real text (the parts' averages and the experts' MB move with it, a pass's launches do not). A B70 takes
+some other forms, and none of this is timed there.
+
+| Part of a step | Launches | Host waits | MB read + written (where known) |
+|---|---|---|---|
+| drafting | 78 | 9 | 1,390 |
+| the verification pass (2 or 4 rows) | 1,192 | 47 | 3,334 |
+| `verify_done` | 13 | 0.4 | - |
+| (a plain token) | 734 | 41 | |
+
+**The verification pass's launches against a plain token's** (1,201 against 734 in the profiled run):
+
+| A plain token | 2-8 rows | More launches |
+|---|---|---|
+| `gemm_router_sh`: the router, the shared gate and up in one | three GEMVs | 80 |
+| `moe_route1`: the routing and its tiles | `moe_route`, `moe_scan`, `moe_scatter` | 80 |
+| the combines inside the next mixer | `hc_combine_rms` 80 times, not 2 | 78 |
+| the convolution's state and the gates in other launches | `conv_state_update`, `gdn_gates` | 60 |
+| one attention launch a layer | the decode attention and its combine in pieces | 53 |
+| `moe_gateup` alone | `asc_transpose` before it | 40 |
+| the down's input quantized in its kernel | `moe_quant` | 40 |
+| `gemm_qkvz` | `gemm_qkv`, `gemm_z` | 30 |
+| `qsa` | more pieces | 6 |
+
+**Sub-groups a launch at 4 rows, against a B70's 2,048 threads** (128 registers):
+
+- `moe_gateup` and `moe_down`: 512 a tile, launched for 40 tiles: 20,480. How many tiles there are is known on the GPU
+  only; the rest start and return. But 40 is more than there can be: a tile holds at least one slot, so there are at
+  most tokens x 8 of them, 32 at 4 rows and 16 (not 24) at 2. What an empty sub-group costs is not known.
+- `hc_down1`: 2,176, as one row's form (`ARC_HC_DOWN_WAVE` changes one row only). `hc_up1`: 2,048.
+- The shared gate and up: 512 each.
+
+**In hand:**
+
+1. `ARC_XALL` for 2-8 rows (feat/xall-rows): with every expert cached, 40 routing reads a pass fewer. Estimated ~1.3 ms
+   from a Pro B60's ~33 us a wait on plain tokens.
+2. `ARC_MTP_VOCAB=32768` (exists, opt-in): a draft reads the whole output head, 80 % of drafting's bytes; the reduced
+   one at least ~1.6 ms less a step at 603 GB/s. It drafts Chinese less well.
+
+**After the owner's profile, which sets the order:**
+
+- a. The expert launches for the tiles there can be (`max_tiles` at most the slots), then, only if a probe shows that
+  empty sub-groups cost something, for the tiles there are (an indirect launch, whose count needs a barrier first).
+- b. The router, the shared gate and up in one launch for 2-8 rows.
+- c. The combines in the next mixer for 2-8 rows: `hc_up1` with the fixed shape spilled at 3-8 rows, so check the
+  spills at 2, 3, 4 and 8 rows first, as for b and d.
+- d. The routing, scan and scatter in one launch.
+- `hc_down1`'s 2,176 at 2-8 rows waits for a B70's answer on `ARC_HC_DOWN_WAVE`.
+
 ## Facts for the measurements
 
 - **With `ARC_XCPU` on (the default on B-series cards when a MoE model streams its experts), the logits depend on the

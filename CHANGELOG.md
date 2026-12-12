@@ -2,6 +2,13 @@
 
 ## 2026-12-12 (unreleased)
 
+- **`--prof-gen` with `--mtp`: a drafted step's GPU time by part.** A second table after the usual one gives each
+  kernel's time, launches and bytes a step in drafting, verification and roll-back. The number of drafted steps and the
+  verification passes' rows are printed too, and with `ARC_LAUNCH_STATS=1` each part's launches and host waits. It
+  needs a text or token prompt: `--bench-pp`'s generation never drafts. `ARC_XPLACE=2` now says whether the MTP block
+  comes from the model file or its own, and reads its experts where they have a buffer of their own, which no check
+  did. Logging only.
+
 - **Arc Pro B60 and the other B-series cards up to 1,280 threads (B580, B570, Pro B50 / B65): Qwen4 and Flash Next's
   fast mode back to its faster form on every file.** 2026.12.12.01 took the one-token experts' gate / up form (row
   groups of 4) away from files with Q4_K / Q5_K / IQ4_XS experts, because a B70 was slower with it. A B60 is faster
