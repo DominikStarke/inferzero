@@ -173,6 +173,7 @@ That property is what every speed change is held to:
   - Bit for bit on the laptop (512-token prompt, 24 tokens): the 27B 6385AA688380101B on main, with this change, and
     with `ARC_GVROWS=2` or `ARC_GEMV_GRF=256`; Qwen4 UD-IQ4_XS fast 9420ED2AF0E41FE4 on main, with this change, and
     with `ARC_MOE_RL_GU=4` or `ARC_GEMV_GRF=256`. The laptop's own defaults do not change; no spill line in any run.
+    That prompt makes the model repeat a token: checked again on real text, the row below.
 
 - **2026-12-12, `ARC_HC_DOWN_WAVE=1` (opt-in): `hc_down1` in one wave on a Pro B70 (#122), bit for bit**
   (`hc_tail_ok`, zero/engine_flashnext.h; `-DHC_TAIL`, ops_flashnext.cl):
@@ -184,6 +185,19 @@ That property is what every speed change is held to:
   - Bit for bit, the final kernel off and on, 512-token prompt + 48 tokens: precise 185B435953975E48, fast
     13EA46839E254B0E (also with `ARC_HC_LFUSE=0`). `--mtp`: the same tokens, checked before the spill fix off and on
     and after it with the switch on. `--slots-check` passes in both modes, off and on.
+  - That prompt makes Qwen4 repeat one token, so nearly every draft was accepted. Again on real text
+    (`tests/draft_prompt_code.txt`, `tests/draft_prompt_story.txt`; 64 tokens plain, 96 with `--mtp`), the same hash
+    by default, with `ARC_HC_DOWN_WAVE=1`, `ARC_MOE_RL_GU=4` and `ARC_GEMV_GRF=256`, no spill line:
+
+    | Qwen4 UD-IQ4_XS | plain | `--mtp` | drafts accepted |
+    |---|---|---|---|
+    | code, precise | 57D688CD9434892A | 50153746582F2C14 | 65 of 89 |
+    | code, fast | 2CEB80850FBC5FDF | 7BB9FDE5F7A01AA3 | 66 of 80 |
+    | story, precise | 11A75DBBE7702E3A | EBAA5684830A662B | 50 of 111 |
+    | story, fast | 84979BEA6FD4AC49 | C2E3A87924C0FFDD | 46 of 114 |
+
+    The 27B GSQ IQ3_S `--mtp`, 48 tokens, the story: 57E0D0193A2C99CD by default, with `ARC_GVROWS=2` and with
+    `ARC_GEMV_GRF=256` (26 of 47 accepted).
   - A spill found and fixed: the first form spilled 64 bytes a thread on the laptop's driver (the Q8_0 and Q8S forms;
     ocloc 26.40 showed none). On the GPUs with 8-lane sub-groups its superblock loop is now unrolled by 2: 0 in the
     nine forms built there. The B-series' build (not changed by that): 0 scratch with ocloc on bmg-g21 and bmg-g31,
