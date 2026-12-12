@@ -104,6 +104,9 @@ That property is what every speed change is held to:
     after 4K, A B B A: 22.60 / 22.55 without, 23.16 / 23.17 with (+2.6 %; median 44.2 -> 43.1 ms), pp4096 unchanged.
     MaineTim's Pro B60 (Linux, #121, 7642309331), Qwen4 GSQ-RCO IQ3_S precise, tg128 after 512: 65.58 / 65.57 / 65.55
     without, 66.30 / 66.36 / 66.24 with (+1.1 %).
+  - **The default on Alchemist and the B-series since then** (`gemm::GpuDefaults::rope_tab`, zero/gemm/kind_defaults.h;
+    `ARC_ROPE_TAB=0` / `1` still force it), with its 2 MB. Not measured: the A750 and smaller, and every B-series card
+    but the Pro B60. The iGPUs stay off.
 
 - **2026-12-12, a one-GPU run on the best-linked of alike cards (#162)** (`ClRt::link_order`, `zero/clrt.h`)
   - Before: the driver's first card. After: with `ARC_GPU_ORDER` not set, the first of the order a split already

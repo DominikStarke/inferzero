@@ -190,8 +190,8 @@ $overrides["MTP_AUTO"] = "stays: the server's drafting guard, on by default sinc
 # (fix/rgx-tiles, item 7 step 1: moe_rg's XMX form in tiles of 32 / 64 slots; bit for bit, opt-in until measured)
 $overrides["MOE_RG_TM"] = "opt-in (=32 / =64; 16-lane XMX, bit for bit, 0 scratch messages with ocloc 26.40): the B60 / B70 / B580 / B390 to measure, then the default where it wins"
 $overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)"
-$overrides["ROPE_TAB"] = ("opt-in everywhere (bit for bit; one launch a pass more, each attention layer's " +
-  "shorter): the A770 to measure")
+$overrides["ROPE_TAB"] = ("the default on Alchemist and the B-series since 2026-12-12 (bit for bit; an A770's 27B " +
+  "+2.6 %, a Pro B60's Qwen4 +1.1 %), =0 off; =1 elsewhere to try")
 $overrides["PROMPT_GRF"] = ("the default (256) on Alchemist and the 140T since 2026-12-11 (bit for bit, prompts " +
   "only; an A770's W8 decode 52.4 -> 15.9 ms in a 27B 4K prompt, a 140T's 160.9 -> 92.0), =128 off; =256 " +
   "elsewhere to try")

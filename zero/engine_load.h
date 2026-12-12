@@ -83,12 +83,13 @@
                       "and kv head instead of %zu)\n", kv_pos_bytes(), 2 * (size_t)hp.head_dim + 8);
     }
     k_attn_prep_ = kernel("ops", sb_opt(256) + v4r_opt(), "attn_prep");
-    // (ARC_ROPE_TAB=1, opt-in until measured: the rotary angles from one table a pass, qrope_table, in place of every
-    //  layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an image's, which have their own
-    //  positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB reads a lane's 16 pairs as one
-    //  run of the table's row, which must not wrap past n_rot / 2 as the old path's e % half_rot does; a file with
-    //  another rope.dimension_count keeps the old path. Every Qwen file known has 64)
-    static const bool rope_tab = getenv("ARC_ROPE_TAB") && atoi(getenv("ARC_ROPE_TAB")) != 0;
+    // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
+    //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
+    //  image's, which have their own positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB
+    //  reads a lane's 16 pairs as one run of the table's row, which must not wrap past n_rot / 2 as the old path's e
+    //  % half_rot does; a file with another rope.dimension_count keeps the old path. Every Qwen file known has 64)
+    static const int rope_env = getenv("ARC_ROPE_TAB") ? (atoi(getenv("ARC_ROPE_TAB")) != 0 ? 1 : 0) : -1;
+    const bool rope_tab = rope_env >= 0 ? rope_env == 1 : gemm_defaults().rope_tab;
     if (rope_tab && hp.n_rot % 32 == 0 && hp.n_rot > 0 && hp.n_rot <= 256) {
       k_attn_prep_t_ = kernel("ops", sb_opt(256) + v4r_opt() + " -DROPE_TAB", "attn_prep");
       k_rope_tab_q_ = p("rope_table_q");
