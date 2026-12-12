@@ -13,10 +13,10 @@
   generation slower, 100.4 -> 94.5 tok/s (#122). Other files get the form from before 2026-12-10; the output is the
   same bit for bit with either. `ARC_MOE_RL_GU=4` still forces it for any type.
 
-- **Arc A770 / A750 (and any GPU whose driver spills it): the 27B's prompt GEMM no longer spills.** An A770's driver
-  printed "kernel gemm spills 256 bytes per thread" on every 27B prompt (lact-lab, #125). The engine now rebuilds that
-  kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for another GEMM form.
-  The same output bit for bit; drivers that do not spill it keep the build they had.
+- **Arc A770 / A750 (and any GPU whose driver spills it): a smaller form of the 27B's prompt GEMM against a spill.**
+  An A770's driver printed "kernel gemm spills 256 bytes per thread" on every 27B prompt (lact-lab, #125). The engine
+  now rebuilds that kernel at 8 tokens a step instead of 16 when the driver reports a spill, as it already did for
+  another GEMM form. The same output bit for bit; drivers that do not spill it keep the build they had. Not yet confirmed on that card.
 
 ## 2026-12-11: released as 2026.12.11.02
 
