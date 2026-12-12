@@ -18,6 +18,10 @@
   `ARC_GEMV_GRF=256`: Qwen4 in the fast mode +2.8 % on UD-Q4_K_XL (pengsolaris) and about +10 % on UD-IQ4_XS (tof06),
   the 27B about +5 % (tof06). The same output bit for bit. `ARC_GEMV_GRF=128` gives the old form.
 
+- **Opt-in: `ARC_HC_DOWN_WAVE=1`, for Qwen4 on an Arc Pro B70.** One of Qwen4's mixer steps started 2,176 GPU threads
+  a launch where a B70 has 2,048, so a few ran after the others. With the switch the same work fits in 2,048. The same
+  output bit for bit. Not measured on a B70 yet (#122).
+
 ## 2026-12-12: released as 2026.12.12.01
 
 - **Opt-in: `ARC_ROPE_TAB=1`, the Qwen models' rotary angles computed once a pass** instead of in every attention
